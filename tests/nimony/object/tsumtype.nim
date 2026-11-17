@@ -1,4 +1,4 @@
-import std/[syncio, assertions]
+import std/[syncio, assertions, opt]
 
 type
   Node = ref object
@@ -104,5 +104,20 @@ let leafVal = case v
   of AddOpr(), SubOpr(): -1
   of Value(val): val
 assert leafVal == 42
+
+# `==` on a sum type compares the hidden discriminator, then the fields:
+type
+  Shape = object
+    case
+    of Circle:
+      r: int
+    of Square:
+      side: int
+
+assert Circle(r: 1) == Circle(r: 1)
+assert Circle(r: 1) != Circle(r: 2)
+assert Circle(r: 1) != Square(side: 1)
+assert some(0) == some(0)
+assert some(0) != none[int]()
 
 echo "tsumtype: OK"
