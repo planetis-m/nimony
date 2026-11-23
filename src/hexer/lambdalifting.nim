@@ -1400,7 +1400,7 @@ proc treParams(c: var Context; dest, init: var TokenBuf; n: var Cursor; doAddEnv
         # parameter might have been captured:
         let fld = c.currentProc.localToEnv.getOrDefault((c.envTypeForProc(c.procStack[0]), name))
         if fld.field != SymId(0):
-          # XXX Check here for memory safety violations: Cannot capture a `var T` parameter
+          # (derefs refuses capturing a view, so the param is a value here)
           # We're emitting `<env>.<field> = <param>` into the
           # body-prologue (treProcBody splices `init` after the env-local
           # decl). `c.currentProc.env` isn't usable yet — it'll be set up by

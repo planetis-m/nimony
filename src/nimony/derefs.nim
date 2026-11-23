@@ -1892,6 +1892,13 @@ proc tr(c: var Context; n: var Cursor; e: Expects; expected: Cursor = default(Cu
       buildLocalErr c.dest, n.info, "cannot access local variable `" & asNimCode(n) & "` from another routine; mark the proc with `.closure`"
       skip n
       return
+    if localInfo.crossedProc > 0 and localInfo.kind in {VarY, LetY, ParamY, ResultY} and
+        (localInfo.typ.typeKind in {MutT, LentT, OutT, VarargsT} or isViewType(localInfo.typ)):
+      # The closure could outlive the location the view borrows from.
+      buildLocalErr c.dest, n.info, "'" & asNimCode(n) & "' is of type <" & typeToString(localInfo.typ) &
+        "> which cannot be captured as it would violate memory safety"
+      skip n
+      return
 
     if IsNoSideEffect in c.r.props:
       if c.typeCache.fetchSymKind(n.symId) in {GvarY, TvarY}:

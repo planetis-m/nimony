@@ -1,0 +1,7 @@
+tests/nimony/errmsgs/tcapture_view.nim(6, 28) Error: 'id' is of type <var string> which cannot be captured as it would violate memory safety
+tests/nimony/errmsgs/tcapture_view.nim(11, 29) Error: 'n' is of type <var ref Node.Obj not nil> which cannot be captured as it would violate memory safety
+tests/nimony/errmsgs/tcapture_view.nim(15, 32) Error: 'x' is of type <var int64> which cannot be captured as it would violate memory safety
+tests/nimony/errmsgs/tcapture_view.nim(19, 29) Error: 'a' is of type <lent string> which cannot be captured as it would violate memory safety
+tests/nimony/errmsgs/tcapture_view.nim(19, 32) Error: 'b' is of type <out int64> which cannot be captured as it would violate memory safety
+tests/nimony/errmsgs/tcapture_view.nim(19, 35) Error: 'c' is of type <openArray[int64]> which cannot be captured as it would violate memory safety
+tests/nimony/errmsgs/tcapture_view.nim(19, 42) Error: 'd' is of type <varargs[int64]> which cannot be captured as it would violate memory safety
