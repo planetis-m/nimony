@@ -42,3 +42,19 @@ each("a b".split)
 template `each=`(x: untyped; v: int) =
   for y in x: echo y, v
 "a b".split.each = 1
+
+# llms#337: an argument bound to an `untyped` formal is checked only where the
+# template expands it; checking a copy too left that copy's `seq` instances behind
+template declare(body: untyped) = body
+declare:
+  type
+    Node = ref object
+      kids: seq[Node]
+  proc many(n: Node): seq[Node] = @[n, n]
+echo many(Node(kids: @[])).len
+
+template declareAfter(x: int; body: untyped) = body
+declareAfter 1:
+  type Leaf = ref object
+    leaves: seq[Leaf]
+echo Leaf(leaves: @[]).leaves.len

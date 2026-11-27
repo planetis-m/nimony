@@ -1628,12 +1628,28 @@ proc semCall(c: var SemContext; dest: var TokenBuf; it: var Item; flags: set[Sem
       c.debugAllowErrors = true
   cs.fnKind = cs.fn.kind
   var skipSemCheck = false
+  # an argument bound to an `untyped` formal of a template or macro is passed as
+  # written: checking it would declare its types and request their instances
+  var formal = default(Cursor) # the next positional formal, while it is known
+  if cs.fnKind in {TemplateY, MacroY} and cs.fn.typ.typeKind in RoutineTypes and
+      c.inGenericDefinition == 0: # there an `untyped` argument defers the call
+    formal = cs.fn.typ
+    skipToParams formal
+    if formal.substructureKind != ParamsU: formal = default(Cursor)
+    else:
+      inc formal
+      if cs.args.len > 0 and formal.kind != ParRi: skip formal # `a` of `a.b(...)`
   while it.n.hasMore:
     # `a.b` hands over its already checked `a`; an `untyped` formal still gets `a` as written:
     let argOrig = if cs.args.len == 0 and not cursorIsNil(lhsOrig): lhsOrig else: it.n
     var arg = Item(n: it.n, typ: c.types.autoType)
     argIndexes.add dest.len
     let named = arg.n.substructureKind == VvU
+    if named or (not cursorIsNil(formal) and
+        (formal.kind == ParRi or asLocal(formal).typ.typeKind == VarargsT)):
+      formal = default(Cursor)
+    let untypedFormal = not cursorIsNil(formal) and asLocal(formal).typ.typeKind == UntypedT
+    if not cursorIsNil(formal): skip formal
     var namedStart = default(Cursor)
     if named:
       cs.hasNamedArgs = true
@@ -1644,13 +1660,17 @@ proc semCall(c: var SemContext; dest: var TokenBuf; it: var Item; flags: set[Sem
     # `KeepChoices`: an argument that is a symbol choice stays one — the formal
     # parameter it ends up matching is what picks the candidate, so lookup must
     # not collapse it by scope distance nor declare it ambiguous here.
-    semExpr c, dest, arg, {AllowEmpty, KeepChoices}
+    if untypedFormal:
+      takeTree dest, arg.n
+      arg.typ = c.types.untypedType
+    else:
+      semExpr c, dest, arg, {AllowEmpty, KeepChoices}
     if named:
       dest.addParRi(arg.n.endInfo)
       # reset only reachable inside `if named:`, where namedStart was set:
       if not cursorIsNil(namedStart):
         arg.n = namedStart; skip arg.n
-    if arg.typ.typeKind == UntypedT:
+    if arg.typ.typeKind == UntypedT and not untypedFormal:
       skipSemCheck = true
     it.n = arg.n
     cs.args.add CallArg(typ: arg.typ, orig: argOrig) # n will be set by argIndexes
