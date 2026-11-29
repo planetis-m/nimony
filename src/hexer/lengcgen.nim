@@ -675,7 +675,7 @@ proc trType(c: var EContext; dest: var TokenBuf; n: var Cursor; flags: set[TypeF
       dest.addParLe(pointerTag(n), n.info)
       let ptrStart = n
       n = sub(n)
-      if isViewType(n):
+      if isDeclaredView(n):
         dest.shrink ptrPos # remove the "ptr" again
         trType c, dest, n, {}
         n = ptrStart; skip n

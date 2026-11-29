@@ -411,6 +411,22 @@ proc isViewType*(n: Cursor): bool =
       else:
         break
 
+proc isDeclaredView*(n: Cursor): bool =
+  ## A type declared `.view`, or an alias of one; an instance asks its generic
+  ## (`openArray[int]` is one, `Box[openArray[int]]` is not). Its `var`/`lent`
+  ## is the view itself. A tuple, array or instance that merely holds a view
+  ## is a view for `isViewType`, but its `var` is a pointer to it.
+  result = false
+  var counter = 20
+  var n = n
+  while counter > 0 and n.isSymbol:
+    dec counter
+    let res = tryLoadSym(skipTypeInstSym(n.symId))
+    if res.status != LacksNothing or res.decl.symKind != TypeY: break
+    let impl = asTypeDecl(res.decl)
+    if hasPragma(impl.pragmas, ViewP): return true
+    n = impl.body
+
 proc firstParamPassedByRef*(params: Cursor): bool =
   ## A routine whose result is a `var T`, a `lent T` or a view (`openArray`, a
   ## `.view` object) hands out a location derived from its first parameter

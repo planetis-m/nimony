@@ -11,3 +11,9 @@ proc sinkSeq(s: sink seq[int]): var int = s[0]
 let la = [1]
 direct(la) = 5
 direct([2]) = 6
+
+# A tuple that holds a view is no `.view` type: a `let` one is no `var`.
+proc bump(t: var (int, openArray[int])) = t[0] = 1
+let data = [1, 2]
+let lt = (0, data.toOpenArray(0, 1))
+bump lt

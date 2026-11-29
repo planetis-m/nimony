@@ -2,3 +2,4 @@ tests/nimony/borrows/tvarresult_byref_errors.nim(9, 47) Error: cannot borrow fro
 tests/nimony/borrows/tvarresult_byref_errors.nim(10, 43) Error: cannot borrow from s[0]
 tests/nimony/borrows/tvarresult_byref_errors.nim(12, 7) Error: cannot mutate expression direct(la)
 tests/nimony/borrows/tvarresult_byref_errors.nim(13, 7) Error: cannot mutate expression direct([2])
+tests/nimony/borrows/tvarresult_byref_errors.nim(19, 6) Error: cannot pass lt to var/out T parameter

@@ -470,7 +470,7 @@ proc borrowsFromReadonly(c: var Context; n: Cursor; allowLet = false): bool =
         result = tk == LentT # see VarY case
       else:
         result = tk notin {MutT, OutT, LentT}
-        if result and isViewType(local.typ) and not cursorIsNil(local.val):
+        if result and isDeclaredView(local.typ) and not cursorIsNil(local.val):
           # Special rule to make `toOpenArray` work:
           result = borrowsFromReadonly(c, local.val)
     of VarY, GvarY, TvarY:
@@ -755,7 +755,7 @@ proc trProcDecl(c: var Context; n: var Cursor) =
         # a `var`/`lent` view is the view itself, not a pointer to it (see
         # `lengcgen.trType`), so its result is not taken by address
         if n.typeKind == OutT or
-            (n.typeKind in {MutT, LentT} and not isViewType(n.childCursor)):
+            (n.typeKind in {MutT, LentT} and not isDeclaredView(n.childCursor)):
           c.r.returnExpects = WantVarTResult
         takeTree c.dest, n
       else:
@@ -864,7 +864,7 @@ proc trCallArgs(c: var Context; n: var Cursor; fnType: Cursor; info: NifLineInfo
       if pk in {MutT, LentT}:
         var elemType = param.typ
         inc elemType
-        if isViewType(elemType):
+        if isDeclaredView(elemType):
           e = WantMutableT
         else:
           e = WantVarT
@@ -985,7 +985,7 @@ proc trCall(c: var Context; n: var Cursor; e: Expects; dangerous: var bool) =
   var needHderef = false
   if retType.typeKind in {MutT, LentT}:
     if e in {WantT, WantForwarding}:
-      needHderef = not isViewType(retType.childCursor)
+      needHderef = not isDeclaredView(retType.childCursor)
       finishCallArgs()
     elif e in {WantVarTResult, WantTButSkipDeref} or firstArgIsMutable(c, callExpr):
       finishCallArgs()
@@ -1118,7 +1118,7 @@ proc trLocation(c: var Context; n: var Cursor; e: Expects) =
       else:
         trSonsLocation c, n, WantT
     else:
-      if (k in {MutT, LentT} and not isViewType(typ.childCursor)) or k == OutT:
+      if (k in {MutT, LentT} and not isDeclaredView(typ.childCursor)) or k == OutT:
         if endsWithOpenHderef(c.dest):
           trSonsLocation c, n, WantT
         else:
