@@ -38,7 +38,7 @@ include ".." / lib / compat2
 import ".." / lib / [nifindexes, symparser, treemangler]
 import lifter, mover, hexer_context, passes, closuretypes, defaultvalues
 import ".." / finalir / finalir_model
-import ".." / nimony / [nimony_model, programs, decls, typenav, renderer, reporters, builtintypes, typekeys]
+import ".." / nimony / [nimony_model, programs, decls, typenav, renderer, reporters, builtintypes, typekeys, typeprops]
 include ".." / nimony / nif_annotations
 
 type
@@ -97,6 +97,12 @@ type
 
 # -------------- helpers ----------------------------------------
 
+proc borrowsView(t: Cursor): bool =
+  ## `var T`/`lent T` of a view `T`, which `derefs` leaves without `hderef`:
+  ## a value of this type is the location itself. (copy) applies to it, a
+  ## move never does.
+  t.typeKind in {MutT, LentT} and isViewType(t.childCursor)
+
 proc isLastRead(c: var Context; n: Cursor): bool =
   # This is a hack to make sure that the type cache is populated for the
   # expression we are analysing:
@@ -120,7 +126,7 @@ proc isLastRead(c: var Context; n: Cursor): bool =
     elif v.kind in {VarY, LetY}:
       # CursorY omitted here on purpose as we cannot steal ownership from a cursor
       # as it doesn't have any.
-      canAnalyse = true
+      canAnalyse = not borrowsView(v.typ)
     else:
       # Globals (GvarY/TvarY/GletY/TletY), cursors, params (non-sink), etc.
       # `getLocalInfo` returns `NoSym` for globals because they live outside
@@ -585,6 +591,7 @@ proc callDup(c: var Context; arg: var Cursor; destType = default(Cursor))
     tr c, arg, WillBeOwned
     return
   var typ = getType(c.typeCache, arg)
+  if borrowsView(typ): typ = skipModifier(typ)
   if not cursorIsNil(destType) and cursorIsNil(ownedBase(destType)):
     let b = ownedBase(typ)
     if not cursorIsNil(b): typ = b
@@ -735,7 +742,7 @@ proc trAsgn(c: var Context; le: Cursor; n: var Cursor; info: NifLineInfo;
           callDestroy(c, destructor, lhs, leType)
         copyIntoKind c.dest, AsgnS, info:
           copyTree c.dest, lhs
-          tr c, n, WillBeOwned
+          tr c, n, WantOwner
       else:
         # `x = f()` is turned into `let tmp = f(); =destroy(x); x =bitcopy tmp`.
         let tmp = tempOfTrArg(c, ri, leType)
@@ -1102,6 +1109,17 @@ proc trCall(c: var Context; n: var Cursor; e: Expects)
     {.ensuresNif: addedAny(c.dest).} =
   var ow = owningTempDefault()
   let retType = getType(c.typeCache, n)
+  if e == WantOwner and borrowsView(retType):
+    # a location, not a value the call makes: (copy) and (copy-to-sink)
+    let typ = skipModifier(retType)
+    let info = n.info
+    let hookProc = if hasDestructor(c, typ): getHook(c.lifter[], attachedDup, typ, info)
+                   else: NoSymId
+    if hookProc != NoSymId:
+      copyIntoKind c.dest, CallS, info:
+        copyIntoSymUse c.dest, hookProc, info
+        trCall c, n, DontCare
+      return
   if hasDestructor(c, retType) and e == WantNonOwner:
     ow = bindToTemp(c, retType, n.info)
 
@@ -1492,8 +1510,9 @@ proc trLocation(c: var Context; n: var Cursor; e: Expects; unowned = false)
   # `x` does not own its value as it can be read multiple times.
   # `unowned`: `x` is `owned`, but is converted to an unowned reference, so
   # its copy is a counted copy of that, not one of the owner (RFC #575).
-  let typ = if unowned: skipOwned(getType(c.typeCache, n))
+  var typ = if unowned: skipOwned(getType(c.typeCache, n))
             else: getType(c.typeCache, n)
+  if borrowsView(typ): typ = skipModifier(typ)
   if e == WantOwner and hasDestructor(c, typ):
     if isLastRead(c, n):
       genLastRead(c, n, typ)
@@ -1554,7 +1573,7 @@ proc trLocal(c: var Context; n: var Cursor; k: StmtKind) =
         trValue c, r.val, DontCare
         c.dest.addParRi()
       elif constructsValue(r.val, derefConstructs = false):
-        trValue c, r.val, WillBeOwned
+        trValue c, r.val, WantOwner
         c.dest.addParRi()
       elif isLastRead(c, r.val):
         trValue c, r.val, WillBeOwned
