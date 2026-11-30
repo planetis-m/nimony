@@ -865,7 +865,9 @@ proc incrementalTests*() =
     createDir nested / "lib"
     createDir nested / "bind"
     writeFile nested / "lib" / "a.nim", "type R* = ref object\n  n*: int\nproc mk*(): R = R(n: 1)\n"
-    writeFile nested / "bind" / "b.nim", "import ../lib/a\nproc use*(r: R): int = r.n\n"
+    writeFile nested / "bind" / "b.nim", "import std/syncio, ../lib/a\nproc use*(r: R): int = r.n\n" &
+      "const data* = slurp(\"data.txt\")\n"
+    writeFile nested / "bind" / "data.txt", "data"
     for main in ["namesmain", "namesother"]:
       writeFile namesRoot / main & ".nim",
         "import std/syncio\nimport long/deeply/nested/lib/a\nimport b\n" &
@@ -888,8 +890,9 @@ proc incrementalTests*() =
         runNames("names-link-more", "link", namesRoot, "namesmain", rootPath):
       discard runNames("names-link-again", "link", namesRoot, "namesmain")
     # another directory, then another program. The build from `nested`
-    # semchecks `b` again on the parse the root's build made, relative to the
-    # root: `import ../lib/a` resolves there through `--path:…/bind`.
+    # semchecks `b` again, and parses it again: the root's parse names it
+    # relative to the root, and `slurp` resolved against that name from
+    # `nested` (`semos.parsedHere`).
     if runNames("names-dir", "dir", namesRoot, "namesmain") and
         runNames("names-dir-nested", "dir", nested, "namesmain"):
       discard runNames("names-dir-other", "dir", namesRoot, "namesother")

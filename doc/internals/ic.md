@@ -102,7 +102,11 @@ a programmer saves a file only when it was edited: the link manifest
 The driver also parses each module before the frontend build, to discover
 the import graph. It compares mtimes at nanosecond resolution, as nifmake
 does; in whole seconds, a source written in the same second as its `.p.nif`
-would look older than it and be parsed on every build.
+would look older than it and be parsed on every build. A project module's
+parse names its file relative to the CWD (`--portablePaths`), and `include`,
+`slurp` and `.compile` resolve against that name, so a parse that names it
+otherwise, made by a build started elsewhere with the same nimcache, is made
+again (`semos.parsedHere`).
 
 ## Rule 4: options are memos
 

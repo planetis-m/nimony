@@ -107,6 +107,34 @@ proc parserFlags*(shared: bool): seq[string] =
   ## (`buildPluginInto`).
   result = if shared: @["--deps"] else: @["--portablePaths", "--deps"]
 
+proc parsedHere*(parsed, nimFile: string): bool =
+  ## Whether the parse `parsed` (made with `--portablePaths`) names `nimFile`
+  ## relative to the current directory. `include`, `slurp` and `.compile`
+  ## resolve against that name, so a parse that a build started elsewhere
+  ## left in a shared nimcache is made again.
+  var r = rd.open(parsed)
+  var t = default(ExpandedToken)
+  rd.next(r, t)
+  result = t.tk == ParLe and
+    decodeFilename(t) == onRaiseQuit(relativePath(nimFile, os.getCurrentDir(), '/'))
+  rd.close(r)
+
+proc parseIsFresh*(nimFile, parsed, parser: string; shared: bool): bool =
+  ## The rule for skipping the parser, for the driver, its preparse and
+  ## nimsem alike: `parsed` and its `.deps.nif` are newer than `nimFile`
+  ## (nanoseconds, as nifmake compares) and, for a shared parse, than the
+  ## parser, also an input of it; any other parse names `nimFile` relative
+  ## to the current directory (`parsedHere`).
+  let depsFile = parsed.changeFileExt(".deps.nif")
+  if not (vfsExists(parsed) and vfsExists(depsFile) and vfsExists(nimFile)): return false
+  try:
+    var srcTime = vfsMtime(nimFile)
+    if shared: srcTime = max(srcTime, vfsMtime(parser))
+    result = vfsMtime(parsed) > srcTime and vfsMtime(depsFile) > srcTime and
+      (shared or parsedHere(parsed, nimFile))
+  except:
+    result = false # a transient I/O error: parse again
+
 proc pluginExePath*(config: NifConfig; src, name: string): string =
   ## Where the `{.plugin.}` built from `src` lives: a stdlib plugin in the
   ## stdlib cache, which every build with the same frontend key shares, any
@@ -518,19 +546,6 @@ proc globFiles*(pattern: string): seq[string] =
 
 # ------------------ include/import handling ------------------------
 
-proc lastModTimeOrStale(path: string): int64 =
-  ## `getLastModificationTime` raises on transient I/O errors. The result is
-  ## only used for staleness comparisons, so any failure must fall through to
-  ## "regenerate": -1 makes that automatic, since `-1 > anything` is false.
-  ## Mirrors `deps.getLastModTime`.
-  try:
-    when defined(nimony):
-      result = getLastModificationTime(path)
-    else:
-      result = times.toUnix(getLastModificationTime(path))
-  except:
-    result = -1'i64
-
 proc publishShared*(src, dst: string) =
   ## Move `src` into place as `dst`, a file concurrent builds publish with the
   ## same content. Windows refuses to replace a file that is open: then
@@ -572,11 +587,8 @@ proc ensureParsed(nimFile: string; config: NifConfig): string =
   # us. Re-running nifler would rewrite a byte-identical artifact: on
   # `nimony n bug.nim` that was 21 of 47 nifler processes, one per module
   # `system.nim` includes, and at ~2.7ms per spawn it is nearly all process
-  # overhead. Reuse the artifact under the same freshness rule `execNifler`
-  # uses, so the two agree on when a re-parse is actually needed.
-  let srcTime = lastModTimeOrStale(nimFile)
-  if fileExists(src) and fileExists(nimFile) and lastModTimeOrStale(src) > srcTime and
-      fileExists(depsFile) and lastModTimeOrStale(depsFile) > srcTime:
+  # overhead. Reuse the artifact under the same freshness rule.
+  if parseIsFresh(nimFile, src, nifler, std):
     discard "already parsed by the dep scan"
   else:
     runParser nifler, parserFlags(std), nimFile, src
@@ -989,7 +1001,7 @@ proc memoIsStale(outputFile: string; deps: seq[string]): bool =
   ## True when a file the cached output depended on has changed or vanished
   ## since it was written. A vanished file forces exactly one rerun: the plugin
   ## no longer finds it and so no longer reports it. `vfsMtime` rather than
-  ## `lastModTimeOrStale`, which is whole seconds on host Nim: a data file
+  ## `getLastModificationTime`, which is whole seconds on host Nim: a data file
   ## edited in the same second as the output would tie and read as unchanged.
   ## nifmake compares nanoseconds for the same reason.
   result = false

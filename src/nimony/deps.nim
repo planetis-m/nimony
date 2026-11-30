@@ -782,37 +782,13 @@ proc processDeps(c: var DepContext; n: Cursor; current: Node) =
       while n.hasMore:
         processDep c, n, current
 
-proc getLastModTime(path: string): int64 =
-  ## `getLastModificationTime` raises on transient I/O errors. We only use
-  ## the result for staleness comparisons, so any failure should fall through
-  ## to "rebuild needed" — returning -1 makes that automatic: `-1 > anything`
-  ## is false (so we don't skip rebuilds), and `-1 == -1` (when both paths
-  ## fail) is also not `>`, so we still rebuild.
-  ##
-  ## Nanoseconds, the resolution nifmake compares with: in whole seconds, a
-  ## source edited in the same second its `.p.nif` was written would look
-  ## older than it, and be parsed again on every build.
-  try:
-    result = vfsMtime(path)
-  except:
-    result = -1'i64
-
 proc execNifler(c: var DepContext; f: FilePair) =
   # File can be a .nif file, if so, we don't need to run nifler.
   if f.nimFile.endsWith(".nif"):
     return
   let preserveDocs = c.cmd == DoDoc
   let output = c.config.parsedFile(f, preserveDocs)
-  let depsFile = c.config.depsFile(f, preserveDocs)
-  var srcTime = getLastModTime(f.nimFile)
-  if f.sharedParse:
-    # the parser is an input as well, as the compiler is of the stdlib's sem
-    # nodes (`generateSemInstructions`): a parse an older parser left relative
-    # to its build's directory is made again
-    srcTime = max(srcTime, getLastModTime(c.nifler))
-  if not c.forceRebuild and semos.fileExists(output) and
-      semos.fileExists(f.nimFile) and getLastModTime(output) > srcTime and
-      semos.fileExists(depsFile) and getLastModTime(depsFile) > srcTime:
+  if not c.forceRebuild and parseIsFresh(f.nimFile, output, c.nifler, f.sharedParse):
     discard "nothing to do"
   else:
     var flags = parserFlags(f.sharedParse)

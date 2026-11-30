@@ -35,13 +35,6 @@ proc toParse(config: NifConfig; nimFile: string; std: bool): Parse =
 
 proc depsOf(p: Parse): string = p.output.changeFileExt(".deps.nif")
 
-proc isFresh(p: Parse; parser: string): bool =
-  ## `deps.execNifler`'s rule for skipping the parser.
-  if not (vfsExists(p.output) and vfsExists(p.depsOf)): return false
-  var srcTime = vfsMtime(p.nimFile)
-  if p.shared: srcTime = max(srcTime, vfsMtime(parser))
-  result = vfsMtime(p.output) > srcTime and vfsMtime(p.depsOf) > srcTime
-
 proc queueImports(config: NifConfig; p: Parse; seen: var HashSet[string];
                   queue: var seq[Parse]) =
   var buf = loadDepsFile(p.depsOf)
@@ -94,7 +87,7 @@ proc preparse*(config: NifConfig; parser, root: string; withSystem: bool) =
     while next < queue.len and running.len < jobs:
       let p = queue[next]
       inc next
-      if isFresh(p, parser):
+      if parseIsFresh(p.nimFile, p.output, parser, p.shared):
         queueImports config, p, seen, queue
         continue
       # By rename, as `semos.runParser`: builds sharing the stdlib cache
