@@ -1380,6 +1380,12 @@ proc handleForwardDeclarations(c: var SemContext; inputSignature: Cursor; info: 
       var signature = writtenSignature(inputSignature)
       fwdDecl = findMatchingForwardDecl(c, symId, beginRead(signature))
     if fwdDecl != NoSymId:
+      # The implementation is the converter.
+      for convs in c.converters.mvalues:
+        let k = convs.find(fwdDecl)
+        if k >= 0: convs.delete k
+      for k in countdown(c.converterIndexMap.high, 0):
+        if c.converterIndexMap[k][1] == fwdDecl: c.converterIndexMap.delete k
       # Remove the forward declaration from prog.mem and scope
       if prog.mem.hasKey(fwdDecl):
         prog.mem.del(fwdDecl)
