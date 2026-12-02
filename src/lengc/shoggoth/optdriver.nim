@@ -259,6 +259,18 @@ proc isAssemblerProc(pragmas: Cursor): bool =
       result = true
     skip p
 
+proc emitNamesLocation(n: Cursor): bool =
+  ## Whether the tree at `n` holds an `emit` with an argument other than a
+  ## string: its C text may write, or take the address of, that location, which
+  ## no pass models. Such a body is left as written, as an assembler one is.
+  result = false
+  if n.kind != TagLit: return
+  var a = n
+  let isEmit = n.stmtKind == EmitS
+  a.loopInto:
+    if (isEmit and a.kind != StrLit) or emitNamesLocation(a): return true
+    skip a
+
 type
   Stage = enum
     stLoopIdioms   ## before the inliner: only the memory-loop idioms
@@ -295,7 +307,8 @@ proc rebuildTree(dest: var TokenBuf; n: var Cursor; suffix: string; st: var Stat
       dest.addSubtree d.params
       dest.addSubtree d.returnType
       dest.addSubtree d.pragmas
-      if d.body.kind == TagLit and not isAssemblerProc(d.pragmas):
+      if d.body.kind == TagLit and not isAssemblerProc(d.pragmas) and
+          not emitNamesLocation(d.body):
         if stage == stOptimize: inc st.bodies
         # Open a typenav scope for this proc and register its params, so the
         # alias pass's `getType` can resolve param/local types (mirrors how the C
