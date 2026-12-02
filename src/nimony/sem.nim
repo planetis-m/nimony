@@ -4416,6 +4416,7 @@ type ArrayConstrContext = object
   currentIndex: xint
   firstIdx: xint
   hasFirstIdx: bool
+  firstKey: TokenBuf # a first key naming a generic parameter
 
 proc semArrayConstrElem(c: var SemContext, dest: var TokenBuf, elem: var Item, it: Item, arrCtx: var ArrayConstrContext) =
   if elem.n.substructureKind == KvU:
@@ -4433,8 +4434,12 @@ proc semArrayConstrElem(c: var SemContext, dest: var TokenBuf, elem: var Item, i
       semExpr c, keyBuf, key
       if arrCtx.firstKeyType.typeKind == AutoT:
         arrCtx.firstKeyType = key.typ
-      if c.routine.kind == TemplateY:
-        discard "each template expansion checks the key"
+      if arrCtx.firstKey.len > 0 or c.routine.kind == TemplateY or
+          c.inGenericDefinition > 0 and containsGenericParams(readonlyCursorAt(keyBuf, 0)):
+        dest.addParLe KvU, elem.n.info # each template expansion or generic instance checks it
+        dest.add keyBuf
+        if arrCtx.firstKey.len == 0: # `[N: a, ...]`: the type's bounds are built from N
+          arrCtx.firstKey = ensureMove keyBuf
       else:
         # with the expected type the evaluator can run a `block` key
         var keyExpr = cursorAt(keyBuf, 0)
@@ -4453,6 +4458,7 @@ proc semArrayConstrElem(c: var SemContext, dest: var TokenBuf, elem: var Item, i
           arrCtx.currentIndex = val
       elem.n = key.n
       semExpr c, dest, elem
+      if arrCtx.firstKey.len > 0: dest.addParRi()
   else:
     if arrCtx.hasFirstIdx:
       inc arrCtx.currentIndex
@@ -4547,9 +4553,16 @@ proc semBracket(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[
       if ctx.firstKeyType.typeKind != AutoT:
         idxType = ctx.firstKeyType
       dest.addSubtree idxType
-      var serr = false
-      dest.addIntLit(asSigned(ctx.firstIdx, serr), info)
-      dest.addIntLit(asSigned(ctx.firstIdx + createXint(count.int64 - 1), serr), info)
+      if ctx.firstKey.len > 0:
+        dest.add ctx.firstKey
+        dest.buildTree AddX, info:
+          dest.addSubtree idxType
+          dest.add ctx.firstKey
+          dest.addIntLit(count - 1, info)
+      else:
+        var serr = false
+        dest.addIntLit(asSigned(ctx.firstIdx, serr), info)
+        dest.addIntLit(asSigned(ctx.firstIdx + createXint(count.int64 - 1), serr), info)
   let expected = it.typ
   it.typ = typeToCursor(c, dest, typeStart)
 
@@ -4569,9 +4582,11 @@ proc semBracket(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[
       buildErr c, dest, info, "invalid expected type for array constructor: " & typeToString(expected)
 
   dest.shrink typeStart
-  dest.insert it.typ, typeInsertPos
-  # the aconstr was sealed above; the inserted type grew its contents:
-  widenSealed dest, exprStart, subtreeWidth(it.typ)
+  if ctx.firstKey.len > 0: dest.retagAt(exprStart, BracketX) # with its keys, for each instance
+  else:
+    dest.insert it.typ, typeInsertPos
+    # the aconstr was sealed above; the inserted type grew its contents:
+    widenSealed dest, exprStart, subtreeWidth(it.typ)
   commonType c, dest, it, exprStart, expected
 
 proc semCurly(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[SemFlag]) =

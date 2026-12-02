@@ -19,3 +19,8 @@ let Lookuptable3 = [
 let Lookuptable4: array[0..1, string] = [(block: 1): "1", 0: "2"]
 # an undeclared key is reported, not dropped
 let Lookuptable5 = [undefinedXyz: "a", 4: "b"]
+# a key naming a generic parameter is order-checked in each instance
+proc gapped[N: static int](): string =
+  let a = [N: "a", (N+2): "b"]
+  result = a[N+1]
+discard gapped[3]()

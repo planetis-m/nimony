@@ -44,3 +44,15 @@ template keyed(k: untyped): untyped = [k: "c", k+1: "d"]
 echo keyed(0)[1]
 template keyedI(k: int): untyped = [k: "e", k+1: "f"]
 echo keyedI(0)[1]
+template keyedS(k: static int): untyped = [k: "g", k+1: "h"]
+echo keyedS(4)[5]
+
+# a key naming a generic parameter gives the start index in each instance
+proc fromParam[T](x: T): string =
+  let a = [sizeof(T): "i", 5: "j"]
+  result = a[5]
+echo fromParam(1'i32)
+proc fromStatic[N: static int](): string =
+  let a = [N: "k", (N+1): "l"]
+  result = a[N+1]
+echo fromStatic[3]()
