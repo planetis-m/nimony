@@ -1213,8 +1213,6 @@ proc semLocalTypeImpl*(c: var SemContext; dest: var TokenBuf; n: var Cursor;
         while n.hasMore:
           semLocalTypeImpl c, dest, n, context
     of TupleT:
-      if tryTypeClass(c, dest, n):
-        return
       semTupleType c, dest, n
     of ArrayT:
       if tryTypeClass(c, dest, n):

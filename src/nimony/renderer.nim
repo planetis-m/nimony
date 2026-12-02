@@ -848,7 +848,11 @@ proc gtype(g: var SrcGen, n: var Cursor, c: Context) =
           put(g, tkBracketRi, "]")
     of TypekindT:
       n.into:
-        gtype(g, n, c)
+        if n.typeKind == TupleT:
+          put(g, tkTuple, "tuple") # the class, not the empty tuple `tuple[]`
+          skip n
+        else:
+          gtype(g, n, c)
     of PtrT:
       put(g, tkPtr, "ptr")
       n.into:

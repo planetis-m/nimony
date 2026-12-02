@@ -807,7 +807,14 @@ proc toNif*(n, parent: PNode; c: var TranslationContext; allowEmpty = false) =
         toNif(last, n, c)
     c.b.endTree()
 
-  of nkTupleTy, nkTupleClassTy:
+  of nkTupleClassTy:
+    # the bare `tuple` type class; `(tuple)` alone is the empty tuple `tuple[]`
+    c.b.addTree(TypekindL)
+    relLineInfo(n, parent, c)
+    c.b.addTree(TupleL)
+    c.b.endTree()
+    c.b.endTree()
+  of nkTupleTy:
     c.b.addTree(nodeKindTranslation(n.kind))
     relLineInfo(n, parent, c)
     for i in 0..<n.len:

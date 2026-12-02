@@ -343,7 +343,7 @@ grammar:
 
   tupleTypeBracket "'[' optInd (identColonEquals (comma | semicolon)?)* optPar ']'"
   tupleType "tuple[ 'tuple' tupleTypeBracket ]"
-  tupleType "tuple[ 'tuple' %at ]"
+  tupleType "typekind[ 'tuple' %at tuple[ %at ] ]"
   # A bare `tuple` is an `nkTupleClassTy` that `parseTuple` creates only after
   # it has seen there is no bracket -- at the token after the keyword.
   # GRAMMAR.TXT: the bracket is mandatory. `parseTuple(indentAllowed=false)`
