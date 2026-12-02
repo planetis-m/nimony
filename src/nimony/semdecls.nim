@@ -1963,6 +1963,10 @@ proc fitTypeToPragmas(c: var SemContext; dest: var TokenBuf; pragmas: CrucialPra
     if isNominal(typ.typeKind) or isRefPtrObjectBody(c, typ):
       # ok: for `ref/ptr object` the importc pragma sits on the inner object
       discard
+    elif typ.typeKind in {ProctypeT, ItertypeT}:
+      # a proc type has no C name to import; under `{.push importc.}` the
+      # pragma is for the routines of the section
+      discard
     elif typ.typeKind in {IntT, UIntT, FloatT, CharT, PointerT, CstringT}:
       let info = typ.info
       let kind = if ImportcP in pragmas.flags: ImportcP else: ImportcppP
