@@ -358,8 +358,8 @@ type
     forwardDecls*: seq[ForwardDecl] ## forward declaration candidates, in source order
     forwardDeclsByName*: Table[StrId, seq[int]] ## indexes into `forwardDecls`
     compiledMacros*: Table[SymId, string] # mapping macro SymId to compiled plugin path
-    matchedForwardDecls*: HashSet[SymId] ## Forward decls whose matching
-      ## implementation has been seen. The proc-decl tokens are still in
+    matchedForwardDecls*: Table[SymId, SymId] ## Forward decls whose matching
+      ## implementation has been seen, mapped to that implementation. The proc-decl tokens are still in
       ## `dest` (because we've already moved past them when the match
       ## happens), so `writeOutput` strips them before serialising the
       ## module so they do not leak into the export index. See

@@ -30,7 +30,7 @@ proc findMatchingForwardDecl(c: var SemContext; symId: SymId; signature: Cursor)
   result = NoSymId
   for i in c.forwardDeclsByName.getOrDefault(symToIdent(symId)):
     let fwd = c.forwardDecls[i].sym
-    if fwd != symId and fwd notin c.matchedForwardDecls and
+    if fwd != symId and not c.matchedForwardDecls.hasKey(fwd) and
         c.forwardDecls[i].scope == c.currentScope.up and
         sameTreesButIgnoreSymIds(readonlyCursorAt(c.forwardDecls[i].signature, 0), signature):
       return fwd
@@ -1392,7 +1392,7 @@ proc handleForwardDeclarations(c: var SemContext; inputSignature: Cursor; info: 
       # Mark the forward decl for removal from `dest` at writeOutput time —
       # we cannot splice now without invalidating positions other callers
       # are still holding (e.g. the impl's own `declStart`).
-      c.matchedForwardDecls.incl fwdDecl
+      c.matchedForwardDecls[fwdDecl] = symId
   elif needsImplementation(kind, crucial):
     # This is a forward declaration - register it as a candidate
     addForwardDecl(c, symId, info, writtenSignature(inputSignature))

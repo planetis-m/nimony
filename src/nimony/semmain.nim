@@ -158,7 +158,7 @@ proc pruneMatchedForwardDecls(c: var SemContext; dest: var TokenBuf) =
   while i < dest.len:
     if readonlyCursorAt(dest, i).kind == TagLit and
         childCursor(readonlyCursorAt(dest, i)).isSymbolDef and
-        childCursor(readonlyCursorAt(dest, i)).symId in c.matchedForwardDecls:
+        c.matchedForwardDecls.hasKey(childCursor(readonlyCursorAt(dest, i)).symId):
       # Overwrite exactly the decl's subtree. `span` is jump-based under
       # `-d:virtualParRi` (the subtree's ParRis are elided, so a raw
       # nesting counter would run to the end of the buffer) and
@@ -551,12 +551,20 @@ proc checkForwardDeclsImplemented(c: var SemContext; dest: var TokenBuf) =
   ## spells a type differently from its implementation ends up here too.
   var missing: seq[(SymId, NifLineInfo)] = @[]
   for fwd in c.forwardDecls:
-    if fwd.sym notin c.matchedForwardDecls:
+    if not c.matchedForwardDecls.hasKey(fwd.sym):
       missing.add (fwd.sym, fwd.info)
   for (sym, info) in missing:
     c.buildErr dest, info, "forward declaration of '" & pool.symBasename(sym) &
       "' has no implementation; an implementation matches only if it spells " &
       "the generic parameters, parameters and return type with the same tokens"
+  # A nested routine's body is checked where it is declared, so a call
+  # written before the implementation names the forward decl: redirect it.
+  if c.matchedForwardDecls.len > 0:
+    for i in 0 ..< dest.len:
+      let n = readonlyCursorAt(dest, i)
+      if n.kind == Symbol:
+        let impl = c.matchedForwardDecls.getOrDefault(n.symId, NoSymId)
+        if impl != NoSymId: dest[i] = symToken(impl)
 
 proc checkDestroysHaveWasMoved(c: var SemContext; dest: var TokenBuf) =
   ## A written `=destroy` frees what `=wasMoved` must then forget, and the
