@@ -1,0 +1,1 @@
+tests/nimony/errmsgs/tviewparam_object.nim(8, 7) Error: borrow of 's' escapes the proc; a view parameter is passed by value, so a returned view can only borrow what it views, not its own fields [pass --verbose for the Final IR]

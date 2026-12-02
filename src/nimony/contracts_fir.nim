@@ -781,6 +781,15 @@ proc checkResultBorrow(c: var FirContext; value: Cursor) =
     if root in c.p.laterParams and borrowMode(c, borrowed) == IsBorrowable:
       buildErr c, value.info, "borrow of " & borrowedName(c, root) &
         " escapes the proc; a returned view can only borrow from the first parameter"
+    elif root != NoSymId and borrowMode(c, borrowed) == IsBorrowable and
+        (let p = localInfoOf(c, root); isParamLike(p.kind) and
+         (isViewType(p.typ) or isVarOpenArray(c, p.typ))) and
+        not cursorIsNil(ownStorage(c, borrowed)):
+      # a view parameter is passed by value (#3187): its own fields die with
+      # the call, only what it views outlives it (llms#534)
+      buildErr c, value.info, "borrow of " & borrowedName(c, root) &
+        " escapes the proc; a view parameter is passed by value, so a returned " &
+        "view can only borrow what it views, not its own fields"
 
 proc checkEscapingBorrow(c: var FirContext; value: Cursor; destRoot: SymId) =
   if destRoot != NoSymId and outlivesProc(c, destRoot):
