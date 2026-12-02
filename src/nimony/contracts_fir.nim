@@ -684,6 +684,34 @@ proc checkBorrowConflict(c: var FirContext; mut: Cursor; info: NifLineInfo;
   if conflict:
     buildErr c, info, "'" & asNimCode(locRootSym(c, mut)) & "' is borrowed and cannot be " & action
 
+proc isVarOpenArray(c: var FirContext; t: Cursor): bool =
+  ## `var V` for a view type `V`: `var openArray[T]`, a `.view` type, a tuple
+  ## holding one. It is passed by value like `V` (#3187), so it is never
+  ## replaced and its own fields never change; only what it views can.
+  result = t.typeKind == MutT and isViewType(t.childCursor)
+
+proc ownStorage(c: var FirContext; n: Cursor): Cursor =
+  ## What holds the location `n` in its own storage: its root variable, or a
+  ## call returning a `var` view. Nil when `n` lies behind a pointer or inside
+  ## what a stored view points to (`s.v[i]` is `[]`(s.v, i)).
+  result = n
+  var guard = 0
+  while guard < 64:
+    if result.isTagLit and (result.exprKind == HderefX or
+        derefsPointer(c, result, {PtrT, RefT})): return default(Cursor)
+    let isCall = result.isTagLit and result.exprKind in CallKinds
+    if isCall and isVarOpenArray(c, getType(c.typeCache, result)): return
+    let inner = locInner(c, result, true)
+    if cursorIsNil(inner): return
+    if isCall and isViewType(skipModifier(getType(c.typeCache, inner))):
+      # through a stored view, unless it was made just here from storage
+      var src = inner
+      while src.isSymbol and followsInto(c, src, true):
+        src = c.p.inlineVars.getOrQuit(src.symId)
+      if not establishesBorrow(c, src): return default(Cursor)
+    result = inner
+    inc guard
+
 proc localInfoOf(c: var FirContext; s: SymId): LocalInfo =
   ## `getLocalInfo` only knows the locals of the proc under analysis; a global
   ## carries a module suffix and has to be loaded from disk.
@@ -1972,24 +2000,6 @@ proc stepCall(c: var FirContext; n: Cursor; loc: var VarId; delta: var xint;
   callee = sub(callee)
   var stepArg = default(Cursor)
   result = stepCallAt(c, callee, loc, delta, stepArg, mayWrap)
-
-proc isVarOpenArray(c: var FirContext; t: Cursor): bool =
-  ## `var openArray[T]`: a view whose elements may be written but which itself
-  ## is never replaced — nothing done through it changes its length. `openArray`
-  ## is the `{.view.}` type.
-  result = false
-  if t.typeKind == MutT:
-    var e = t
-    e = sub(e)
-    if e.isSymbol:
-      var decl = default(Cursor)
-      if c.moduleTypes.hasKey(e.symId):
-        decl = c.moduleTypes.getOrQuit(e.symId)
-      else:
-        let sym = tryLoadSym(e.symId)
-        if sym.status == LacksNothing and sym.decl.symKind == TypeY: decl = sym.decl
-      if not cursorIsNil(decl):
-        result = hasPragma(asTypeDecl(decl).pragmas, ViewP)
 
 proc isViewLen(c: FirContext; i: int; root: SymId): bool =
   ## Is derived location `i` the length field of the view `root` itself?
@@ -5026,6 +5036,13 @@ proc storeValue(c: var FirContext; n: var Cursor; valueStart, valueFacts, rhs: C
   # destination itself is accounted for.
   let written = writtenRootOf(c.typeCache, n, c.p.aliasInits)
 
+  let own = ownStorage(c, n)
+  if not cursorIsNil(own) and isVarOpenArray(c, getType(c.typeCache, own)) and
+      (not own.isSymbol or own.symId in c.forBinders or
+       isParamLike(localInfoOf(c, own.symId).kind)):
+    c.buildErr n.info, "a `var` view is passed by value: it cannot be replaced and " &
+      "its own fields cannot change; only the elements it views can"
+
   # Now handle the destination (a Symbol; the NJVL `(v symId version)` form
   # is no longer produced, see the `VV` branch of `traverseStmt`)
   let destSymId = extractSymIdForStore(n)
@@ -5059,8 +5076,6 @@ proc storeValue(c: var FirContext; n: var Cursor; valueStart, valueFacts, rhs: C
       # Sem already rejected a source-level `x = …` on it.
       if isInitialized(c, symId):
         c.buildErr n.info, "invalid reassignment to `let` variable"
-    elif isParamLike(x.kind) and isVarOpenArray(c, x.typ):
-      c.buildErr n.info, "a `var openArray` parameter cannot be replaced; only its elements can change"
 
     var fact = query(getVarId(c, symId), InvalidVarId, createXint(0'i32))
     markInit(c, symId)
