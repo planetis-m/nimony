@@ -1,0 +1,1 @@
+tests/nimony/errmsgs/tvarview_result.nim(9, 11) Error: a `var` view is passed by value: it cannot be replaced and its own fields cannot change; only the elements it views can [pass --verbose for the Final IR]
