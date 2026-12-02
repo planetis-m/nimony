@@ -4433,20 +4433,24 @@ proc semArrayConstrElem(c: var SemContext, dest: var TokenBuf, elem: var Item, i
       semExpr c, keyBuf, key
       if arrCtx.firstKeyType.typeKind == AutoT:
         arrCtx.firstKeyType = key.typ
-      # with the expected type the evaluator can run a `block` key
-      var keyExpr = cursorAt(keyBuf, 0)
-      var valBuf = evalExpr(c, keyExpr, key.typ)
-      var v = cursorAt(valBuf, 0)
-      if v.exprKind == ConvX: # a value of a range type: `(conv T x)`
-        inc v; skip v
-      let val = evalOrdinal(c, v) # an enum value comes back as its field symbol
-      if not isNaN(val):
-        if not arrCtx.hasFirstIdx:
-          arrCtx.firstIdx = val
-          arrCtx.hasFirstIdx = true
-        elif val - arrCtx.currentIndex != createXint(1'i64):
-          c.buildErr(dest, cursorAt(keyBuf, 0).info, "invalid order in array constructor")
-        arrCtx.currentIndex = val
+      if c.routine.kind == TemplateY:
+        discard "each template expansion checks the key"
+      else:
+        # with the expected type the evaluator can run a `block` key
+        var keyExpr = cursorAt(keyBuf, 0)
+        var valBuf = evalExpr(c, keyExpr, key.typ)
+        var v = cursorAt(valBuf, 0)
+        if v.exprKind == ConvX: # a value of a range type: `(conv T x)`
+          inc v; skip v
+        let val = evalOrdinal(c, v) # an enum value comes back as its field symbol
+        if v.isTagLit and v.cursorTagId == nifpools.ErrT: dest.add valBuf # a key must be a constant
+        elif not isNaN(val):
+          if not arrCtx.hasFirstIdx:
+            arrCtx.firstIdx = val
+            arrCtx.hasFirstIdx = true
+          elif val - arrCtx.currentIndex != createXint(1'i64):
+            c.buildErr(dest, cursorAt(keyBuf, 0).info, "invalid order in array constructor")
+          arrCtx.currentIndex = val
       elem.n = key.n
       semExpr c, dest, elem
   else:

@@ -17,3 +17,5 @@ let Lookuptable3 = [
 ]
 # a `block` key of a declared range index type is order-checked too
 let Lookuptable4: array[0..1, string] = [(block: 1): "1", 0: "2"]
+# an undeclared key is reported, not dropped
+let Lookuptable5 = [undefinedXyz: "a", 4: "b"]

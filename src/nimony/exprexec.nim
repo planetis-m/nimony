@@ -796,6 +796,9 @@ proc emitUsedDecls(c: var SynthesizeSerializerCtx; s: var SemContext; stack: var
           if typ.kind == Symbol: stack.add typ.symId
         # A module is imported by the sub-compile, never declared (an ident
         # `system` also finds the module).
+        elif res.status == LacksNothing and res.decl.symKind in {GvarY, GletY, TvarY, TletY}:
+          # a module variable has a value at run time only, not its initializer
+          c.errorMsg = "cannot evaluate at compile time: " & pool.symBasename(sym)
         elif res.status == LacksNothing and res.decl.symKind notin {FldY, ModuleY}:
           var deps = newSeq[SymId]()
           collectSymDefs(res.decl, inlineDefs)

@@ -42,3 +42,5 @@ echo FromBlock[1], FromBlock[2]
 
 template keyed(k: untyped): untyped = [k: "c", k+1: "d"]
 echo keyed(0)[1]
+template keyedI(k: int): untyped = [k: "e", k+1: "f"]
+echo keyedI(0)[1]
