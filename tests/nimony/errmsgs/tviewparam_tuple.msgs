@@ -1,0 +1,1 @@
+tests/nimony/errmsgs/tviewparam_tuple.nim(4, 8) Error: borrow of 't' escapes the proc; a view parameter is passed by value, so a returned view can only borrow what it views, not its own fields [pass --verbose for the Final IR]
