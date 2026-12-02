@@ -1,0 +1,1 @@
+tests/nimony/errmsgs/tdefault_tuple_class.nim(2, 16) Error: cannot build tuple constructor for type: tuple

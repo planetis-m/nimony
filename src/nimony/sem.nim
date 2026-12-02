@@ -5849,6 +5849,10 @@ proc semNewref(c: var SemContext; dest: var TokenBuf; it: var Item) =
   commonType c, dest, it, exprStart, expected
 
 proc buildDefaultTuple(c: var SemContext; dest: var TokenBuf; typ: Cursor; info: NifLineInfo) =
+  if typ.typeKind == TypekindT:
+    # the `tuple` type class has no value
+    c.buildErr dest, info, "cannot build tuple constructor for type: " & typeToString(typ)
+    return
   dest.addParLe(TupconstrX, info)
   dest.addSubtree typ
   var currentField = typ
