@@ -1365,7 +1365,8 @@ proc needsImplementation(kind: SymKind; crucial: CrucialPragma): bool =
     {ImportcP, ImportcppP, ImportjsP, ErrorP, BorrowP, PluginP,
      IntrinsicP, InstructionP} * crucial.flags == {}
 
-proc handleForwardDeclarations(c: var SemContext; inputSignature: Cursor; info: NifLineInfo;
+proc handleForwardDeclarations(c: var SemContext; dest: var TokenBuf; beforeExportMarker: int;
+                               inputSignature: Cursor; info: NifLineInfo;
                                symId: SymId; kind: SymKind; crucial: CrucialPragma; hasBody: bool) =
   ## Handle forward declaration registration and matching during signature checking.
   ## On a successful match, the forward decl's `SymId` is added to
@@ -1380,6 +1381,10 @@ proc handleForwardDeclarations(c: var SemContext; inputSignature: Cursor; info: 
       var signature = writtenSignature(inputSignature)
       fwdDecl = findMatchingForwardDecl(c, symId, beginRead(signature))
     if fwdDecl != NoSymId:
+      # The forward decl's export marker exports the implementation.
+      let fwd = tryLoadSym(fwdDecl)
+      if fwd.status == LacksNothing and dest[beforeExportMarker].kind == DotToken:
+        dest[beforeExportMarker] = asRoutine(fwd.decl).exported.load
       # The implementation is the converter.
       for convs in c.converters.mvalues:
         let k = convs.find(fwdDecl)
@@ -1749,7 +1754,7 @@ proc semProcImpl(c: var SemContext; dest: var TokenBuf; it: var Item; kind: SymK
       # Forward declarations: a toplevel routine is declared in the signature
       # phase, a nested one in the body phase. `OkNew` is its first sem.
       if status == OkNew and pass in {checkSignatures, checkBody}:
-        handleForwardDeclarations(c, inputSignature, info, symId, kind, crucial,
+        handleForwardDeclarations(c, dest, beforeExportMarker, inputSignature, info, symId, kind, crucial,
                                   hasBody = not it.n.isDotToken)
 
       publishSignature dest, symId, declStart
