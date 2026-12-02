@@ -46,7 +46,7 @@ of bug: the goto form could impose an evaluation order that a later pass then
 contradicted (see the `AndX`/`OrX` note in `xelim.isComplex`).
 ]##
 
-import std / [assertions, intsets]
+import std / [assertions, intsets, tables]
 
 include ".." / lib / nifprelude
 include ".." / lib / compat2
@@ -65,6 +65,9 @@ type
       ## contains token `i`, or -1 for the root. This is what makes "what runs
       ## after this subtree" answerable from any position in the middle of the
       ## tree, which is what a flat goto stream gave for free.
+    views: Table[SymId, seq[SymId]]
+      ## root -> `{.inline.}` `lent`/`var` call temps borrowing from it: a read
+      ## of such a temp is a read of the root (`lastReadOf`).
     built: bool
 
 proc rootOf*(n: Cursor; mode = CanFollowDerefs): SymId =
@@ -656,6 +659,7 @@ proc build(m: var MoverContext; buf: TokenBuf) =
   # sits and the index of its last content token.
   var openAt: seq[int32] = @[]
   var openLast: seq[int32] = @[]
+  var viewRoot = initTable[SymId, SymId]() # view temp -> what it borrows from
   for i in 0 ..< buf.len:
     while openLast.len > 0 and openLast[openLast.len-1] < int32(i):
       discard openAt.pop()
@@ -667,6 +671,16 @@ proc build(m: var MoverContext; buf: TokenBuf) =
     if buf[i].kind == TagLit:
       let c = readonlyCursorAt(buf, i)
       openAt.add int32(i)
+      if c.stmtKind in {LetS, VarS}:
+        var d = c
+        let r = takeLocal(d, SkipFinalParRi)
+        if r.typ.typeKind in {LentT, MutT} and r.val.exprKind in CallKinds and
+            hasPragma(r.pragmas, InlineP):
+          # `tl(tv(x))` borrows `x` through the temp of `tv(x)`, declared first
+          var root = rootOf(r.val, CanFollowCalls)
+          root = viewRoot.getOrDefault(root, root)
+          viewRoot[r.name.symId] = root
+          m.views.mgetOrPut(root, @[]).add r.name.symId
       openLast.add int32(i + subtreeWidth(c) - 1)
   m.built = true
 
@@ -679,6 +693,11 @@ proc isLastUse*(n: Cursor; buf: var TokenBuf;
   assert idx >= 0
   var other = default Cursor
   result = isLastReadImpl(mover, buf, int32(idx), n, other)
+  for v in mover.views.getOrDefault(rootOf(n, CannotFollowDerefs)):
+    if not result: break
+    var vbuf = createTokenBuf(1)
+    vbuf.addSymUse v, n.info
+    result = isLastReadImpl(mover, buf, int32(idx), beginRead(vbuf), other)
   if other.cursorIsNil or not other.hasCurrentToken:
     # `other` can sit at a scope's end; there is no token to read info from.
     otherUsage = NoLineInfo
