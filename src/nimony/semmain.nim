@@ -492,6 +492,9 @@ func hasPendingPlugins(c: SemContext): bool {.inline.} = c.pendingTypePlugins.le
 proc lowerAndProve(c: var SemContext; dest: var TokenBuf) =
   ## Lower the module to the Final IR (`doc/internals/final_ir.md`), prove its
   ## contracts and publish the lowered tree without the prover's facts.
+  # Derefs reports its errors as `(err)` nodes; they are reported here, before
+  # the prover reads them as operands and reports a symptom instead.
+  if reportErrors(dest) > 0: quit 1
   if c.g.config.keepSemTree:
     # The structured tree, for the sem validator; the compiler never reads it.
     onRaiseQuit writeFile(dest, c.g.config.nifcachePath & "/" & c.thisModuleSuffix & ".sem.nif")
