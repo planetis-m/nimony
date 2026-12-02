@@ -31,3 +31,12 @@ type Plain = proc (x: int32): int32
 proc thrice(x: int32): int32 = x * 3'i32
 let p: Plain = thrice
 echo p(3'i32)
+
+# A type whose body is a proc type has no C name: a pushed `importc` leaves it
+# alone.
+{.push importc.}
+type ImportedCb = proc (x: cint) {.cdecl.}
+{.pop.}
+proc show(x: cint) {.cdecl.} = echo x
+let icb: ImportedCb = show
+icb(7)
