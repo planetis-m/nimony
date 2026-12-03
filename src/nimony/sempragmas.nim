@@ -707,12 +707,12 @@ proc semPragma*(c: var SemContext; dest: var TokenBuf; n: var Cursor; crucial: v
     n = start; skip n
 
 proc isProcTypeProperty(n: Cursor): bool =
-  ## A pragma that is part of a proc type: its calling convention, `raises`,
-  ## `closure` or `passive` (what `sigmatch.extractProcProps` compares).
+  ## A pushed pragma that is part of a proc type: `raises`, `closure` or
+  ## `passive`. A pushed calling convention is for the routines of the
+  ## section, never for a proc type (as in Nim 2).
   var n = n
   if n.substructureKind == KvU or n.exprKind == CallX: inc n
-  result = callConvKind(n) != NoCallConv or
-    pragmaKind(n) in {CallConvP, RaisesP, ClosureP, PassiveP}
+  result = pragmaKind(n) in {RaisesP, ClosureP, PassiveP}
 
 proc semPragmas*(c: var SemContext; dest: var TokenBuf; n: var Cursor; crucial: var CrucialPragma; kind: SymKind;
                  forProcType = false) =
@@ -791,8 +791,8 @@ proc semPragmas*(c: var SemContext; dest: var TokenBuf; n: var Cursor; crucial: 
       crucial.flags.incl AssumeSyncP
       dest.addParLe AssumeSyncP, info
       dest.addParRi()
-    # A local that a template expansion declares may only be read in a `when`
-    # branch that is not taken: it is exempt from the unused check.
+    # A local that a template or macro expansion declares may only be read in
+    # a `when` branch that is not taken: it is exempt from the unused check.
     if kind in UsedCheckedKinds and c.templCallInfos.len > 0 and
         UsedP notin crucial.flags:
       if not pragmaOpen:

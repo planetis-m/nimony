@@ -848,7 +848,9 @@ proc trExplicitCopy(c: var Context; n: var Cursor; op: AttachedOp) =
         n.into:
           tr c, n, DontCare
       else:
-        tr c, n, DontCare
+        # `dest: var T`: a hook-less copy is a bitwise copy into the location
+        copyIntoKind c.dest, HderefX, info:
+          tr c, n, DontCare
       tr c, n, DontCare
       c.dest.addParRi(n.endInfo)
 
@@ -916,6 +918,11 @@ proc trOnlyEssentials(c: var Context; n: var Cursor)
       trExplicitWasMoved c, n
     of TraceX:
       trExplicitTrace c, n
+    of EmoveX:
+      # `ensureMove` implies no runtime operation, and in `.nodestroy` an
+      # assignment is a bitwise copy: drop the annotation.
+      n.into:
+        trOnlyEssentials c, n
     of NoExpr:
       case n.stmtKind
       of LocalDecls:
@@ -999,7 +1006,7 @@ proc trOnlyEssentials(c: var Context; n: var Cursor)
         DefaultobjX, DefaulttupX, DefaultdistinctX, DelayX,
         Delay0X, SuspendX, ExprX, DoX, ArratX, TupatX, PlussetX,
         MinussetX, MulsetX, XorsetX, EqsetX, LesetX, LtsetX,
-        InsetX, CardX, EmoveX, InternalTypeNameX,
+        InsetX, CardX, InternalTypeNameX,
         InternalFieldPairsX, FailedX, IsX, EnvpX, KvX, ToClosureX, PluginCallX:
       # all other expression kinds: copy the head and recurse into the children
       copyInto c.dest, n:
