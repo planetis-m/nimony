@@ -148,17 +148,19 @@ proc writeNewDepsFile(c: var SemContext; outfile: string) =
   onRaiseQuit writeFile(deps, depsFile)
 
 proc pruneMatchedForwardDecls(c: var SemContext; dest: var TokenBuf) =
-  ## Overwrite `(proc :sym ...)` subtrees with DotTokens for every symbol
-  ## in `c.matchedForwardDecls`. We can't splice during sem (positions
-  ## held by other unmatched forward decls would shift), so we do a
-  ## single in-place pass before serialisation. The DotTokens are valid
-  ## NIF stand-ins and `derefs.nim` strips them later in the pipeline.
+  ## Overwrite the bodyless `(proc :sym ...)` of every symbol in
+  ## `c.matchedForwardDecls` with DotTokens: its implementation defines the
+  ## same symbol. We can't splice during sem (positions held by other
+  ## unmatched forward decls would shift), so we do a single in-place pass
+  ## before serialisation. The DotTokens are valid NIF stand-ins and
+  ## `derefs.nim` strips them later in the pipeline.
   if c.matchedForwardDecls.len == 0: return
   var i = 0
   while i < dest.len:
     if readonlyCursorAt(dest, i).kind == TagLit and
         childCursor(readonlyCursorAt(dest, i)).isSymbolDef and
-        childCursor(readonlyCursorAt(dest, i)).symId in c.matchedForwardDecls:
+        childCursor(readonlyCursorAt(dest, i)).symId in c.matchedForwardDecls and
+        asRoutine(readonlyCursorAt(dest, i), SkipInclBody).body.isDotToken:
       # Overwrite exactly the decl's subtree. `span` is jump-based under
       # `-d:virtualParRi` (the subtree's ParRis are elided, so a raw
       # nesting counter would run to the end of the buffer) and
