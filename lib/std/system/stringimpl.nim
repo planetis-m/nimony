@@ -679,9 +679,21 @@ func setLen*(s: var string; newLen: int) =
 
 # ---- indexing ----
 
+template inlineCharOf(s: string; i: int): char =
+  ## Inline char `i` (`0 ..< PayloadSize`) by shift and mask of the header
+  ## words, not through `addr s`: a copy of `s` can then stay in registers.
+  ## Byte `k = i+1` of the header is byte `k mod W` of word `k div W`.
+  let k = uint(i) + 1'u
+  let w = if k < uint(sizeof(uint)): s.bytes else: cast[uint](s.more)
+  let b = k and uint(sizeof(uint) - 1)
+  when defined(bigEndian):
+    char((w shr ((uint(sizeof(uint)) - 1'u - b) * 8'u)) and 0xFF'u)
+  else:
+    char((w shr (b * 8'u)) and 0xFF'u)
+
 func `[]`*(s: string; i: int): char {.requires: (i < len(s) and i >= 0), alwaysInline.} =
   if ssLen(s) > PayloadSize: s.more.data[i]
-  else: inlinePtr(s)[i]
+  else: inlineCharOf(s, i)
 
 func `[]=`*(s: var string; i: int; c: char) {.requires: (i < len(s) and i >= 0),
     ensures: len(s) == old(len(s)), inline.} =
