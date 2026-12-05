@@ -305,6 +305,8 @@ func freshScalarName(c: var Context): string =
   inc c.counter
   result = "`sroa." & $c.counter
 
+# Deliberately a proc: it returns a mutable table slot and host
+# `tables.getOrQuit` is effectful under `--experimental:strictFuncs`.
 proc cand(c: var Context; s: SymId): var Candidate {.inline.} =
   c.candidates.getOrQuit(s)
 
@@ -788,9 +790,20 @@ proc emitRewritten(c: var Context; dest: var TokenBuf; n: Cursor) =
     dest.openTag tag
     if li.isValid: dest.appendLineInfo li
     var m = n
-    m.loopInto:
-      emitRewritten(c, dest, m)
-      skip m
+    if n.exprKind == DotC:
+      # Only the object is an expression. The field is a field symbol, not a use of a
+      # local: a local spelled like the field (`let v6 = ... e.address.v6`) shares its
+      # SymId, and rewriting it would put the rebuilt object in the field slot.
+      m.into:
+        emitRewritten(c, dest, m)                    # the object
+        skip m
+        while m.hasMore:                             # field, inheritance depth
+          dest.addSubtree m
+          skip m
+    else:
+      m.loopInto:
+        emitRewritten(c, dest, m)
+        skip m
     dest.closeTag()
   else:
     dest.addSubtree n
@@ -868,7 +881,7 @@ proc buildFieldAsgn(c: var Context; oSym, f: SymId; at: Cursor; value: Cursor;
   else: emitRewritten(c, buf, value)
   result = finishSynth(c, ensureMove(buf))
 
-proc replaceWhole(c: var Context; pos: int; stmts: seq[Cursor]) =
+func replaceWhole(c: var Context; pos: int; stmts: seq[Cursor]) =
   ## The statement at `pos` becomes `stmts`, in order.
   for i in 0 ..< stmts.len:
     if i == 0: c.patchset.addSubst(pos, stmts[i])
@@ -1043,7 +1056,7 @@ proc scalarize(buf: var TokenBuf; m: ptr MainModule; temps: var int;
       if not c.cand(it[1]).disqualified: kept.add it
     survPairs = kept
   if survPairs.len == 0: return
-  survPairs.sort(proc(a, b: (int, SymId)): int = cmp(a[0], b[0]))
+  survPairs.sort(func(a, b: (int, SymId)): int = cmp(a[0], b[0]))
 
   # Assign scalar names in source order (deterministic output / codegen).
   for it in survPairs:

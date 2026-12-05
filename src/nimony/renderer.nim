@@ -1245,10 +1245,20 @@ proc gtry(g: var SrcGen, n: var Cursor) =
     while n.substructureKind == ExceptU:
       optNL(g)
       n.into:
-        if not n.isDotToken:
+        if n.stmtKind == LetS:
+          # `except T as e` is `(except (let e . . T .) body)`
+          putWithSpace(g, tkExcept, "except")
+          let local = asLocal(n)
+          var typ = local.typ
+          gsub(g, typ, c)
+          put(g, tkSpaces, Space)
+          putWithSpace(g, tkAs, "as")
+          var name = local.name
+          gsub(g, name, c)
+          skip n
+        elif not n.isDotToken:
           putWithSpace(g, tkExcept, "except")
           gsub(g, n, c)
-          raiseAssert "todo"
         else:
           put(g, tkExcept, "except")
           inc n
@@ -1847,6 +1857,7 @@ proc gsub(g: var SrcGen, n: var Cursor, c: Context, fromStmtList = false, isTopL
         put(g, tkSymbol, opr)
         put(g, tkSpaces, Space)
         gsub(g, n)
+        if n.hasMore: skip n # the `.` of a proven divisor (doc/tags.md)
 
     of ModX, ShrX, ShlX, BitandX, BitorX, BitxorX, BitnotX:
       let opr = $n.exprKind
@@ -1857,6 +1868,7 @@ proc gsub(g: var SrcGen, n: var Cursor, c: Context, fromStmtList = false, isTopL
         put(g, tkSymbol, opr)
         put(g, tkSpaces, Space)
         gsub(g, n)
+        if n.hasMore: skip n # the `.` of a proven divisor
 
     of AshrX:
       n.into:

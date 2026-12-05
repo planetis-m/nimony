@@ -1192,6 +1192,34 @@ proc trFloatArith(c: var Context; dest: var TokenBuf; n: var Cursor) =
   trSons(c, dest, n)
   tryFoldFloatExpr(dest, start, c.bits)
 
+proc trDivMod(c: var Context; dest: var TokenBuf; n: var Cursor) =
+  ## An integer divisor owes `!= 0`. Unless the prover discharged that (a
+  ## trailing `.`, `contracts_fir.analyseDivMod`, which goes no further than
+  ## here) it goes through `nimCheckDiv`, in place, so the dividend is still
+  ## evaluated first.
+  var d = n
+  inc d
+  let typ = d
+  skip d
+  skip d
+  skip d
+  let checked = RangeCheck in c.activeChecks and typ.typeKind in {IntT, UIntT} and not d.hasMore
+  let info = n.info
+  let start = dest.len
+  copyInto dest, n:
+    tr(c, dest, n) # type
+    tr(c, dest, n) # dividend
+    if checked:
+      copyIntoKind dest, ConvX, info:
+        dest.copyTree typ
+        copyIntoKind dest, CallX, info:
+          dest.addSymUse pool.symId("nimCheckDiv.0." & SystemModuleSuffix), info
+          addIntTypedOp dest, ConvX, 64, info, tr(c, dest, n)
+    else:
+      tr(c, dest, n)
+    if n.hasMore: inc n # the prover's `.`
+  if not checked: tryFoldFloatExpr(dest, start, c.bits)
+
 # ---------------------------------------------------------------------
 # `delay(f(args))` hands `f`'s frame to a scheduler: it outlives the
 # statement that created it. A borrowed parameter of an owning type would
@@ -1376,6 +1404,30 @@ proc trExpr(c: var Context; dest: var TokenBuf; n: var Cursor) =
   while scopes.len > 0:
     n = scopes.pop(); skip n, SkipFull
 
+proc trTupleStores(c: var Context; dest: var TokenBuf; lhs: Cursor;
+                   src: TokenBuf; info: NifLineInfo) =
+  ## `(asgn a_i (tupat src i))` for each element `a_i` of the tuple
+  ## constructor `lhs`; a nested tuple destination recurses with
+  ## `(tupat src i)` as its source.
+  var n = sub(lhs)
+  skip n # the constructor's type
+  var i = 0
+  while n.hasMore:
+    var elemSrc = createTokenBuf(src.len + 4)
+    elemSrc.addParLe TupatX, info
+    elemSrc.add src
+    elemSrc.addIntLit(i, info)
+    elemSrc.addParRi()
+    if n.exprKind in {TupX, TupconstrX}:
+      trTupleStores c, dest, n, elemSrc, info
+      skip n
+    else:
+      dest.addParLe AsgnS, info
+      tr c, dest, n
+      dest.add elemSrc
+      dest.addParRi()
+    inc i
+
 proc trTupleAsgn(c: var Context; dest: var TokenBuf; n: var Cursor) =
   ## Lower `(a, b, ...) = rhs` (LHS is `tup`/`tupconstr`) into:
   ##   (stmts (var :tmp <tupleType> <rhs>)
@@ -1384,22 +1436,17 @@ proc trTupleAsgn(c: var Context; dest: var TokenBuf; n: var Cursor) =
   ##          ...)
   ## NIFC rejects the naive `(asgn (oconstr ...) rhs)` because an oconstr
   ## is not a valid L-value, so the destructuring assignment must be
-  ## broken apart before codegen sees it.
+  ## broken apart before codegen sees it. A nested tuple destination reads
+  ## `(tupat (tupat tmp i) j)`: every value is in `tmp` before any store.
   let info = n.info
   let asgnStart = n # past `asgn` tag
   n = sub(n)
   let lhsTagInfo = n.info
-  let lhsStart = n # past LHS `tup`/`tupconstr` tag
-  n = sub(n)
+  let lhs = n
   # The tuple constructor's first child is the type (a `(tuple ...)`
   # subtree); the remaining children are the actual element expressions.
-  let tupleType = n
-  skip n
-  var lhsItems: seq[Cursor] = @[]
-  while n.hasMore:
-    lhsItems.add n
-    skip n, SkipExpr
-  n = lhsStart; skip n # past LHS close
+  let tupleType = sub(n)
+  skip n # past LHS
 
   dest.addParLe StmtsS, info
 
@@ -1409,15 +1456,9 @@ proc trTupleAsgn(c: var Context; dest: var TokenBuf; n: var Cursor) =
 
   n = asgnStart; skip n # close original `(asgn ...)`
 
-  for i in 0 ..< lhsItems.len:
-    var lhsLocal = lhsItems[i]
-    dest.addParLe AsgnS, info
-    tr c, dest, lhsLocal
-    dest.addParLe TupatX, info
-    dest.addSymUse(tmp, info)
-    dest.addIntLit(i, info)
-    dest.addParRi() # close tupat
-    dest.addParRi() # close asgn
+  var src = createTokenBuf(4)
+  src.addSymUse(tmp, info)
+  trTupleStores c, dest, lhs, src, info
 
   dest.addParRi()     # close stmts
 
@@ -1439,7 +1480,7 @@ proc emitCheckedIndex(c: var Context; dest: var TokenBuf; chk: var TokenBuf;
     c.pre.add chk
   dest.addSymUse tmp, info
 
-proc isWordInt(t: Cursor; unsigned: bool): bool =
+func isWordInt(t: Cursor; unsigned: bool): bool =
   ## Is `t` exactly `(i -1)` (or `(u -1)` when `unsigned`)?
   if t.kind != ParLe: return false
   if unsigned:
@@ -1733,8 +1774,10 @@ proc tr(c: var Context; dest: var TokenBuf; n: var Cursor; isTopScope = false) =
       # added to that list. Comparing is the comparator's job.
       if not tryClosureCompare(c, dest, n):
         trFloatArith(c, dest, n)
-    of AddX, SubX, MulX, DivX, NegX, LeX, LtX:
+    of AddX, SubX, MulX, NegX, LeX, LtX:
       trFloatArith(c, dest, n)
+    of DivX, ModX:
+      trDivMod(c, dest, n)
     of SuccX, PredX:
       genSuccPred(c, dest, n)
     of AndX, OrX:
@@ -1747,7 +1790,7 @@ proc tr(c: var Context; dest: var TokenBuf; n: var Cursor; isTopScope = false) =
         InfX, NeginfX, NanX, FalseX, TrueX, XorX,
         NotX, SizeofX, CanFormCyclesX, SupportsCopyMemX, AlignofX, OffsetofX, OconstrX,
         AconstrX, BracketX, CurlyX, CurlyatX, OvfX,
-        ModX, ShrX, ShlX, BitandX, BitorX, BitxorX,
+        ShrX, ShlX, BitandX, BitorX, BitxorX,
         BitnotX, CastX,
         CchoiceX, OchoiceX, PragmaxX, QuotedX, HderefX,
         HaddrX, NewrefX, NewobjX, TupX, TupconstrX, TabconstrX,
