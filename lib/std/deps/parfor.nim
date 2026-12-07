@@ -95,14 +95,21 @@ proc collectShared(n: var NifCursor; loopSym: SymId; locals: seq[SymId];
                    shared: var seq[SymId]) =
   ## The outer symbols the body names, except the loop variable and the
   ## body's own locals. `derefs` drops an obligation on what is not a variable
-  ## (a constant, a routine, a type).
+  ## (a constant, a routine, a type). Not the iterator a nested `for` calls:
+  ## an inline iterator is no value, and a call does not write its callee.
   if n.kind == Symbol:
     let s = n.symId
     if s != loopSym and not has(locals, s) and not has(shared, s):
       shared.add s
     skip n
   elif n.kind == TagLit:
+    let isFor = n.stmtKind == ForS
     n.into:
+      if isFor and n.kind == TagLit:
+        n.into: # the `for` head's call
+          if n.kind == Symbol: skip n
+          while n.hasMore:
+            collectShared(n, loopSym, locals, shared)
       while n.hasMore:
         collectShared(n, loopSym, locals, shared)
   else:

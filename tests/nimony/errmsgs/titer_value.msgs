@@ -1,0 +1,3 @@
+tests/nimony/errmsgs/titer_value.nim(5, 9) Error: iterator 'it2' must be called
+tests/nimony/errmsgs/titer_value.nim(6, 9) Error: iterator 'it' must be called
+tests/nimony/errmsgs/titer_value.nim(7, 17) Error: iterator 'it2' must be called

@@ -183,10 +183,14 @@ type
 func isGeneric*(r: Routine): bool {.inline.} =
   r.typevars.substructureKind == TypevarsU
 
-func hasNoAddress*(r: Routine): bool {.inline.} =
-  ## A template or macro is expanded at its call and a magic (its tag sits in
-  ## the export slot) is inlined there: none can be used as a routine value.
-  r.kind in {TemplateY, MacroY} or r.exported.isTagLit
+proc hasNoAddress*(r: Routine): bool {.inline.} =
+  ## A template or macro is expanded at its call, a magic (its tag sits in
+  ## the export slot) is inlined there and an inline iterator at its `for`
+  ## loop: none can be used as a routine value. Closure and passive iterators
+  ## are values.
+  r.kind in {TemplateY, MacroY} or r.exported.isTagLit or
+    (r.kind == IteratorY and not hasPragma(r.pragmas, ClosureP) and
+     not hasPragma(r.pragmas, PassiveP))
 
 func takeRoutine*(c: var Cursor; mode: SkipMode): Routine {.nifReads.} =
   let kind = symKind c
