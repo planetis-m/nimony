@@ -543,6 +543,15 @@ proc closeArgsScope(c: var SemContext; cs: var CallState; merge = true) =
     rollbackShadowScope(c.currentScope)
   cs.argsScopeClosed = true
 
+proc closeArgsScopeEmitted(c: var SemContext; dest: TokenBuf; cs: var CallState) =
+  ## A declaration in an argument stays in scope iff the call emitted it.
+  if hasShadowDecls(c.currentScope):
+    var emitted = initHashSet[SymId]()
+    for i in cs.beforeCall ..< dest.len:
+      if dest[i].kind == SymbolDef: emitted.incl readonlyCursorAt(dest, i).symId
+    dropShadowDeclsExcept(c.currentScope, emitted)
+  closeArgsScope c, cs
+
 proc untypedCall(c: var SemContext; dest: var TokenBuf; it: var Item; cs: var CallState) =
   closeArgsScope c, cs, merge = false
   dest.addParLe(cs.callNode.tagId, cs.callNodeInfo)
@@ -1297,8 +1306,10 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
   if idx >= 0:
     dest.addParLe(cs.callNode.tagId, cs.callNodeInfo)
     let finalFn = m[idx].fn
-    # only merge symbols defined in args to scope if we did not match a macro/template:
-    closeArgsScope c, cs, merge = finalFn.kind notin {MacroY, TemplateY}
+    if finalFn.kind == MacroY or m[idx].passedOrig:
+      # the args are checked again from source, which declares them again:
+      rollbackShadowScope(c.currentScope)
+      openShadowScope(c.currentScope)
     let isMagic = c.addFn(dest, finalFn, cs.fn.n, m[idx])
     if finalFn.kind notin {TemplateY, MacroY}:
       # Nim 2 compat: if a typed-varargs slot matched, replace the flat
@@ -1412,6 +1423,7 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
       returnType = semReturnType(c, returnTypeBuf, returnType)
 
       typeofCallIs c, dest, it, cs.beforeCall, returnType
+    closeArgsScopeEmitted c, dest, cs
 
   else:
     it.n = cs.scope; skip it.n

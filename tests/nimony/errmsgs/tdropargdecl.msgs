@@ -1,0 +1,14 @@
+tests/nimony/errmsgs/tdropargdecl.nim(12, 1) Trace: instantiation from here
+tests/nimony/errmsgs/tdropargdecl.nim(12, 6) Error: undeclared identifier: a
+tests/nimony/errmsgs/tdropargdecl.nim(14, 1) Trace: instantiation from here
+tests/nimony/errmsgs/tdropargdecl.nim(14, 6) Error: undeclared identifier: b
+tests/nimony/errmsgs/tdropargdecl.nim(16, 1) Trace: instantiation from here
+tests/nimony/errmsgs/tdropargdecl.nim(16, 6) Error: undeclared identifier: c
+tests/nimony/errmsgs/tdropargdecl.nim(18, 1) Trace: instantiation from here
+tests/nimony/errmsgs/tdropargdecl.nim(18, 6) Error: undeclared identifier: d
+tests/nimony/errmsgs/tdropargdecl.nim(20, 1) Trace: instantiation from here
+tests/nimony/errmsgs/tdropargdecl.nim(20, 6) Error: undeclared identifier: e
+tests/nimony/errmsgs/tdropargdecl.nim(22, 1) Trace: instantiation from here
+tests/nimony/errmsgs/tdropargdecl.nim(22, 6) Error: undeclared identifier: g
+tests/nimony/errmsgs/tdropargdecl.nim(24, 1) Trace: instantiation from here
+tests/nimony/errmsgs/tdropargdecl.nim(24, 6) Error: undeclared identifier: h

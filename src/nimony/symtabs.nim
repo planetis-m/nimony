@@ -8,7 +8,7 @@ when defined(nimony):
   # `Scope.up` is a nilable chain: the toplevel scope has nothing above it.
   {.feature: "lenientnils".}
 
-import std / [tables]
+import std / [tables, sets]
 include ".." / lib / nifprelude
 include ".." / lib / compat2
 import nimony_model, identstyle
@@ -56,8 +56,28 @@ proc openShadowScope*(s: Scope) =
   s.undo.add initTable[StrId, int]()
 
 proc commitShadowScope*(s: Scope) =
-  let newLen = s.undo.len - 1
-  s.undo.shrink newLen
+  ## Keeps the declarations; an enclosing shadow scope still undoes them.
+  let last = s.undo.len - 1
+  if last > 0:
+    for k, oldLen in uncheckedBorrow(s.undo[last]):
+      if not s.undo[last-1].hasKey(k):
+        s.undo[last-1][k] = oldLen
+  s.undo.shrink last
+
+proc hasShadowDecls*(s: Scope): bool =
+  s.undo.len > 0 and s.undo[s.undo.len - 1].len > 0
+
+proc dropShadowDeclsExcept*(s: Scope; keep: HashSet[SymId]) =
+  ## Undoes the innermost shadow scope's declarations whose symbol is not in `keep`.
+  for k, oldLen in uncheckedBorrow(s.undo[s.undo.len - 1]):
+    var syms = move s.tab.mgetOrPut(k, @[])
+    var j = oldLen
+    for i in oldLen ..< syms.len:
+      if syms[i].name in keep:
+        syms[j] = syms[i]
+        inc j
+    syms.shrink j
+    s.tab[k] = ensureMove syms
 
 proc rollbackShadowScope*(s: Scope) =
   let last = s.undo.len - 1

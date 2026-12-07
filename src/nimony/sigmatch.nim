@@ -76,6 +76,7 @@ type
     fn*: FnCandidate
     args*, typeArgs*: TokenBuf
     err*, flipped*: bool
+    passedOrig*: bool ## an `untyped` formal took its argument as written
     concreteMatch: bool
     inferable: HashSet[SymId] ## concept probing only: typevars on the argument
                               ## side that the candidate's formals may bind —
@@ -1745,6 +1746,7 @@ proc useArg(m: var Match; arg: CallArg; f: Cursor) =
   elif f.typeKind == UntypedT and not cursorIsNil(arg.orig):
     # pass arg tree before semchecking to untyped args:
     m.args.addSubtree arg.orig
+    m.passedOrig = true
   else:
     m.args.addSubtree arg.n
 
