@@ -2069,7 +2069,19 @@ proc semTypeof(c: var SemContext; dest: var TokenBuf; it: var Item) =
   else:
     assert false
 
+  let exprStart = dest.len
   semExpr c, dest, it, semFlags
+  if hasErrorSince(dest, exprStart):
+    # the operand's error is the result: `typeof` of an invalid expression
+    # is no type, so it must not become `auto`
+    var errExpr = createTokenBuf(dest.len - exprStart)
+    for i in exprStart ..< dest.len: errExpr.add dest[i]
+    dest.shrink beforeExpr
+    dest.add errExpr
+    it.typ = c.types.autoType
+    skip it.n # skip mode
+    it.n = typeofStart; skip it.n
+    return
   var t = it.typ
   if t.typeKind == TypedescT: inc t
   # `typeof` produces the *value* type: drop reference qualifiers so that e.g.
