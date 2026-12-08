@@ -505,13 +505,15 @@ proc borrowsFromReadonly(c: var Context; n: Cursor; allowLet = false): bool =
       result = local.typ.typeKind notin {MutT, OutT, LentT, SinkT}
     else:
       result = false
-  elif n.hasMore and (n.kind in {StrLit, IntLit, UIntLit, FloatLit, CharLit} or
-       n.exprKind in {SufX, OconstrX, NewobjX, AconstrX} or
-       (n.exprKind in CallKinds and
-        (not callReturnsLocation(c, n) or callIsReadonlyView(c, n)))):
-    result = true
   else:
-    result = false
+    # Writable is only a path through a pointer, a template body ending in a
+    # location, a tuple unpacking target or an error. A literal, an operator
+    # (`(1 + 1) = 3`, nimony-bugs-llms#719), a constructor and a call `skipToRoot` stopped at
+    # (it returns a temporary) are values. At the end, the root is a location
+    # call without arguments.
+    result = n.hasMore and
+      n.kind in {StrLit, IntLit, UIntLit, FloatLit, CharLit, TagLit} and
+      n.exprKind notin {DerefX, HderefX, PatX, DdotX, ExprX, TupconstrX, ErrX}
 
 type
   LvalueStatus = enum
