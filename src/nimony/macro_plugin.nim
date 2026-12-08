@@ -111,10 +111,10 @@ proc emitNimNodeRetType(dest: var TokenBuf; info: NifLineInfo) =
 
 proc copyParamsRewritingMetatypes(dest: var TokenBuf; params: Cursor;
                                   info: NifLineInfo) =
-  ## Copy a `(params (param ...)*)` subtree but rewrite each param's type slot
-  ## from `(untyped)` / `(typed)` to the ident `NimNode`. The user's macro
-  ## signature uses `untyped` (for "any AST, don't sem-check") which is
-  ## meaningful at the macro call site, but inside the macro body we want
+  ## Copy a `(params (param ...)*)` subtree but rewrite each non-`static`
+  ## param's type slot (`untyped`, `typed`, `int`, ...) to the ident
+  ## `NimNode`. The user's macro signature type (`untyped` for "any AST,
+  ## don't sem-check") is meaningful at the macro call site, but inside the macro body we want
   ## the parameter to be usable as a `NimNode` (so methods like `len`,
   ## `[i]`, `kind`, `add`, etc. resolve). This rewrite gives us both.
   ##
@@ -125,6 +125,7 @@ proc copyParamsRewritingMetatypes(dest: var TokenBuf; params: Cursor;
   copyInto dest, n:
     while n.hasMore:
       if isParamLike(n.substructureKind):
+        let isNode = n.substructureKind == ParamU
         copyInto dest, n:
           # Slot 0: name (SymbolDef or Ident)
           dest.takeTree n
@@ -132,10 +133,9 @@ proc copyParamsRewritingMetatypes(dest: var TokenBuf; params: Cursor;
           dest.takeTree n
           # Slot 2: pragmas
           dest.takeTree n
-          # Slot 3: type — rewrite (untyped) / (typed) → NimNode
-          let isMetatype = n.isTagLit and
-            (n.typeKind == UntypedT or n.typeKind == TypedT)
-          if isMetatype:
+          # Slot 3: type — every parameter but a `static` or `varargs` one is
+          # passed as the AST of its argument, so its type becomes NimNode
+          if isNode and n.typeKind != VarargsT:
             dest.addIdent "NimNode", info
             skip n
           else:
@@ -153,10 +153,9 @@ proc emitImplProc(dest: var TokenBuf; implName: string; macroDecl: Cursor;
   dest.copyInto(globalTags.registerTag("proc"), info):
     dest.addIdent implName, info
     dest.addEmpty3 info                       # exported, pattern, typevars
-    # params: copy verbatim, but swap (untyped)/(typed) types for NimNode so
+    # params: copy verbatim, but swap non-`static` types for NimNode so
     # the body can call NimNode methods on them without losing the call-site
-    # "don't sem-check the arg" semantics (which the user's macro signature
-    # already provides via the untyped/typed metatype).
+    # semantics of the declared type (`untyped`: don't sem-check the arg).
     if r.params.isDotToken:
       dest.copyInto(globalTags.registerTag("params"), info):
         discard
