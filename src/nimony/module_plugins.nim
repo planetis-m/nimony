@@ -66,11 +66,23 @@ proc runModulePluginWithTypes(c: var SemContext; inp: var TokenBuf; info: NifLin
         if not provided.containsOrIncl(s):
           progress = true
           discard appendModuleDecl(s, decls)
+      var errMsg = ""
       if not progress:
-        c.buildErr inp, info, "plugin '" & pluginPath & "' asked again for declarations it was already given"
-        return
-      if rounds >= MaxModulePluginRounds:
-        c.buildErr inp, info, "plugin '" & pluginPath & "' kept asking for declarations (" & $rounds & " rounds)"
+        errMsg = "plugin '" & pluginPath & "' asked again for declarations it was already given"
+      elif rounds >= MaxModulePluginRounds:
+        errMsg = "plugin '" & pluginPath & "' kept asking for declarations (" & $rounds & " rounds)"
+      if errMsg.len > 0:
+        # The next round checks the module's `(stmts …)` only: the error
+        # becomes its last statement.
+        var withErr = createTokenBuf(inp.len + 8)
+        var n = beginRead(inp)
+        withErr.addParLe n.cursorTagId, n.info
+        n.into:
+          while n.hasMore: withErr.takeTree n
+        endRead n
+        c.buildErr withErr, info, errMsg
+        withErr.addParRi()
+        inp = ensureMove withErr
         return
     else:
       inp = ensureMove destB
