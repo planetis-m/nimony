@@ -194,8 +194,12 @@ proc exportMarkerBecomesNifTag(c: var SemContext; dest: var TokenBuf; insertPos:
 proc semLocalValue(c: var SemContext; dest: var TokenBuf; it: var Item; crucial: CrucialPragma;
                    kind: SymKind) =
   if ThreadvarP in crucial.flags:
-    c.buildErr dest, it.n.info, "a `threadvar` cannot have an init value"
-    skip it.n
+    let info = it.n.info
+    let start = dest.len
+    if it.typ.typeKind == AutoT: semExpr c, dest, it # an inferred type is the value's
+    else: skip it.n
+    dest.shrink start
+    c.buildErr dest, info, "a `threadvar` cannot have an init value"
   elif kind in {ParamY, StaticParamY}:
     let outer = c.paramDefaultScope
     c.paramDefaultScope = c.currentScope

@@ -29,3 +29,14 @@ proc fromLiteral(): int =
 discard fromLocal(1)
 discard fromLocalExpr(1)
 discard fromLiteral()
+
+# A `threadvar` has no initializer; its type still comes from the value, so a
+# use reports nothing more.
+proc perThread(): int =
+  var t {.threadvar.} = 41
+  inc t
+  var s {.threadvar.}: string = 41
+  s.add "x"
+  result = t
+
+discard perThread()

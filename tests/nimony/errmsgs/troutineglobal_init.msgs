@@ -5,3 +5,5 @@ tests/nimony/errmsgs/troutineglobal_init.nim(21, 19) Trace: instantiation from h
 tests/nimony/errmsgs/troutineglobal_init.nim(21, 20) Error: the initializer of a `.global` variable cannot refer to the local `a`
 tests/nimony/errmsgs/troutineglobal_init.nim(24, 19) Trace: instantiation from here
 tests/nimony/errmsgs/troutineglobal_init.nim(24, 20) Error: the initializer of a `.global` variable cannot refer to the local `a`
+tests/nimony/errmsgs/troutineglobal_init.nim(36, 25) Error: a `threadvar` cannot have an init value
+tests/nimony/errmsgs/troutineglobal_init.nim(38, 33) Error: a `threadvar` cannot have an init value
