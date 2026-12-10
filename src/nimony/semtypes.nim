@@ -96,8 +96,12 @@ proc semObjectType(c: var SemContext; dest: var TokenBuf; n: var Cursor;
       let inheritsFrom = cursorAt(dest, beforeType)
       if c.inGenericDefinition == 0 and not isInheritable(inheritsFrom, true):
         let msg = "cannot inherit from type: " & asNimCode(inheritsFrom)
-        # the type is the origin: an erroneous type keeps its own diagnostic
-        c.combineErr dest, beforeType, info, msg
+        # the type is the origin: an erroneous type keeps its own diagnostic;
+        # reported at the operand, not where an alias names the type
+        var parentType = createTokenBuf(8)
+        parentType.addSubtree inheritsFrom
+        dest.shrink beforeType
+        c.buildErr dest, info, msg, beginRead(parentType)
       else:
         # seed the field-name counts from the base chain so a shadowing field
         # continues the numbering (`.1`, …); fresh names start at `.0`.

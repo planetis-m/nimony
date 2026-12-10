@@ -1,1 +1,2 @@
 tests/nimony/errmsgs/tinheritfinal.nim(4, 17) Error: cannot inherit from type: F
+tests/nimony/errmsgs/tinheritfinal.nim(11, 17) Error: cannot inherit from type: B
