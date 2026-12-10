@@ -2860,4 +2860,4 @@ proc buildGraph*(config: sink NifConfig; project: string;
         exec "node " &
              quoteShell(c.config.jsFile(c.rootNode.files[0], backend)) & executableArgs
       else:
-        exec c.config.exeFile(c.rootNode.files[0], backend) & executableArgs
+        exec quoteShell(c.config.exeFile(c.rootNode.files[0], backend)) & executableArgs

@@ -79,8 +79,11 @@ proc moduleSuffix*(path: string; searchPaths: openArray[string]): string =
   let m = extractModulename(f)
   var id = uhash(f)
   result = newStringOfCap(10)
-  for i in 0..<min(m.len, PrefixLen):
-    result.add m[i]
+  # a dot would end the module part of a cache file's name early and a space
+  # a NIF token, so a name like `a.b` or `a b` leaves them out
+  for c in m:
+    if result.len >= PrefixLen: break
+    if c notin {'.', ' '}: result.add c
   # Convert decimal number to base 36, reversed since it does not matter:
   while id > 0'u32:
     result.add Base36[int(id mod 36'u32)]
