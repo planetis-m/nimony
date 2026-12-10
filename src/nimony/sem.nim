@@ -4934,6 +4934,7 @@ proc semTup(c: var SemContext; dest: var TokenBuf, it: var Item) =
     expected = sub(expected) # skip tag, now at fields
   let named = it.n.substructureKind == KvU
   var allTypes = not named
+  var typeFieldInfo = NoLineInfo # the first field that is a type
   var hasMeta = false
   var typ = createTokenBuf(32)
   typ.addParLe(TupleT, it.n.info)
@@ -4973,12 +4974,16 @@ proc semTup(c: var SemContext; dest: var TokenBuf, it: var Item) =
       if not expected.hasMore:
         # happens if expected tuple type has less fields than constructor
         doExpected = false
+    let elemInfo = elem.n.info
     semExpr c, dest, elem
     it.n = elem.n
     if freshElemType:
       # do not save modifier in tuple type unless it was annotated as such
       removeModifier(elem.typ)
-    allTypes = allTypes and elem.typ.typeKind == TypedescT
+    if elem.typ.typeKind == TypedescT:
+      if not typeFieldInfo.isValid: typeFieldInfo = elemInfo
+    else:
+      allTypes = false
     hasMeta = hasMeta or elem.typ.typeKind in {UntypedT, TypedT}
     typ.addSubtree elem.typ # type
     if named:
@@ -4991,6 +4996,12 @@ proc semTup(c: var SemContext; dest: var TokenBuf, it: var Item) =
   typ.addParRi()
   if hasMeta:
     keepUntypedConstr c, dest, it, exprStart, TupX
+    return
+  if typeFieldInfo.isValid and not allTypes:
+    # only an unnamed tuple of types alone is a type, `(int, float)`
+    dest.shrink exprStart
+    c.buildErr dest, typeFieldInfo, "typedesc not allowed as tuple field"
+    it.typ = c.types.autoType
     return
   if allTypes:
     # An unnamed tuple of types denotes a tuple type, as in `(int, float)`
