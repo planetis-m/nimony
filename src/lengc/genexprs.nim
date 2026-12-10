@@ -163,6 +163,9 @@ proc genInstr(c: var GeneratedCode; n: var Cursor) =
            errorAt c.m, "`" & IntrinsicNames[op] & "` is a two-address machine " &
              "instruction; C has no such form, so write `d = d " &
              "<op> s` for the portable path or guard the call with a `when`", start
+         elif op in {HeapStartOp, HeapSizeOp}:
+           errorAt c.m, "the C backend has no board layout to take the heap from; " &
+             "pass -d:efiHeapSize=N or -d:nimAllocPagesViaMalloc", start
          else:
            error c.m, "the C backend has no lowering for the target-pinned instruction `" &
              IntrinsicNames[op] & "`; use the portable `{.intrinsic: ....}` form " &

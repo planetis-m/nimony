@@ -271,14 +271,14 @@ elif defined(embedded) or defined(StandaloneHeapSize):
   # globals are sized too, so the three cannot silently add up to more than the
   # part has. `heapStart`/`heapSize` are link-time constants the image writer
   # patches in (`nifasm`'s `(heapstart)`/`(heapsize)`).
-  when defined(amd64) or not defined(embedded):
+  when defined(amd64) or not defined(embedded) or defined(efiHeapSize):
     # Bare-metal x86-64 is a UEFI application (nifasm writes it as one): the
     # firmware loads the whole image and zero-fills its `.bss`, and there is no
     # board layout to be the second answer the comment above warns about — the
     # image IS the reservation. A hosted `-d:StandaloneHeapSize` build has no
     # board layout either. So the heap is a `.bss` region of it, sized by
     # `-d:efiHeapSize=N`, and it costs nothing on disk: nifasm writes only a
-    # section's initialized prefix.
+    # section's initialized prefix. Other bare metal opts in by naming the size.
     const efiHeapSize {.intdefine.} = 16 * 1024 * 1024
     # The allocator needs page-aligned chunks, and a back end may place the
     # array at any alignment: reserve one page more and start on a page.
