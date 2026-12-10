@@ -41,7 +41,7 @@ proc run(c: bool; k: int) =
   let e = (if c: ka else: kb)
   echo e == ka
   let w = (when sizeof(int) == 8: "w64" else: "w32")
-  echo w
+  echo w == (if sizeof(int) == 8: "w64" else: "w32")
   var m = 0
   let r = (if c: (inc m; m) elif k == 1: 5 else: 6)
   echo r
@@ -75,4 +75,5 @@ proc gw[T](x: T): int =
   var w: (when T is int: int64 else: int32) = 1
   sizeof(w) + (if sizeof(x) == 8: 100 else: 200)
 var ww: W = 5
-echo sizeof(ww), " ", gw(0), " ", gw(1'i32)
+# Nim 2 prints 204 for `gw(1'i32)` on 64-bit targets (known bug, kept pinned)
+echo sizeof(ww) == sizeof(int), " ", gw(0) == (if sizeof(int) == 8: 108 else: 208), " ", gw(1'i32)

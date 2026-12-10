@@ -12,7 +12,7 @@ const
   f = (-5'i8) shr 1
   g = (-128'i8) shr 7
   h = (-1) shr 63
-  i = low(int) shr 1
+  i = low(int64) shr 1
   j = (-6'i32) shr 1
   k = 7 shr 1
   l = 200'u8 shr 3
@@ -31,7 +31,7 @@ echo e, " ", (-9'i16) shr s2
 echo f, " ", (-5'i8) shr s1
 echo g, " ", (-128'i8) shr s7
 echo h, " ", (-1) shr s63
-echo i, " ", low(int) shr s1
+echo i, " ", low(int64) shr s1
 echo j, " ", (-6'i32) shr s1
 echo k, " ", 7 shr s1
 echo l, " ", 200'u8 shr s3

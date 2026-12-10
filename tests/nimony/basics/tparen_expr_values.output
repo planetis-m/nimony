@@ -11,7 +11,7 @@ y
 200
 0
 true
-w64
+true
 1
 p1
 1a
@@ -29,7 +29,7 @@ n
 100
 1
 false
-w64
+true
 6
 qx
 2b
@@ -37,4 +37,4 @@ qx
 4623
 3s|
 zeronz
-8 108 208
+true true 208
