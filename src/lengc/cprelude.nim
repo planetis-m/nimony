@@ -60,6 +60,17 @@ typedef unsigned char NB8; // best effort
 #  define NIM_CPU_RELAX() ((void)0)
 #endif
 
+/* The `HeapStart`/`HeapSize` and `NoinitStart`/`NoinitSize` intrinsics: on the
+   C backend the linker script reserves the regions and names their bounds. A
+   script without the symbols fails to link; there is no silent empty heap.
+   Declared where used (a GNU statement expression), so other programs are not
+   touched. The heap start must be page-aligned. */
+#define NIM_LINK_SYM(s) ({ extern char s[]; (char*)s; })
+#define NIM_HEAP_START() ((void*)NIM_LINK_SYM(__nimony_heap_start))
+#define NIM_HEAP_SIZE() ((NU)(NIM_LINK_SYM(__nimony_heap_end) - NIM_LINK_SYM(__nimony_heap_start)))
+#define NIM_NOINIT_START() ((void*)NIM_LINK_SYM(__nimony_noinit_start))
+#define NIM_NOINIT_SIZE() ((NU)(NIM_LINK_SYM(__nimony_noinit_end) - NIM_LINK_SYM(__nimony_noinit_start)))
+
 typedef unsigned char NC8;
 
 typedef float NF32;

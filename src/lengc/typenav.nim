@@ -110,6 +110,12 @@ func cBuiltinFor*(op: IntrinsicOp; bits: int): string =
   # what matters here, and a function-like macro has exactly the one `genInstr`
   # emits.
   of CpuRelaxOp: "NIM_CPU_RELAX"
+  # The regions the link reserved: prelude macros reading the linker script's
+  # symbols (`cprelude.NIM_HEAP_START`).
+  of HeapStartOp: "NIM_HEAP_START"
+  of HeapSizeOp: "NIM_HEAP_SIZE"
+  of NoinitStartOp: "NIM_NOINIT_START"
+  of NoinitSizeOp: "NIM_NOINIT_SIZE"
   # Location operands render as `&L`; see `genInstr` for the optional size.
   of ZeroMemOp: "__builtin_memset"
   of CopyMemOp: "__builtin_memcpy"

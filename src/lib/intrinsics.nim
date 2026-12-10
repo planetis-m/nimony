@@ -1079,8 +1079,8 @@ const
                  widths: IntWidths, tie: -1, effects: VolWrite, uses: {}, defs: {}),
     # ── the reserved heap ──
     # `efPure`: both are constants the link fixed, so hoisting one out of a loop
-    # or folding two into one is exactly right. Cortex-M only — every other target
-    # here is hosted and gets its pages from an OS.
+    # or folding two into one is exactly right. Of arkham's targets Cortex-M only;
+    # the C backend reads them from the linker script (`lengc/cprelude`).
     IntrinsicRow(cls: icPortable, targets: {tgThumbM}, arity: 0,   # HeapStart
                  params: NoOps, roles: AllIn, ret: ptRawPtr,
                  widths: {}, tie: -1, effects: {efPure}, uses: {}, defs: {}),
