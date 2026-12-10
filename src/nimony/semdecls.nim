@@ -1598,6 +1598,12 @@ proc collectConceptBounds(c: var SemContext; routineSym: SymId) =
           addConceptBound c, asLocal(tv).typ
           skip tv
 
+proc lacksImplementation(decl: Cursor; kind: SymKind): bool =
+  ## A bodyless template is only valid as a custom pragma or a plugin's entry.
+  let r = asRoutine(decl, SkipInclBody)
+  r.body.isDotToken and (kind == MacroY or
+    not hasPragma(r.pragmas, PragmaP) and not hasPragma(r.pragmas, PluginP))
+
 proc semProcImpl(c: var SemContext; dest: var TokenBuf; it: var Item; kind: SymKind; pass: PassKind; newName = NoSymId) =
   let info = it.n.info
   let atToplevel = c.currentScope.kind == ToplevelScope
@@ -1858,8 +1864,9 @@ proc semProcImpl(c: var SemContext; dest: var TokenBuf; it: var Item; kind: SymK
   if not implementedFwd: publish c, dest, symId, declStart
   onRoutineDeclSem c
 
-  if kind == MacroY and pass == checkBody and asRoutine(readonlyCursorAt(dest, declStart), SkipInclBody).body.isDotToken:
-    # nothing to build a plugin from: a macro has no forward declarations
+  if kind in {MacroY, TemplateY} and pass == checkBody and
+      lacksImplementation(readonlyCursorAt(dest, declStart), kind):
+    # nothing to build a plugin from or to expand: neither has forward declarations
     c.buildErr dest, info, "implementation of '" & pool.symBasename(symId) & "' expected"
   elif kind == MacroY and pass == checkBody:
     let macroDecl = cursorAt(dest, declStart)
