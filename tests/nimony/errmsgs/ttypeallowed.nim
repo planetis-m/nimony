@@ -47,3 +47,6 @@ proc p8(x: C) = discard
 # a type class is not an explicit generic argument of a routine either:
 proc gen[T](x: T): int = sizeof(T)
 discard gen[SomeInteger](3'u8)
+
+# an inferred type is checked like a written one
+const cT = int

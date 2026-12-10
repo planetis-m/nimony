@@ -628,7 +628,7 @@ proc semLocal(c: var SemContext; dest: var TokenBuf; n: var Cursor; kind: SymKin
         else:
           semLocalValue c, dest, it, crucial, kind # 4
         n = it.n
-        let typ = skipModifier(it.typ)
+        var typ = skipModifier(it.typ)
         if classifyType(c, typ) == VoidT:
           # This error replaces the value, so the decl keeps its arity (an
           # extra child crashes the phase that reads the decl again). An
@@ -639,6 +639,21 @@ proc semLocal(c: var SemContext; dest: var TokenBuf; n: var Cursor; kind: SymKin
             readonlyCursorAt(dest, beforeType)
           dest.shrink beforeType
           dest.add errBuf
+        elif kind notin {ResultY, PatternvarY} and typ.typeKind != ErrT and
+            c.routine.kind notin {TemplateY, MacroY}:
+          # checked like a written type (a template's at its expansion); an error
+          # in the value comes first, but a `const`'s was evaluated with the type
+          let pos = if kind == ParamY: PosParam else: PosLocal # a default value
+          let err = checkTypeAllowed(typ, pos, c.routine.kind)
+          if not cursorIsNil(err.bad):
+            var errBuf = createTokenBuf()
+            if kind == ConstY:
+              c.buildErr errBuf, delayed.info, err.msg
+            else:
+              c.buildErr errBuf, delayed.info, err.msg, readonlyCursorAt(dest, beforeType)
+            dest.shrink beforeType
+            dest.add errBuf
+            typ = typeToCursor(c, errBuf, 0)
         insertType c, dest, typ, beforeType
       else:
         let typeStart = dest.len
