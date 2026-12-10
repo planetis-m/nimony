@@ -46,6 +46,13 @@ connection: close
 content-length: 0
 
 
+[5b] HTTP/1.1 400 Bad Request
+date: <when>
+server: t
+connection: close
+content-length: 0
+
+
 [6] HTTP/1.1 204 No Content
 date: <when>
 server: t
