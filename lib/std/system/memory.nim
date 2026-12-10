@@ -156,8 +156,6 @@ else:
       # Chunks are owned by a permanent `RegionHandle`, not by the thread's
       # `MemRegion` (a threadvar that dies with its thread); see alloc.nim.
 
-  template sysAssert(cond, msg: untyped) = discard
-
   proc raiseOutOfMem() {.noinline, noreturn.} =
     # Reached only when the OS itself refuses to map pages; nothing to recover.
     # `noreturn` because `cAbort` is, and saying so is what lets a caller whose

@@ -314,13 +314,11 @@ func mappingSearch(r: var int; fl: var FlIndex; sl: var SlIndex) {.inline.} =
   {.assume: FliOffset <= f and f < FliOffset + RealFli and 0 <= s and s < MaxSli.}
   fl = f - FliOffset
   sl = s
-  sysAssert((r and PageMask) == 0, "mappingSearch: still not aligned")
 
 # See http://www.gii.upv.es/tlsf/files/papers/tlsf_desc.pdf for details of
 # this algorithm.
 
 func mappingInsert(r: int): tuple[fl: FlIndex, sl: SlIndex] {.inline.} =
-  sysAssert((r and PageMask) == 0, "mappingInsert: still not aligned")
   let f = msbit(uint32 r)
   let s = (r shr (f - MaxLog2Sli)) - MaxSli
   # `r` is the size of a big chunk in the matrix: see `mappingSearch`.
@@ -433,7 +431,6 @@ proc llAlloc(a: var MemRegion, size: int): pointer =
     # the requested size is ``roundup(size+sizeof(LLChunk), PageSize)``, but
     # since we know ``size`` is a (small) constant, we know the requested size
     # is one page:
-    sysAssert roundup(size+sizeof(LLChunk), PageSize) == PageSize, "roundup 6"
     var old = a.llmem # can be nil and is correct with nil
     a.llmem = cast[PLLChunk](allocPages(a, PageSize))
     incCurrMem(a, PageSize)
@@ -466,9 +463,6 @@ when not UseDestructors:
     result.link[0] = bottom
     result.link[1] = bottom
     result.level = 1
-    sysAssert(bottom == addr(a.bottomData), "bottom data")
-    sysAssert(bottom.link[0] == bottom, "bottom link[0]")
-    sysAssert(bottom.link[1] == bottom, "bottom link[1]")
 
   proc deallocAvlNode(a: var MemRegion, n: PAvlNode) {.inline.} =
     n.link[0] = a.freeAvlNodes
@@ -581,7 +575,6 @@ func pageIndex(p: pointer): int {.inline.} =
 
 func pageAddr(p: pointer): PChunk {.inline.} =
   result = cast[PChunk](cast[int](p) and not PageMask)
-  #sysAssert(Contains(allocator.chunkStarts, pageIndex(result)))
 
 when defined(allocStats):
   proc statAdd(p: pointer) {.inline.} =
@@ -693,14 +686,12 @@ proc requestOsChunks(a: var MemRegion, size: int): PBigChunk =
     cprintf("owner: %p; result: %p; next pointer %p; size: %ld\n", addr(a),
       result, heapLink, size)
 
-  sysAssert((cast[int](result) and PageMask) == 0, "requestOsChunks 1")
   #zeroMem(result, size)
   result.next = nil
   result.prev = nil
   result.size = size
   # update next.prevSize:
   var nxt = cast[int](result) +% size
-  sysAssert((nxt and PageMask) == 0, "requestOsChunks 2")
   var next = cast[PChunk](nxt)
   if pageIndex(next) in a.chunkStarts:
     #echo("Next already allocated!")
@@ -708,7 +699,6 @@ proc requestOsChunks(a: var MemRegion, size: int): PBigChunk =
   # set result.prevSize:
   var lastSize = if a.lastSize != 0: a.lastSize else: PageSize
   var prv = cast[int](result) -% lastSize
-  sysAssert((nxt and PageMask) == 0, "requestOsChunks 3")
   var prev = cast[PChunk](prv)
   if pageIndex(prev) in a.chunkStarts and prev.size == lastSize:
     #echo("Prev already allocated!")
@@ -717,27 +707,21 @@ proc requestOsChunks(a: var MemRegion, size: int): PBigChunk =
     result.prevSize = 0 or (result.prevSize and 1) # unknown
     # but do not overwrite 'used' field
   a.lastSize = size # for next request
-  sysAssert((cast[int](result) and PageMask) == 0, "requestOschunks: unaligned chunk")
 
 func isAccessible(a: MemRegion, p: pointer): bool {.inline.} =
   result = contains(a.chunkStarts, pageIndex(p))
 
 proc listAdd[T](head: var T, c: T) {.inline, untyped.} =
-  sysAssert c.prev == nil, "listAdd 2"
-  sysAssert c.next == nil, "listAdd 3"
   c.next = head
   if head != nil:
-    sysAssert head.prev == nil, "listAdd 4"
     head.prev = c
   head = c
 
 proc listRemove[T](head: var T, c: T) {.inline, untyped.} =
   if c == head:
     head = c.next
-    sysAssert c.prev == nil, "listRemove 2"
     if head != nil: head.prev = nil
   else:
-    sysAssert c.prev != nil, "listRemove 3"
     c.prev.next = c.next
     if c.next != nil: c.next.prev = c.prev
   c.next = nil
@@ -746,7 +730,6 @@ proc listRemove[T](head: var T, c: T) {.inline, untyped.} =
 proc updatePrevSize(a: var MemRegion, c: PBigChunk,
                     prevSize: int) {.inline.} =
   var ri = cast[PChunk](cast[int](c) +% c.size)
-  sysAssert((cast[int](ri) and PageMask) == 0, "updatePrevSize")
   if isAccessible(a, ri):
     ri.prevSize = prevSize or (ri.prevSize and 1)
 
@@ -760,9 +743,6 @@ proc splitChunk2(a: var MemRegion, c: PBigChunk, size: int): PBigChunk =
   # size and not used:
   result.prevSize = size
   result.owner = regionOwner(a)
-  sysAssert((size and 1) == 0, "splitChunk 2")
-  sysAssert((size and PageMask) == 0,
-      "splitChunk: size is not a multiple of the PageSize")
   updatePrevSize(a, c, result.size)
   c.size = size
   incl(a, pageIndex(result))
@@ -773,16 +753,13 @@ proc splitChunk(a: var MemRegion, c: PBigChunk, size: int) =
 
 proc freeBigChunk(a: var MemRegion, c: PBigChunk) =
   var c = c
-  sysAssert(c.size >= PageSize, "freeBigChunk")
   inc(a.freeMem, c.size)
   c.prevSize = c.prevSize and not 1  # set 'used' to false
   when coalescLeft:
     let prevSize = c.prevSize
     if prevSize != 0:
       var le = cast[PChunk](cast[int](c) -% prevSize)
-      sysAssert((cast[int](le) and PageMask) == 0, "freeBigChunk 4")
       if isAccessible(a, le) and chunkUnused(le):
-        sysAssert(not isSmallChunk(le), "freeBigChunk 5")
         if not isSmallChunk(le) and le.size < MaxBigChunkSize:
           removeChunkFromMatrix(a, cast[PBigChunk](le))
           inc(le.size, c.size)
@@ -797,9 +774,7 @@ proc freeBigChunk(a: var MemRegion, c: PBigChunk) =
             c = rest
   when coalescRight:
     var ri = cast[PChunk](cast[int](c) +% c.size)
-    sysAssert((cast[int](ri) and PageMask) == 0, "freeBigChunk 2")
     if isAccessible(a, ri) and chunkUnused(ri):
-      sysAssert(not isSmallChunk(ri), "freeBigChunk 3")
       if not isSmallChunk(ri) and c.size < MaxBigChunkSize:
         removeChunkFromMatrix(a, cast[PBigChunk](ri))
         inc(c.size, ri.size)
@@ -810,12 +785,10 @@ proc freeBigChunk(a: var MemRegion, c: PBigChunk) =
   addChunkToMatrix(a, c)
 
 proc getBigChunk(a: var MemRegion, size: int): PBigChunk =
-  sysAssert(size > 0, "getBigChunk 2")
   var size = size # roundup(size, PageSize)
   var fl: FlIndex = 0
   var sl: SlIndex = 0
   mappingSearch(size, fl, sl)
-  sysAssert((size and PageMask) == 0, "getBigChunk: unaligned chunk")
   result = findSuitableBlock(a, fl, sl)
 
   if result == nil:
@@ -834,7 +807,6 @@ proc getBigChunk(a: var MemRegion, size: int): PBigChunk =
       splitChunk(a, result, size)
   # set 'used' to to true:
   result.prevSize = 1
-  sysAssert result.owner == regionOwner(a), "getBigChunk: No owner set!"
 
   incl(a, pageIndex(result))
   dec(a.freeMem, size)
@@ -844,7 +816,6 @@ proc getHugeChunk(a: var MemRegion; size: int): PBigChunk =
   incCurrMem(a, size)
   # XXX add this to the heap links. But also remove it from it later.
   when false: a.addHeapLink(result, size)
-  sysAssert((cast[int](result) and PageMask) == 0, "getHugeChunk")
   result.next = nil
   result.prev = nil
   result.size = size
@@ -855,44 +826,17 @@ proc getHugeChunk(a: var MemRegion; size: int): PBigChunk =
 
 proc freeHugeChunk(a: var MemRegion; c: PBigChunk) =
   let size = c.size
-  sysAssert(size >= HugeChunkSize, "freeHugeChunk: invalid size")
   excl(a.chunkStarts, pageIndex(c))
   decCurrMem(a, size)
   osDeallocPages(c, size)
 
 proc getSmallChunk(a: var MemRegion): PSmallChunk =
   var res = getBigChunk(a, PageSize)
-  sysAssert res.prev == nil, "getSmallChunk 1"
-  sysAssert res.next == nil, "getSmallChunk 2"
   result = cast[PSmallChunk](res)
 
 # -----------------------------------------------------------------------------
 when not UseDestructors:
   func isAllocatedPtr(a: MemRegion, p: pointer): bool {.gcsafe.}
-
-when true:
-  template allocInv(a: MemRegion): bool = true
-else:
-  proc allocInv(a: MemRegion): bool =
-    ## checks some (not all yet) invariants of the allocator's data structures.
-    for s in low(a.freeSmallChunks)..high(a.freeSmallChunks):
-      var c = a.freeSmallChunks[s]
-      while not (c == nil):
-        if c.next == c:
-          echo "[SYSASSERT] c.next == c"
-          return false
-        if not (c.size == s * MemAlign):
-          echo "[SYSASSERT] c.size != s * MemAlign"
-          return false
-        var it = c.freeList
-        while not (it == nil):
-          if not (it.zeroField == 0):
-            echo "[SYSASSERT] it.zeroField != 0"
-            c_printf("%ld %p\n", it.zeroField, it)
-            return false
-          it = it.next
-        c = c.next
-    result = true
 
 when false:
   var
@@ -910,7 +854,6 @@ when false:
         dec rsizesLen
         return
     c_fprintf(stdout, "%ld\n", size)
-    sysAssert(false, "untracked size!")
 else:
   template trackSize(x) = discard
   template untrackSize(x) = discard
@@ -918,7 +861,6 @@ else:
 proc deallocBigChunk(a: var MemRegion, c: PBigChunk) =
   dec a.occ, c.size
   untrackSize(c.size)
-  sysAssert a.occ >= 0, "rawDealloc: negative occupied memory (case B)"
   when not UseDestructors:
     a.deleted = getBottom(a)
     # prev stores the aligned data pointer that was added to the AVL tree during allocation
@@ -943,13 +885,11 @@ when UseDestructors:
   when usesRegionHandles:
     proc addToSharedFreeListBigChunks(handle: ptr RegionHandle;
                                       c: PBigChunk) {.inline.} =
-      sysAssert c.next == nil, "c.next pointer must be nil"
       atomicPrepend handle.sharedFreeListBigChunks, c
   else:
     proc addToSharedFreeListBigChunks(a: ptr MemRegion; c: PBigChunk) {.inline.} =
       # NOTE: takes `ptr MemRegion` not `var` — Nimony won't pass a pointer
       # dereference (c.owner[]) to a `var` parameter.
-      sysAssert c.next == nil, "c.next pointer must be nil"
       atomicPrepend a.sharedFreeListBigChunks, c
 
   proc takeFromSharedFreeListBigChunks(a: var MemRegion): PBigChunk {.inline.} =
@@ -1067,8 +1007,6 @@ template rawAllocAux(aligned: untyped) {.untyped.} =
       return nil
   when defined(nimTypeNames):
     inc(a.allocCounter)
-  sysAssert(allocInv(a), "rawAlloc: begin")
-  sysAssert(roundup(65, 8) == 72, "rawAlloc: roundup broken")
   # Common `alloc` path (`aligned` false): no custom alignment. It is a
   # separate instantiation so the C compiler does not emit
   # `smallChunkAlignOffset(0)`. (One declaration per name, `when` picks the
@@ -1076,8 +1014,6 @@ template rawAllocAux(aligned: untyped) {.untyped.} =
   var size = when aligned: roundup(requestedSize, max(MemAlign, alignment))
              else: (requestedSize + (MemAlign - 1)) and not (MemAlign - 1)
   let alignOff = when aligned: smallChunkAlignOffset(alignment) else: 0
-  sysAssert(size >= sizeof(FreeCell), "rawAlloc: requested size too small")
-  sysAssert(size >= requestedSize, "insufficient allocated size!")
   #c_fprintf(stdout, "alloc; size: %ld; %ld\n", requestedSize, size)
 
   if size + alignOff <= SmallChunkSize-smallChunkOverhead():
@@ -1095,11 +1031,9 @@ template rawAllocAux(aligned: untyped) {.untyped.} =
       c.freeList = nil
       c.foreignCells = 0
       c.chunkAlignOff = alignOff.int32
-      sysAssert c.size == PageSize, "rawAlloc 3"
       c.size = size
       c.acc = (alignOff + size).uint32
       c.free = int32(SmallChunkSize - smallChunkOverhead() - alignOff - size)
-      sysAssert c.owner == regionOwner(a), "rawAlloc: No owner set!"
       c.next = nil
       c.prev = nil
       # Fetch deferred cells here for single-cell chunks; otherwise every
@@ -1110,51 +1044,32 @@ template rawAllocAux(aligned: untyped) {.untyped.} =
         #  we must not add it to the list if it cannot be used the next time a pointer of `size` bytes is needed.
         listAdd(a.freeSmallChunks[s], c)
       result = addr(c.data) +! alignOff
-      sysAssert((cast[int](result) and (MemAlign-1)) == 0, "rawAlloc 4")
     else:
       # There is a free chunk of the requested size available, use it.
-      sysAssert(allocInv(a), "rawAlloc: begin c != nil")
-      sysAssert c.next != c, "rawAlloc 5"
       #if c.size != size:
       #  c_fprintf(stdout, "csize: %lld; size %lld\n", c.size, size)
-      sysAssert c.size == size, "rawAlloc 6"
       if c.freeList == nil:
-        sysAssert(c.acc.int + smallChunkOverhead() + size <= SmallChunkSize,
-                  "rawAlloc 7")
         result = cast[pointer](cast[int](addr(c.data)) +% c.acc.int)
         c.acc = c.acc + uint32(size)
       else:
         # There are free cells available, prefer them over the accumulator
         result = c.freeList
-        when not UseDestructors:
-          withFreeCell(c.freeList):
-            sysAssert(c.freeList.zeroField == 0, "rawAlloc 8")
         withFreeCell(c.freeList):
           c.freeList = c.freeList.next
         if cast[PSmallChunk](pageAddr(result)) != c:
           # This cell isn't a blocker for the current chunk's deallocation anymore
           c.foreignCells = c.foreignCells - 1'i32
-        else:
-          sysAssert(c == cast[PSmallChunk](pageAddr(result)), "rawAlloc: Bad cell")
       # Even if the cell we return is foreign, the local chunk's capacity decreases.
       # The capacity was previously reserved in the source chunk (when it first got allocated),
       #  then added into the current chunk during dealloc,
       #  so the source chunk will not be freed or leak memory because of this.
       c.free = c.free - int32(size)
-      sysAssert((cast[int](result) and (MemAlign-1)) == 0, "rawAlloc 9")
-      sysAssert(allocInv(a), "rawAlloc: end c != nil")
       # Fetch after advancing `freeList`/`acc` so `c.free` can be adjusted. If
       # cells arrived, keep this chunk active instead of allocating another.
       fetchSharedCells(a, c, s, size)
-      sysAssert(allocInv(a), "rawAlloc: before c.free < size")
       if c.free < size:
         # Even after fetching shared cells the chunk has no usable memory left. It is no longer the active chunk
-        sysAssert(allocInv(a), "rawAlloc: before listRemove test")
         listRemove(a.freeSmallChunks[s], c)
-        sysAssert(allocInv(a), "rawAlloc: end listRemove test")
-    sysAssert(((cast[int](result) and PageMask) - smallChunkOverhead() - c.chunkAlignOff) %%
-               size == 0, "rawAlloc 21")
-    sysAssert(allocInv(a), "rawAlloc: end small size")
     inc a.occ, size
     trackSize(c.size)
   else:
@@ -1169,22 +1084,16 @@ template rawAllocAux(aligned: untyped) {.untyped.} =
     # allocate a large block
     var c = if size >= HugeChunkSize: getHugeChunk(a, size)
             else: getBigChunk(a, size)
-    sysAssert c.prev == nil, "rawAlloc 10"
-    sysAssert c.next == nil, "rawAlloc 11"
     result = addr(c.data) +! alignPad
     # Store the aligned data pointer in prev for deallocation and GC traversal.
     # prev is unused while the chunk is allocated (next/prev are free-list links).
     c.prev = cast[PBigChunk](result)
 
-    sysAssert((cast[int](c) and (MemAlign-1)) == 0, "rawAlloc 13")
-    sysAssert((cast[int](c) and PageMask) == 0, "rawAlloc: Not aligned on a page boundary")
     when not UseDestructors:
       if a.root == nil: a.root = getBottom(a)
       add(a, a.root, cast[int](result), cast[int](result)+%size)
     inc a.occ, c.size
     trackSize(c.size)
-  sysAssert(isAccessible(a, result), "rawAlloc 14")
-  sysAssert(allocInv(a), "rawAlloc: end")
   when logAlloc: cprintf("var pointer_%p = alloc(%ld) # %p\n", result, requestedSize, addr a)
   when defined(heaptrack):
     heaptrack_malloc(result, requestedSize)
@@ -1236,10 +1145,7 @@ proc rawDealloc(a: var MemRegion, p: pointer) =
   # use-after-free report has to name. Everything below that touches the cell's
   # own bytes goes through `withFreeCell`.
   vgFreeLike(p, 0)
-  #sysAssert(isAllocatedPtr(a, p), "rawDealloc: no allocated pointer")
-  sysAssert(allocInv(a), "rawDealloc: begin")
   var c = pageAddr(p)
-  sysAssert(c != nil, "rawDealloc: begin")
   if isSmallChunk(c):
     # `p` is within a small chunk:
     var c = cast[PSmallChunk](c)
@@ -1254,13 +1160,9 @@ proc rawDealloc(a: var MemRegion, p: pointer) =
       # We own the block, there is no foreign thread involved.
       dec a.occ, s
       untrackSize(s)
-      sysAssert a.occ >= 0, "rawDealloc: negative occupied memory (case A)"
-      sysAssert(((cast[int](p) and PageMask) - smallChunkOverhead() - c.chunkAlignOff) %%
-                s == 0, "rawDealloc 3")
       when not UseDestructors:
         #echo("setting to nil: ", $cast[int](addr(f.zeroField)))
         withFreeCell(f):
-          sysAssert(f.zeroField != 0, "rawDealloc 1")
           f.zeroField = 0
       when overwriteFree:
         # set to 0xff to check for usage after free bugs:
@@ -1306,7 +1208,6 @@ proc rawDealloc(a: var MemRegion, p: pointer) =
           # VERIFIED: TLA+ formal proof shows no race - see VERIFICATION_RESULTS.md
           #
           # Original code (removed to fix race):
-          sysAssert(c.free >= s, "Invariant violated: chunk in freeSmallChunks has insufficient space")
           when false:
             if c.free == SmallChunkSize-smallChunkOverhead() and c.foreignCells == 0:
               listRemove(a.freeSmallChunks[s shr MemAlignShift], c)
@@ -1320,8 +1221,6 @@ proc rawDealloc(a: var MemRegion, p: pointer) =
           addToSharedFreeList(owner, f, s shr MemAlignShift)
         else:
           addToSharedFreeList(c, f, s shr MemAlignShift)
-    sysAssert(((cast[int](p) and PageMask) - smallChunkOverhead() - c.chunkAlignOff) %%
-               s == 0, "rawDealloc 2")
   else:
     # set to 0xff to check for usage after free bugs:
     when overwriteFree: nimSetMem(p, -1'i32, c.size -% bigChunkOverhead())
@@ -1364,7 +1263,6 @@ proc rawDealloc(a: var MemRegion, p: pointer) =
     else:
       deallocBigChunk(a, cast[PBigChunk](c))
 
-  sysAssert(allocInv(a), "rawDealloc: end")
   #when logAlloc: cprintf("dealloc(pointer_%p)\n", p)
 
 when not UseDestructors:
@@ -1401,20 +1299,16 @@ when not UseDestructors:
                       smallChunkOverhead()
           let ao = c.chunkAlignOff.int
           if c.acc.int >% offset and offset >= ao:
-            sysAssert(cast[int](addr(c.data)) +% offset ==
-                      cast[int](p), "offset is not what you think it is")
             var d = cast[ptr FreeCell](cast[int](addr(c.data)) +%
                       ao +% ((offset -% ao) -% ((offset -% ao) %% c.size)))
             if d.zeroField >% 1:
               result = d
-              sysAssert isAllocatedPtr(a, result), " result wrong pointer!"
         else:
           var c = cast[PBigChunk](c)
           # prev stores the aligned data pointer set during rawAlloc
           var d = cast[pointer](c.prev)
           if p >= d and cast[ptr FreeCell](d).zeroField >% 1:
             result = d
-            sysAssert isAllocatedPtr(a, result), " result wrong pointer!"
     else:
       var q = cast[int](p)
       if q >=% a.minLargeObj and q <=% a.maxLargeObj:
@@ -1425,22 +1319,18 @@ when not UseDestructors:
           var k = cast[pointer](avlNode.key)
           var c = cast[PBigChunk](pageAddr(k))
           # prev stores the aligned data pointer (the AVL tree key)
-          sysAssert(cast[pointer](c.prev) == k, " k is not the aligned address!")
           if cast[ptr FreeCell](k).zeroField >% 1:
             result = k
-            sysAssert isAllocatedPtr(a, result), " result wrong pointer!"
 
 func ptrSize(p: pointer): int =
   when not UseDestructors:
     var x = cast[pointer](cast[int](p) -% sizeof(FreeCell))
     var c = pageAddr(p)
-    sysAssert(not chunkUnused(c), "ptrSize")
     result = c.size -% sizeof(FreeCell)
     if not isSmallChunk(c):
       dec result, bigChunkOverhead()
   else:
     var c = pageAddr(p)
-    sysAssert(not chunkUnused(c), "ptrSize")
     result = c.size
     if not isSmallChunk(c):
       dec result, bigChunkOverhead()
@@ -1449,7 +1339,6 @@ proc alloc(allocator: var MemRegion, size: Natural): pointer {.inline, gcsafe.} 
   when not UseDestructors:
     result = rawAlloc(allocator, size+sizeof(FreeCell))
     cast[ptr FreeCell](result).zeroField = 1 # mark it as used
-    sysAssert(not isAllocatedPtr(allocator, result), "alloc")
     result = cast[pointer](cast[int](result) +% sizeof(FreeCell))
   else:
     result = rawAlloc(allocator, size)
@@ -1460,13 +1349,8 @@ proc alloc0(allocator: var MemRegion, size: Natural): pointer =
 
 proc dealloc(allocator: var MemRegion, p: pointer) {.inline.} =
   when not UseDestructors:
-    sysAssert(p != nil, "dealloc: p is nil")
     var x = cast[pointer](cast[int](p) -% sizeof(FreeCell))
-    sysAssert(x != nil, "dealloc: x is nil")
-    sysAssert(isAccessible(allocator, x), "is not accessible")
-    sysAssert(cast[ptr FreeCell](x).zeroField == 1, "dealloc: object header corrupted")
     rawDealloc(allocator, x)
-    sysAssert(not isAllocatedPtr(allocator, x), "dealloc: object still accessible")
   else:
     rawDealloc(allocator, p)
 
@@ -1499,7 +1383,6 @@ proc deallocOsPages(a: var MemRegion) =
       when defined(debugHeapLinks):
         cprintf("owner %p; dealloc A: %p size: %ld; next: %p\n", addr(a),
           it, size, next)
-      sysAssert size >= PageSize, "origSize too small"
       osDeallocPages(p, size)
     it = next
     if it == nil: break

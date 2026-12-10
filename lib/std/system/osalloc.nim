@@ -11,12 +11,7 @@
 
 func roundup(x, v: int): int {.inline.} =
   result = (x + (v-1)) and not (v-1)
-  sysAssert(result >= x, "roundup: result < x")
   #return ((-x) and (v-1)) +% x
-
-sysAssert(roundup(14, PageSize) == PageSize, "invalid PageSize")
-sysAssert(roundup(15, 8) == 16, "roundup broken")
-sysAssert(roundup(65, 8) == 72, "roundup broken 2")
 
 # ------------ platform specific chunk allocation code -----------
 
