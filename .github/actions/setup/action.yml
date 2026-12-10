@@ -57,7 +57,7 @@ runs:
       # it back. The repo is small; a full clone is cheaper than that round trip.
       uses: actions/checkout@v7
       with:
-        repository: nim-lang/nativenif
+        repository: planetis-m/nativenif
         path: nativenif
         fetch-depth: 0
         submodules: false
