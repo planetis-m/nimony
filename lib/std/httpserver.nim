@@ -403,10 +403,11 @@ proc next*(c: var HttpConnection): bool {.passive.} =
   ## wrong that the peer has already been told about.
   ##
   ## Never raises. Everything that can go wrong at this level has one correct
-  ## answer on the wire and this sends it: 400 for a head that does not parse
-  ## or a 1.1 request with no `Host`, 431 for one that is too big, 408 for a
-  ## peer that stopped mid-head. A handler that had to catch those would be
-  ## re-deciding, per server, a question the protocol already settled.
+  ## answer on the wire and this sends it: 400 for a head that does not parse,
+  ## a 1.1 request with no `Host` or any request with two, 431 for one that is
+  ## too big, 408 for a peer that stopped mid-head. A handler that had to
+  ## catch those would be re-deciding, per server, a question the protocol
+  ## already settled.
   if c.phase == phClosed: return false
 
   # Finish the previous exchange before starting another. Both halves matter:
@@ -461,9 +462,11 @@ proc next*(c: var HttpConnection): bool {.passive.} =
   inc c.served
   c.conn.renew(afterMs(c.requestMs))
 
-  # HTTP/1.1 requires `Host`. Without the check a request that names no host
-  # is served by whichever virtual host happened to be first.
-  if c.req.versionOf == tag(tV11) and not c.req.contains(hHost):
+  # HTTP/1.1 requires `Host`, and no request may carry two (RFC 9112 §3.2).
+  # Without the check a request that names no host, or two, is served by
+  # whichever virtual host happened to be first.
+  let hosts = c.req.countHeader(hHost)
+  if hosts > 1 or (hosts == 0 and c.req.versionOf == tag(tV11)):
     fail(c, 400)
     return false
 
