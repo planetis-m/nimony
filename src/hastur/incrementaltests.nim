@@ -828,6 +828,8 @@ proc incrementalTests*() =
         let added = semmed("-src").filterIt(it notin before)
         expect added.len == 0,
                "cwd-src-inside: the stdlib's modules got other names: " & added.join(" ")
+    # The plugin builds' stdlib cache root and nimcache have a space in their
+    # names (` plugin`): the plugin's sub-compile forwards them (llms#899).
     let pluginMain = cwdRoot / "cwdplugin.nim"
     writeFile pluginMain, "import std/[syncio, typetraits]\ntype D = distinct int\n" &
       "if $distinctBase(D) == \"int\": echo \"cwd ok\"\n"
@@ -837,7 +839,7 @@ proc incrementalTests*() =
     proc pluginExe(): string =
       ## in the stdlib cache of the build's options
       result = pluginName
-      for d in keyDirs(cwdStd & "-plugin"):
+      for d in keyDirs(cwdStd & " plugin"):
         if fileExists(d / pluginName): return d / pluginName
     proc pluginCache(): string = pluginExe() & "_d"
     proc pluginParses(): seq[string] =
@@ -880,10 +882,10 @@ proc incrementalTests*() =
           inc n
       expect n > 0, label & ": no sem of the plugin in " & pluginCache()
       if fileExists(pluginExe()): setLastModificationTime(pluginExe(), old)
-    if runCwd("cwd-plugin-first", cwdDirs[0], "", "-plugin", pluginMain):
+    if runCwd("cwd-plugin-first", cwdDirs[0], "", " plugin", pluginMain):
       expectAbsolute("cwd-plugin-first")
       stalePlugin("cwd-plugin-first")
-      if runCwd("cwd-plugin-second", cwdDirs[1], "", "-plugin", pluginMain):
+      if runCwd("cwd-plugin-second", cwdDirs[1], "", " plugin", pluginMain):
         # A parse an older parser left: relative to the first directory,
         # newer than the plugin's source, older than the parser.
         let parser = if fileExists("bin" / "nifler2".addFileExt(ExeExt)): "bin" / "nifler2".addFileExt(ExeExt)
@@ -900,7 +902,7 @@ proc incrementalTests*() =
           for written in [f, f.changeFileExt(".deps.nif")]:
             setLastModificationTime(written, between)
         stalePlugin("cwd-plugin-older")
-        if runCwd("cwd-plugin-older", cwdDirs[1], "", "-plugin", pluginMain):
+        if runCwd("cwd-plugin-older", cwdDirs[1], "", " plugin", pluginMain):
           expectAbsolute("cwd-plugin-older")
 
   # Phase 19: builds that name a module differently do not reuse each other's
@@ -963,6 +965,21 @@ proc incrementalTests*() =
     if runNames("names-dir", "dir", namesRoot, "namesmain") and
         runNames("names-dir-nested", "dir", nested, "namesmain"):
       discard runNames("names-dir-other", "dir", namesRoot, "namesother")
+
+  # Phase 20: paths with a space. Forwarded options are argv words, never
+  # split at a space: a nimcache with one reaches nimsem and the
+  # compile-time evaluator's build whole, and `-r` runs an `--out:` with one
+  # (a bare name, too: no command the shell looks up in PATH) (llms#899).
+  let spaceRoot = absolutePath("nimcache" / "incremental space")
+  block:
+    inc phases
+    removeDir spaceRoot
+    createDir spaceRoot
+    for (label, opts) in [("space-nimcache", " --nimcache:" & quoteShell(spaceRoot / "nc 1")),
+                          ("space-out", " --nimcache:" & quoteShell(absolutePath("nimcache" / "incremental-spaceout")) & " " & quoteShell("--out:h i"))]:
+      let (output, ec) = execCmdEx(absolutePath(nimony).quoteShell & " c -r --silentMake" & opts & " " &
+        absolutePath("tests/incremental/evaldep.nim").quoteShell, workingDir = spaceRoot)
+      expect ec == 0 and output.contains("width-3"), label & ": " & output.strip.splitLines[^1]
 
   let dt = epochTime() - t0
   if failures.len > 0:

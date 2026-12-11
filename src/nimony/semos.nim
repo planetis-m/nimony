@@ -195,14 +195,18 @@ func stdcacheArg*(root: string): string =
   ## same root (`deps.stdCacheDir`).
   if root.len > 0: " --stdcache:" & quoteShell(root) else: ""
 
+const ArgSep* = "\x1F"
+  ## joins the raw words of a forwarded `commandLineArgs` string: the ASCII
+  ## unit separator, which no argument holds, so a value may hold a space
+
 func shellArgs*(args: string): string =
-  ## `args` -- a forwarded `commandLineArgs` string: raw, space separated
-  ## options -- as shell words, each one quoted. The values are the user's
-  ## (`-d:name=value`) and must reach the sub-compile verbatim, not be
-  ## interpreted by the shell a second time. Split exactly like
-  ## `deps.emitFrontendArgs` splits them for the `.build.nif`.
+  ## `args` -- a forwarded `commandLineArgs` string: raw words joined by
+  ## `ArgSep` -- as shell words, each one quoted. The values are the user's
+  ## (`-d:name=value`, a path with a space) and must reach the sub-compile
+  ## verbatim, not be interpreted by the shell a second time. Split exactly
+  ## like `deps.emitFrontendArgs` splits them for the `.build.nif`.
   result = ""
-  for arg in args.split(' '):
+  for arg in args.split(ArgSep):
     if arg.len > 0:
       result.add ' '
       result.add quoteShell(arg)
@@ -1198,10 +1202,10 @@ proc runEval*(c: var SemContext; dest: var TokenBuf; srcName: string; src: Token
     var evalArgs = c.commandLineArgs
     # the modules waiting for this build, ours included (`c.commandLineArgs`
     # forwards the ones further out)
-    evalArgs.add " --evaluating:" & c.thisModuleSuffix
+    evalArgs.add ArgSep & "--evaluating:" & c.thisModuleSuffix
     let nativeEval = c.g.config.isDefined("nimNativeBackend")
     if nativeEval:
-      evalArgs.add " --native"
+      evalArgs.add ArgSep & "--native"
     let exeName = c.g.config.executableName(splitFile(progfile).name, nativeEval)
     let (output, exitCode) = runProgram(progfile, evalCache,
                                         (if isStd: evalCache else: ""),

@@ -66,8 +66,9 @@ proc parseCommonOption*(key, val: string; config: var NifConfig;
     # Either a strategy that ships with the stdlib (`--mm:arc` -> the file
     # `system/arc.nim` next to `system.nim`) or the path of a runtime of your
     # own (`--mm:rt/mygc`, `--mm:$RT/gc`, `--mm:/opt/rt/gc.nim`). Whitespace is
-    # the one thing a path may not contain: the option is forwarded to the
-    # sub-tools through a single string that is split on spaces again.
+    # the one thing a path may not contain. The refusal dates from when the
+    # forwarded options were split at spaces; they are split at `ArgSep` now
+    # (llms#899), so it is kept only until a change lifts it.
     if val.len == 0 or val.find({' ', '\t'}) >= 0:
       quit "invalid value for --mm; expected a strategy name like atomicArc " &
            "or the path of a runtime file (without whitespace)"
@@ -120,7 +121,8 @@ proc parseCommonOption*(key, val: string; config: var NifConfig;
     forwardArgHost = false
     # An OS name, or — like `--mm` — the path of a module of your own that
     # ports the runtime to a kernel this compiler does not know
-    # (`--os:../rt/mykernel.nim`; see `NifConfig.osModule`).
+    # (`--os:../rt/mykernel.nim`; see `NifConfig.osModule`). Whitespace is
+    # refused like `--mm`'s, for the same historical reason.
     if val.find({' ', '\t'}) >= 0 or not config.setTargetOS(val):
       quit "unknown OS: " & val & " (expected an OS name or the path of an OS module)"
     if config.osModule.len > 0 and not isAbsolute(val) and val[0] != '$':
@@ -176,8 +178,8 @@ proc parseCommonOption*(key, val: string; config: var NifConfig;
     forwardArgHost = false
   of "stdcache":
     # the root of the stdlib caches (`deps.stdCacheDir`); empty = the default
-    # one. Never forwarded: forwarded args are split at spaces, so each
-    # sub-compile gets it quoted (`semos.stdcacheArg`).
+    # one. Never forwarded as is: `deps.emitFrontendArgs` passes it to the
+    # frontend tools and each sub-compile gets it from `semos.stdcacheArg`.
     config.stdcacheRoot = if val.len > 0: (try: absolutePath(val) except: val) else: ""
     forwardArg = false
     forwardArgHost = false
