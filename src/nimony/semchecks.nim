@@ -18,6 +18,10 @@ include ".." / lib / compat2
 import nimony_model, builtintypes, renderer, typeprops, semdata, sembasics
 
 proc typeMismatch*(c: var SemContext; dest: var TokenBuf; info: NifLineInfo; got, expected: TypeCursor) =
+  if got.typeKind == ErrT or expected.typeKind == ErrT:
+    # the type's own error: the reporter prints it once, where the type was made
+    c.buildErr dest, info, "", (if got.typeKind == ErrT: got else: expected)
+    return
   c.buildErr dest, info, "type mismatch: got: " & typeToString(got) & " but wanted: " & typeToString(expected)
 
 proc typecheck*(c: var SemContext; dest: var TokenBuf; info: NifLineInfo; got, expected: TypeCursor) =

@@ -679,7 +679,9 @@ proc semInvokeImpl(c: var SemContext; dest: var TokenBuf; n: var Cursor;
     return
   if m.err:
     dest.shrink typeStart
-    c.buildErr dest, m.errorInfo, genericArgErrorMsg(m)
+    let e = erroneousFormal(m)
+    if cursorIsNil(e): c.buildErr dest, m.errorInfo, genericArgErrorMsg(m)
+    else: c.buildErr dest, m.errorInfo, "", e
     return
   if argErr.len > 0:
     dest.shrink typeStart

@@ -615,6 +615,11 @@ func anyArgTypeIsError(cs: CallState): bool =
     if a.typ.typeKind == ErrT: return true
   result = false
 
+proc allFailedOnErrType(m: openArray[Match]): bool =
+  result = true
+  for x in m:
+    if cursorIsNil(erroneousFormal(x)): return false
+
 func calleeErrored(n: Cursor): bool =
   ## True when the sem'd callee is an `(err ...)`, or contains one: a chained
   ## call like `nosuch(1)(2)` keeps the failed inner call as
@@ -1433,6 +1438,15 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
       dest.buildTree ErrT, cs.callNodeInfo:
         dest.addSubtree erroredN
         dest.addStrLit("", cs.callNodeInfo)
+      return
+    elif m.len > 0 and allFailedOnErrType(m):
+      # Every candidate failed on an `(err)` formal. The call keeps its
+      # arguments' own errors; the formal's error follows as a copy, which the
+      # reporter prints once, where the type was made.
+      dest.buildTree ErrT, cs.callNodeInfo:
+        dest.addSubtree erroredN
+        dest.addStrLit("", cs.callNodeInfo)
+        dest.addSubtree erroneousFormal(m[0])
       return
     elif allUninstantiable(m):
       # Not a type mismatch — the arguments matched. `sigmatch` dropped every

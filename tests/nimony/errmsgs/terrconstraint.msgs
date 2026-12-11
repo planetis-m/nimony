@@ -1,0 +1,2 @@
+tests/nimony/errmsgs/terrconstraint.nim(3, 11) Error: undeclared identifier: Undecl
+tests/nimony/errmsgs/terrconstraint.nim(6, 11) Error: undeclared identifier: Undecl2

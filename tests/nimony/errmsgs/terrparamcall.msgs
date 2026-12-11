@@ -1,4 +1,8 @@
-tests/nimony/errmsgs/terrparamcall.nim(2, 11) Error: undeclared identifier: Undecl
-tests/nimony/errmsgs/terrparamcall.nim(3, 10) Error: Type mismatch at [position]
-p(1)
-[1] invalid parameter type (declared in tests/nimony/errmsgs/terrparamcall.nim(2, 1))
+tests/nimony/errmsgs/terrparamcall.nim(3, 11) Error: undeclared identifier: Undecl
+tests/nimony/errmsgs/terrparamcall.nim(6, 20) Error: undeclared identifier: Undecl2
+tests/nimony/errmsgs/terrparamcall.nim(9, 15) Error: undeclared identifier: Undecl3
+tests/nimony/errmsgs/terrparamcall.nim(12, 11) Error: undeclared identifier: Undecl4
+tests/nimony/errmsgs/terrparamcall.nim(14, 2) Error: Type mismatch at [position]
+q(1)
+[1] invalid parameter type (declared in tests/nimony/errmsgs/terrparamcall.nim(12, 1))
+[1] expected: string but got: int64 (declared in tests/nimony/errmsgs/terrparamcall.nim(13, 1))

@@ -314,6 +314,18 @@ proc getErrorMsg*(m: Match): string =
 
 func errorInfo*(m: Match): NifLineInfo = m.error.info
 
+proc erroneousFormal*(m: Match): Cursor =
+  ## The `(err)` type the failed match `m` tripped over: the formal, or the
+  ## constraint of a typevar formal. Nil when `m` failed for another reason.
+  result = default(Cursor)
+  if m.err and not cursorIsNil(m.error.expected):
+    var f = m.error.expected
+    if f.isSymbol:
+      let res = tryLoadSym(f.symId)
+      if res.status == LacksNothing and res.decl.symKind == TypevarY:
+        f = asTypevar(res.decl).typ
+    if f.typeKind == ErrT: result = f
+
 proc genericArgErrorMsg*(m: Match): string =
   result = getErrorMsg(m)
   if m.error.kind == ConstraintMismatch:
