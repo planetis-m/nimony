@@ -363,21 +363,21 @@ proc handleCmdLine(c: var CmdOptions; p: var OptParser; mode: CmdMode) =
             forwardArg = false
           else: writeHelp()
         if forwardArg:
-          c.commandLineArgs.add " --" & key
+          c.commandLineArgs.add ArgSep & "--" & key
           if val.len > 0:
             # Store the raw value: it is emitted into the `.build.nif` as
             # individual StringLits which nifmake shell-quotes exactly once.
             # Pre-quoting here would double-quote (e.g. `--usages:f,3,10`'s
             # comma triggers quoteShell, then nifmake quotes again and the
-            # literal quotes reach the tool). The forwarded compiler flags are
-            # shell-safe unquoted, so `selfExec`'s raw splice is fine too.
+            # literal quotes reach the tool). Words are joined by `ArgSep`,
+            # so a value may hold spaces; `semos.shellArgs` quotes each word.
             c.commandLineArgs.add ":" & val
           if forwardArgHost:
-            c.hostCommandLineArgs.add " --" & key
+            c.hostCommandLineArgs.add ArgSep & "--" & key
             if val.len > 0:
               c.hostCommandLineArgs.add ":" & val
         if forwardArgLengc:
-          c.commandLineArgsLengc.add " --" & key
+          c.commandLineArgsLengc.add ArgSep & "--" & key
           if val.len > 0:
             c.commandLineArgsLengc.add ":" & val
 
@@ -402,8 +402,8 @@ proc compileProgram(c: var CmdOptions) =
     # trailing `--flags:` would make parseopt swallow the following `m` command
     # as its value. Append `:value` only when there is one, matching how every
     # other forwarded option is built below.
-    c.commandLineArgs.add (if flags.len > 0: " --flags:" & flags else: " --flags")
-    c.hostCommandLineArgs.add (if flags.len > 0: " --flags:" & flags else: " --flags")
+    c.commandLineArgs.add ArgSep & (if flags.len > 0: "--flags:" & flags else: "--flags")
+    c.hostCommandLineArgs.add ArgSep & (if flags.len > 0: "--flags:" & flags else: "--flags")
   # Forward the active check modes to the hexer code generator too (nifcgen
   # injects bound/range-check calls); without this it always used DefaultSettings.
   c.config.checkFlags = genFlags(c.checkModes)
@@ -441,7 +441,7 @@ proc compileProgram(c: var CmdOptions) =
     discard c.config.setTargetCPU("wasm32")
     discard c.config.setTargetOS("standalone")
     c.config.bits = 32
-    c.commandLineArgs.add " --cpu:wasm32 --os:standalone --bits:32"
+    c.commandLineArgs.add ArgSep & "--cpu:wasm32" & ArgSep & "--os:standalone" & ArgSep & "--bits:32"
   let nativeBackend = c.config.backend == backendNative
   if c.config.isDefined("illumos") and (nativeBackend or c.config.isDefined("nimNoLibc")):
     quit "illumos requires libc; use the C backend without -d:nimNoLibc"
@@ -451,8 +451,8 @@ proc compileProgram(c: var CmdOptions) =
   let optOutAll = c.config.isDefined("useLibc")
   if nativeAllocatorRequired or not (optOutAll or c.config.isDefined("useMimalloc")):
     c.config.addDefine "nimNativeAlloc"
-    c.commandLineArgs.add " --define:nimNativeAlloc"
-    c.hostCommandLineArgs.add " --define:nimNativeAlloc"
+    c.commandLineArgs.add ArgSep & "--define:nimNativeAlloc"
+    c.hostCommandLineArgs.add ArgSep & "--define:nimNativeAlloc"
   # `nimNoLibc` marks the TRULY freestanding target — the native (arkham+nifasm)
   # backend, which links no libc at all. The C backend uses the libc-free
   # stdlib too, but libc is still linked, so stdlib code can fall back to a
@@ -469,12 +469,12 @@ proc compileProgram(c: var CmdOptions) =
   # path over the portable one (`std/crypto` does, for constant time).
   if nativeBackend:
     c.config.addDefine "nimNativeBackend"
-    c.commandLineArgs.add " --define:nimNativeBackend"
+    c.commandLineArgs.add ArgSep & "--define:nimNativeBackend"
   let nativeLinksLibc = nativeBackend and optOutAll and c.config.targetOS == osLinux
   if nativeBackend and not nativeLinksLibc:
     c.config.addDefine "nimNoLibc"
-    c.commandLineArgs.add " --define:nimNoLibc"
-    c.hostCommandLineArgs.add " --define:nimNoLibc"
+    c.commandLineArgs.add ArgSep & "--define:nimNoLibc"
+    c.hostCommandLineArgs.add ArgSep & "--define:nimNoLibc"
 
   semos.setupPaths(c.config)
 

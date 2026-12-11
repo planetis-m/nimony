@@ -828,6 +828,8 @@ proc incrementalTests*() =
         let added = semmed("-src").filterIt(it notin before)
         expect added.len == 0,
                "cwd-src-inside: the stdlib's modules got other names: " & added.join(" ")
+    # The plugin builds' stdlib cache root and nimcache have a space in their
+    # names (` plugin`): the plugin's sub-compile forwards them (llms#899).
     let pluginMain = cwdRoot / "cwdplugin.nim"
     writeFile pluginMain, "import std/[syncio, typetraits]\ntype D = distinct int\n" &
       "if $distinctBase(D) == \"int\": echo \"cwd ok\"\n"
@@ -837,7 +839,7 @@ proc incrementalTests*() =
     proc pluginExe(): string =
       ## in the stdlib cache of the build's options
       result = pluginName
-      for d in keyDirs(cwdStd & "-plugin"):
+      for d in keyDirs(cwdStd & " plugin"):
         if fileExists(d / pluginName): return d / pluginName
     proc pluginCache(): string = pluginExe() & "_d"
     proc pluginParses(): seq[string] =
@@ -880,10 +882,10 @@ proc incrementalTests*() =
           inc n
       expect n > 0, label & ": no sem of the plugin in " & pluginCache()
       if fileExists(pluginExe()): setLastModificationTime(pluginExe(), old)
-    if runCwd("cwd-plugin-first", cwdDirs[0], "", "-plugin", pluginMain):
+    if runCwd("cwd-plugin-first", cwdDirs[0], "", " plugin", pluginMain):
       expectAbsolute("cwd-plugin-first")
       stalePlugin("cwd-plugin-first")
-      if runCwd("cwd-plugin-second", cwdDirs[1], "", "-plugin", pluginMain):
+      if runCwd("cwd-plugin-second", cwdDirs[1], "", " plugin", pluginMain):
         # A parse an older parser left: relative to the first directory,
         # newer than the plugin's source, older than the parser.
         let parser = if fileExists("bin" / "nifler2".addFileExt(ExeExt)): "bin" / "nifler2".addFileExt(ExeExt)
@@ -900,7 +902,7 @@ proc incrementalTests*() =
           for written in [f, f.changeFileExt(".deps.nif")]:
             setLastModificationTime(written, between)
         stalePlugin("cwd-plugin-older")
-        if runCwd("cwd-plugin-older", cwdDirs[1], "", "-plugin", pluginMain):
+        if runCwd("cwd-plugin-older", cwdDirs[1], "", " plugin", pluginMain):
           expectAbsolute("cwd-plugin-older")
 
   # Phase 19: builds that name a module differently do not reuse each other's
@@ -926,7 +928,8 @@ proc incrementalTests*() =
     writeFile nested / "bind" / "b.nim", "import std/syncio, ../lib/a\nproc use*(r: R): int = r.n\n" &
       "const data* = slurp(\"data.txt\")\n{.compile: \"cimpl.c\".}\n"
     writeFile nested / "bind" / "data.txt", "data"
-    writeFile nested / "bind" / "cimpl.c", "int cimpl(void) { return 1; }\n"
+    writeFile nested / "bind" / "cimpl.h", "#define CIMPL 1\n"
+    writeFile nested / "bind" / "cimpl.c", "#include \"cimpl.h\"\nint cimpl(void) { return CIMPL; }\n"
     for main in ["namesmain", "namesother"]:
       writeFile namesRoot / main & ".nim",
         "import std/syncio\nimport long/deeply/nested/lib/a\nimport b\n" &
@@ -948,9 +951,30 @@ proc incrementalTests*() =
         runNames("names-paths-more", "paths", namesRoot, "namesmain", rootPath):
       discard runNames("names-paths-other", "paths", namesRoot, "namesother")
     # another search path, then the same program (it did not link)
+    # `cimpl.c`'s object is shared by every nimcache (`deps.sharedObjFile`)
+    # and compiled again only when what it is made of changed: not for a fresh
+    # nimcache, but for its header or the compiler (llms#902).
+    proc cimplObjs(): seq[(string, Time)] =
+      for f in walkFiles(getCacheDir("nimony") / "nimcache_static" / "cimpl_*.o"):
+        result.add (f, getLastModificationTime(f))
+    let objs = cimplObjs()
     if runNames("names-link", "link", namesRoot, "namesmain") and
         runNames("names-link-more", "link", namesRoot, "namesmain", rootPath):
       discard runNames("names-link-again", "link", namesRoot, "namesmain")
+    let linked = cimplObjs()
+    expect objs.len > 0 and linked == objs, "names-link: the shared cimpl object was compiled again"
+    writeFile nested / "bind" / "cimpl.h", "#define CIMPL 2\n"
+    if runNames("names-link-header", "link", namesRoot, "namesmain"):
+      expect cimplObjs() != linked, "names-link-header: a changed cimpl.h did not rebuild cimpl's object"
+    when defined(posix):
+      let mycc = namesRoot / "mycc"
+      writeFile mycc, "#!/bin/sh\nexec gcc \"$@\"\n"
+      setFilePermissions(mycc, {fpUserRead, fpUserWrite, fpUserExec})
+      if runNames("names-cc", "link", namesRoot, "namesmain", " --cc:" & mycc.quoteShell):
+        let n = cimplObjs().len
+        writeFile mycc, "#!/bin/sh\n# upgraded in place\nexec gcc \"$@\"\n"
+        if runNames("names-cc-upgraded", "link", namesRoot, "namesmain", " --cc:" & mycc.quoteShell):
+          expect cimplObjs().len > n, "names-cc-upgraded: the upgraded --cc did not compile cimpl again"
     # the same search path spelled otherwise semchecks nothing again (llms#542)
     if runNames("names-spelling", "spelling", namesRoot, "namesmain"):
       for p in [nested / "bind/", "long/deeply/nested/bind", "./long/deeply/nested/bind/"]:
@@ -963,6 +987,21 @@ proc incrementalTests*() =
     if runNames("names-dir", "dir", namesRoot, "namesmain") and
         runNames("names-dir-nested", "dir", nested, "namesmain"):
       discard runNames("names-dir-other", "dir", namesRoot, "namesother")
+
+  # Phase 20: paths with a space. Forwarded options are argv words, never
+  # split at a space: a nimcache with one reaches nimsem and the
+  # compile-time evaluator's build whole, and `-r` runs an `--out:` with one
+  # (a bare name, too: no command the shell looks up in PATH) (llms#899).
+  let spaceRoot = absolutePath("nimcache" / "incremental space")
+  block:
+    inc phases
+    removeDir spaceRoot
+    createDir spaceRoot
+    for (label, opts) in [("space-nimcache", " --nimcache:" & quoteShell(spaceRoot / "nc 1")),
+                          ("space-out", " --nimcache:" & quoteShell(absolutePath("nimcache" / "incremental-spaceout")) & " " & quoteShell("--out:h i"))]:
+      let (output, ec) = execCmdEx(absolutePath(nimony).quoteShell & " c -r --silentMake" & opts & " " &
+        absolutePath("tests/incremental/evaldep.nim").quoteShell, workingDir = spaceRoot)
+      expect ec == 0 and output.contains("width-3"), label & ": " & output.strip.splitLines[^1]
 
   let dt = epochTime() - t0
   if failures.len > 0:

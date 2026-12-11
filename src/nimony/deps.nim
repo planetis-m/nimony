@@ -976,7 +976,7 @@ proc emitFrontendArgs(b: var Builder; config: NifConfig; commandLineArgs, nimcac
     let baseArg = "--base:" & quoteShell(config.baseDir)
     b.addStrLit baseArg
     seen.add baseArg
-  for arg in commandLineArgs.split(' '):
+  for arg in commandLineArgs.split(ArgSep):
     if arg.len > 0 and not arg.startsWith("--base:") and
         not arg.startsWith("--nimcache:") and arg notin seen:
       b.addStrLit arg
@@ -1465,7 +1465,7 @@ proc generateFinalBuildFile(c: DepContext; commandLineArgsLengc: string; passC, 
           b.addStrLit "--plat:" & fact
         b.addKeyw "args"
         if commandLineArgsLengc.len > 0:
-          for arg in commandLineArgsLengc.split(' '):
+          for arg in commandLineArgsLengc.split(ArgSep):
             if arg.len > 0:
               b.addStrLit arg
         b.addKeyw "input"
@@ -1581,7 +1581,14 @@ proc generateFinalBuildFile(c: DepContext; commandLineArgsLengc: string; passC, 
       b.addKeyw "input"
       b.addStrLit "-o"
       b.addKeyw "output"
-    let ccKey = ccArgs.join("\x1f")
+      b.withTree "output":
+        b.addStrLit "-MF"
+        b.addIntLit 1
+        b.addIntLit 1
+    # the compiler's identity: in the key, as a package installs it with an
+    # mtime maybe older than the objects
+    let ccExe = findExe(ccArgs[0])
+    let ccKey = ccArgs.join("\x1f") & "\x1f" & ccExe & "\x1f" & $getLastModTime(ccExe)
 
     # Commands for custom backends (`{.build(builder, tool[, args]).}`): each
     # module routes its Leng IR through `tool`, an external program compiled on
@@ -1961,8 +1968,11 @@ proc generateFinalBuildFile(c: DepContext; commandLineArgsLengc: string; passC, 
                 # passed as a single malformed argument and the `-I` is lost.
                 for flag in splitWhitespace(cfile.customArgs):
                   b.addStrLit flag
+                b.addStrLit "-MD"
               b.withTree "output":
                 b.addStrLit obj
+              b.withTree "depfile":
+                b.addStrLit obj & ".d"
               # The object is shared by every build on the machine, parallel
               # ones included; see `atomicTmpNames` in nifmake.
               b.withTree "atomic":
@@ -2867,4 +2877,6 @@ proc buildGraph*(config: sink NifConfig; project: string;
         exec "node " &
              quoteShell(c.config.jsFile(c.rootNode.files[0], backend)) & executableArgs
       else:
-        exec c.config.exeFile(c.rootNode.files[0], backend) & executableArgs
+        # absolute: a bare `--out:name` is no command for the shell to look up
+        exec quoteShell(onRaiseQuit absolutePath(c.config.exeFile(c.rootNode.files[0], backend))) &
+          executableArgs

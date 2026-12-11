@@ -151,13 +151,13 @@ proc handleCmdLine() =
           forwardArg = false
         else: writeHelp()
       if forwardArg:
-        commandLineArgs.add " --" & key
+        commandLineArgs.add ArgSep & "--" & key
         if val.len > 0:
           # Raw value: see the matching comment in nimony.nim. These args end
           # up as StringLits in the `.build.nif`, which nifmake quotes once.
           commandLineArgs.add ":" & val
         if forwardArgHost:
-          hostCommandLineArgs.add " --" & key
+          hostCommandLineArgs.add ArgSep & "--" & key
           if val.len > 0:
             hostCommandLineArgs.add ":" & val
 

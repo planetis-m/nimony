@@ -195,14 +195,18 @@ func stdcacheArg*(root: string): string =
   ## same root (`deps.stdCacheDir`).
   if root.len > 0: " --stdcache:" & quoteShell(root) else: ""
 
+const ArgSep* = "\x1F"
+  ## joins the raw words of a forwarded `commandLineArgs` string: the ASCII
+  ## unit separator, which no argument holds, so a value may hold a space
+
 func shellArgs*(args: string): string =
-  ## `args` -- a forwarded `commandLineArgs` string: raw, space separated
-  ## options -- as shell words, each one quoted. The values are the user's
-  ## (`-d:name=value`) and must reach the sub-compile verbatim, not be
-  ## interpreted by the shell a second time. Split exactly like
-  ## `deps.emitFrontendArgs` splits them for the `.build.nif`.
+  ## `args` -- a forwarded `commandLineArgs` string: raw words joined by
+  ## `ArgSep` -- as shell words, each one quoted. The values are the user's
+  ## (`-d:name=value`, a path with a space) and must reach the sub-compile
+  ## verbatim, not be interpreted by the shell a second time. Split exactly
+  ## like `deps.emitFrontendArgs` splits them for the `.build.nif`.
   result = ""
-  for arg in args.split(' '):
+  for arg in args.split(ArgSep):
     if arg.len > 0:
       result.add ' '
       result.add quoteShell(arg)
@@ -1194,15 +1198,28 @@ proc runEval*(c: var SemContext; dest: var TokenBuf; srcName: string; src: Token
     # A native target's evaluator is a host program too: build it with the
     # native backend so it is libc-free like the target. Keep the target
     # command line, though: constant evaluation follows the target's word size
-    # and OS/CPU semantics.
+    # and CPU semantics -- a cross-CPU evaluator runs under an emulator. The
+    # host can neither link nor run a program for another OS, so for a
+    # cross-OS target the evaluator is built for the host OS and CPU, without
+    # the target's toolchain: constant evaluation then sees the host's OS
+    # (`defined(windows)`, `DirSep`), unlike the run time. A cross-OS target
+    # whose word size differs from the host's (win32, 32-bit ARM, ...) cannot
+    # evaluate consts that use `int` yet.
+    let crossOS = c.g.config.targetOS != hostOSKind()
     var evalArgs = c.commandLineArgs
+    if crossOS:
+      evalArgs = ""
+      for a in c.hostCommandLineArgs.split(ArgSep):
+        if a.len > 0 and not a.startsWith("--cc:") and not a.startsWith("--linker:"):
+          evalArgs.add ArgSep & a
     # the modules waiting for this build, ours included (`c.commandLineArgs`
     # forwards the ones further out)
-    evalArgs.add " --evaluating:" & c.thisModuleSuffix
+    evalArgs.add ArgSep & "--evaluating:" & c.thisModuleSuffix
     let nativeEval = c.g.config.isDefined("nimNativeBackend")
     if nativeEval:
-      evalArgs.add " --native"
-    let exeName = c.g.config.executableName(splitFile(progfile).name, nativeEval)
+      evalArgs.add ArgSep & "--native"
+    let exeName = c.g.config.executableName(splitFile(progfile).name,
+                                            nativeEval and not crossOS)
     let (output, exitCode) = runProgram(progfile, evalCache,
                                         (if isStd: evalCache else: ""),
                                         c.g.config.stdcacheRoot, usedModules,
