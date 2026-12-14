@@ -1,0 +1,4 @@
+tests/nimony/generics/tlocal_type_private.nim(4, 4) Trace: instantiation from here
+tests/nimony/generics/deps/mlocal_type_private.nim(6, 8) Trace: instantiation from here
+tests/nimony/generics/deps/mlocal_type_reader.nim(2, 36) Trace: instantiation from here
+tests/nimony/generics/deps/mlocal_type_reader.nim(2, 42) Error: undeclared field: 'k' for type R

@@ -983,7 +983,7 @@ proc parsePragmas(c: var EContext; dest: var TokenBuf; n: var Cursor): Collected
              BaseP, FinalP, PragmaP, CursorP, PassiveP, PluginP, MethodsP, CastP, SizeP,
              FeatureP, UncheckedAssignP, UncheckedAccessP, SyncP, AssumeSyncP,
              ProfilerP, StacktraceP, GcsafeP, UsedP,
-             IntdefineP, BooldefineP, StrdefineP:
+             IntdefineP, BooldefineP, StrdefineP, OriginP:
             skip n
           of BuildP, BundleP, CompileP, LinkP, EmitP, PushP, PopP, PassLP, PassCP, CallConvP,
              EnableTraceP, LinearObligationP:

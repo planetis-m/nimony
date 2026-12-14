@@ -710,6 +710,17 @@ proc semPragma*(c: var SemContext; dest: var TokenBuf; n: var Cursor; crucial: v
   of LiftedP:
     buildErr c, dest, n.info, "unsupported pragma", n
     skip n
+  of OriginP:
+    # written by sem on the copy of a type that a routine instance or a
+    # template expansion declares, and read again with it; never by the user
+    var arg = n
+    if n.isTagLit: inc arg
+    if kind == TypeY and n.isTagLit and arg.isSymbol:
+      dest.takeTree n
+      hasParRi = false
+    else:
+      buildErr c, dest, n.info, "unsupported pragma", n
+      skip n
   of MethodsP:
     dest.addParLe(pk, n.info)
     toPragmaArgs()

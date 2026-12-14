@@ -478,8 +478,17 @@ proc subs(c: var SemContext; dest: var TokenBuf; sc: var SubsContext; body: Curs
       dest.addSymDef(newDef, n.info)
   of TagLit:
     let fld = n.substructureKind in {FldU, GfldU}
+    let isTypeDecl = n.stmtKind == TypeS
     dest.addParLe(n.cursorTagId, n.info)
     n.into:
+      if isTypeDecl and n.isSymbolDef and sc.ahead.hasKey(n.symId):
+        # a type the generic's body declares: its copy names the original
+        let origin = n.symId
+        for _ in 1..3: # name, export marker, typevars
+          subs(c, dest, sc, n); skip n
+        var prag = createTokenBuf(8)
+        subs(c, prag, sc, n); skip n
+        addTypeCopyPragmas dest, beginRead(prag), origin, n.info
       while n.hasMore:
         subs(c, dest, sc, n, fld)
         skip n
@@ -634,6 +643,17 @@ proc instantiateExprIntoBuf(c: var SemContext; buf: var TokenBuf; it: var Item; 
   it.n = sub
   semExpr(c, buf, it)
   it.n = cursorAt(buf, start)
+
+proc isLocalDecl(c: SemContext; s: SymId): bool =
+  ## `s` is declared in a scope below the module's: in a routine body. In a
+  ## generic's body every instance declares its own copy (`renameAhead`).
+  let identifier = pool.strings.getOrIncl(pool.symBasename(s))
+  var it {.cursor.} = c.currentScope
+  while it != nil and it.kind == NormalScope:
+    for sym in it.tab.getOrDefault(identifier):
+      if sym.name == s: return true
+    it = it.up
+  result = false
 
 proc fetchSym*(c: var SemContext; s: SymId): Sym =
   # yyy find a better solution
@@ -1241,6 +1261,20 @@ proc visibilityModule(c: SemContext; info: NifLineInfo): string =
           break
         dec i
 
+proc originOf(s: SymId): SymId =
+  ## The declaration a type copied from a routine or template body copies
+  ## (`(origin O)`); `s` itself otherwise.
+  result = s
+  let decl = getTypeSection(s)
+  if decl.kind == TypeY and decl.pragmas.substructureKind == PragmasU:
+    var p = decl.pragmas
+    p.loopInto:
+      if p.pragmaKind == OriginP:
+        var o = p
+        inc o
+        if o.isSymbol: result = o.symId
+      skip p
+
 proc findObjFieldConsiderVis(c: var SemContext; decl: TypeDecl; name: StrId;
                               bindings: Table[SymId, Cursor];
                               info: NifLineInfo;
@@ -1279,7 +1313,7 @@ proc findObjFieldConsiderVis(c: var SemContext; decl: TypeDecl; name: StrId;
           let visMod =
             if tokenModule.len > 0: tokenModule
             else: visibilityModule(c, info)
-          let ownerModule = pool.symModule(owner)
+          let ownerModule = pool.symModule(originOf(owner))
           visible = ownerModule == "" or ownerModule == visMod
       if not visible:
         # treat as undeclared
@@ -1842,6 +1876,10 @@ proc semTypeSym(c: var SemContext; dest: var TokenBuf; s: Sym; info: NifLineInfo
   if s.kind in {TypeY, TypevarY}:
     let res = tryLoadSym(s.name)
     let wasMagic = maybeInlineMagic(c, dest, res)
+    if s.kind == TypeY and c.inGenericDefinition > 0 and isLocalDecl(c, s.name):
+      # a type declared in a generic's body is one per instance, as a typevar
+      # is: an invocation naming it is built by the instance, not once here
+      inc c.usedTypevars
     if s.kind == TypevarY:
       # likely was not magic
       # maybe substitution performed here?
