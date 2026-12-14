@@ -1427,6 +1427,12 @@ proc tryBuiltinDot(c: var SemContext; dest: var TokenBuf; it: var Item; lhs: Ite
               # that is already there: it records the original authorization.
               let token =
                 if accessToken.len > 0: accessToken
+                elif c.inGenericDefinition > 0 and
+                    isLocalDecl(c, c.refObjOwners.getOrDefault(field.rootOwner, field.rootOwner)):
+                  # a type the generic's body declares: every instance renames
+                  # it into the instantiating module, which no longer compares
+                  # with this one, so the access is authorized here, once
+                  AlreadyChecked
                 else: visibilityModule(c, info)
               dest.addStrLit(token, info)
             it.typ = field.typ # will be fit later with commonType
