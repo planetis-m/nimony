@@ -478,8 +478,17 @@ proc subs(c: var SemContext; dest: var TokenBuf; sc: var SubsContext; body: Curs
       dest.addSymDef(newDef, n.info)
   of TagLit:
     let fld = n.substructureKind in {FldU, GfldU}
+    let isTypeDecl = n.stmtKind == TypeS
     dest.addParLe(n.cursorTagId, n.info)
     n.into:
+      if isTypeDecl and n.isSymbolDef and sc.ahead.hasKey(n.symId):
+        # a type the generic's body declares: its copy names the original
+        let origin = n.symId
+        for _ in 1..3: # name, export marker, typevars
+          subs(c, dest, sc, n); skip n
+        var prag = createTokenBuf(8)
+        subs(c, prag, sc, n); skip n
+        addTypeCopyPragmas dest, beginRead(prag), origin, n.info
       while n.hasMore:
         subs(c, dest, sc, n, fld)
         skip n
@@ -1252,6 +1261,20 @@ proc visibilityModule(c: SemContext; info: NifLineInfo): string =
           break
         dec i
 
+proc originOf(s: SymId): SymId =
+  ## The declaration a type copied from a routine or template body copies
+  ## (`(origin O)`); `s` itself otherwise.
+  result = s
+  let decl = getTypeSection(s)
+  if decl.kind == TypeY and decl.pragmas.substructureKind == PragmasU:
+    var p = decl.pragmas
+    p.loopInto:
+      if p.pragmaKind == OriginP:
+        var o = p
+        inc o
+        if o.isSymbol: result = o.symId
+      skip p
+
 proc findObjFieldConsiderVis(c: var SemContext; decl: TypeDecl; name: StrId;
                               bindings: Table[SymId, Cursor];
                               info: NifLineInfo;
@@ -1290,7 +1313,7 @@ proc findObjFieldConsiderVis(c: var SemContext; decl: TypeDecl; name: StrId;
           let visMod =
             if tokenModule.len > 0: tokenModule
             else: visibilityModule(c, info)
-          let ownerModule = pool.symModule(owner)
+          let ownerModule = pool.symModule(originOf(owner))
           visible = ownerModule == "" or ownerModule == visMod
       if not visible:
         # treat as undeclared

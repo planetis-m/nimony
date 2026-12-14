@@ -29,6 +29,31 @@ type
     varargsCount: int ## the arguments in the varargs slot, from `firstVarargMatch` on
     inferred: ptr Table[SymId, Cursor]
 
+proc hasOrigin(pragmas: Cursor): bool =
+  result = false
+  if pragmas.substructureKind == PragmasU:
+    var p = pragmas
+    p.loopInto:
+      if p.pragmaKind == OriginP: result = true
+      skip p
+
+proc addTypeCopyPragmas*(dest: var TokenBuf; pragmas: Cursor; origin: SymId; info: NifLineInfo) =
+  ## `pragmas`, the pragmas of a type declaration copied from a routine or
+  ## template body into its instance or expansion, plus `(origin O)` naming the
+  ## declaration copied, unless an earlier copy already named the one that
+  ## wrote the body.
+  if hasOrigin(pragmas):
+    dest.addSubtree pragmas
+  else:
+    dest.addParLe(PragmasU, info)
+    if pragmas.substructureKind == PragmasU:
+      var p = pragmas
+      p.loopInto:
+        dest.takeTree p
+    dest.buildTree OriginP, info:
+      dest.addSymUse(origin, info)
+    dest.addParRi()
+
 proc expandTemplateImpl(c: var SemContext; dest: var TokenBuf;
                         e: var ExpansionContext; body: Cursor;
                         atToplevel: bool) =
@@ -133,12 +158,21 @@ proc expandTemplateImpl(c: var SemContext; dest: var TokenBuf;
       # In the body's own tree it has to stay: that check needs *a* type for
       # `n` or every use of it fails. Only what is emitted here is real code.
       let localy = body.stmtKind in LocalDecls
+      let typeDecl = body.stmtKind == TypeS
       var child = 0
       var first = true
+      var origin = SymId(0)
       body.into:
         while body.hasMore:
+          if typeDecl and child == 0 and body.isSymbolDef:
+            origin = body.symId
           if localy and child == LocalTypePos and body.typeKind == UntypedT:
             dest.addDotToken(body.info)
+          elif typeDecl and child == 3 and origin != SymId(0):
+            # a type the template's body declares: its copy names the original
+            var prag = createTokenBuf(8)
+            expandTemplateImpl c, prag, e, body, false
+            addTypeCopyPragmas dest, beginRead(prag), origin, body.info
           else:
             expandTemplateImpl c, dest, e, body,
                                atToplevel and (listy or (first and body.kind == SymbolDef))
