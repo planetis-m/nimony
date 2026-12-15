@@ -643,6 +643,19 @@ proc typeFields(c: var Context; typePos: int): seq[SymId] =
   if c.m == nil:
     if t.kind == Symbol: result = c.knownFields.getOrDefault(symId(t))
     return
+  if t.kind == Symbol:
+    # A C-declared struct (`importc`/`header`/`nodecl`) may have fields the Nim
+    # declaration leaves out; a total `oconstr` over the declared ones would
+    # zero them.
+    let d = c.m[].getDeclOrNil(symId(t))
+    if d != nil and d.pos.stmtKind == TypeS:
+      var pr = asTypeDecl(d.pos).pragmas
+      if pr.kind == TagLit:
+        pr.into:
+          while pr.hasMore:
+            if pr.kind == TagLit and pr.pragmaKind in {ImportcP, ImportcppP,
+                                                       HeaderP, NodeclP}: return
+            skip pr
   var body = navigateToObjectBody(c.m[], t)
   if body.kind != TagLit or body.typeKind != ObjectT: return
   var ok = true
