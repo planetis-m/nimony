@@ -316,7 +316,7 @@ func filterAllows*(f: ImportFilter; name: StrId): bool =
 proc loadInterface*(suffix: string; iface: var Iface;
                     module: SymId; importTab: var OrderedTable[StrId, seq[SymId]];
                     converters: var Table[SymId, seq[SymId]];
-                    exports: var seq[(string, ImportFilter)];
+                    exports: var seq[(string, ImportFilter, SymId)]; # (path, filter, exporting module)
                     filter: ImportFilter) =
   let m = load(suffix)
   let alreadyLoaded = iface.len != 0
@@ -358,7 +358,7 @@ proc loadInterface*(suffix: string; iface: var Iface;
     for s in names:
       exportFilter.list.incl(s)
     mergeFilter(exportFilter, filter)
-    exports.add (path, ensureMove exportFilter)
+    exports.add (path, ensureMove exportFilter, module)
 
 type
   LoadStatus* = enum
