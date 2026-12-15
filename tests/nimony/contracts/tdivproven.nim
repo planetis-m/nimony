@@ -33,3 +33,14 @@ proc required(a, b: int): int {.requires: b != 0.} = a div b
 echo byConst(10), " ", guarded(7, 2), " ", guarded(7, -4), " ",
   unsignedGuarded(9'u, 4'u), " ", bySize(64), " ", notZero(7, 2), " ",
   earlyExit(7'u, 3'u), " ", required(9, 3)
+
+# `b - 1` is zero exactly when `b == 1`, as a guard or as a fact (llms#705)
+proc offsetGuard(a, b: int): int =
+  result = 0
+  if b != 1: result = a div (b - 1)
+
+proc offsetFact(a, b: int): int =
+  result = 0
+  if b - 1 != 0: result = a div (b - 1)
+
+echo offsetGuard(8, 3), " ", offsetFact(8, 5)

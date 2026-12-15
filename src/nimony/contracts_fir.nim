@@ -117,6 +117,9 @@ type
     own: bool
       ## The proposition is about the scope being analysed (no callee's
       ## parameter in it), so the facts here describe its locations.
+    modular: bool
+      ## Only whether `v + k` is zero matters (a divisor): wrapping keeps
+      ## `v + k` exact modulo the type, so no operand bound is needed.
 
   CallContext = object
     ## What the calls of one statement established about the locations they
@@ -2957,10 +2960,28 @@ proc rightHandSide(c: var FirContext; pc: var Cursor; fact: var LeXplusC;
   else:
     traverseExpr c, pc, call
 
+func eqToZero(n: Cursor): bool =
+  ## `n` is `(eq T x 0)` or `(eq T 0 x)`: a sum is zero exactly when it is
+  ## zero modulo its type, so a wrapped `x` can still be read (`b - 1 != 0`).
+  func isZero(x: Cursor): bool =
+    (x.kind == IntLit and x.intVal == 0) or (x.kind == UIntLit and x.uintVal == 0)
+  result = false
+  if n.exprKind == EqX:
+    var r = n
+    r = sub(r)
+    skip r # the type operand
+    let lhs = r
+    skip r
+    result = isZero(lhs) or isZero(r)
+
 proc leftHandStep(c: var FirContext; n: Cursor; fact: var LeXplusC;
-                  call: var CallContext): bool =
+                  call: var CallContext; zeroTest: bool): bool =
   ## `v ± k` as the left operand of a comparison: `v + k <= b + c` is
   ## `v <= b + (c - k)`, so the constant moves across with its sign flipped.
+  ## A wrapping sum is read too when `zeroTest` (it is compared to 0 for
+  ## equality) and `-k` is a value of the type.
+  let exact = noWrap(c, n)
+  if not exact and not zeroTest: return false
   let isSub = n.exprKind == SubX
   var r = n
   r = sub(r)
@@ -2975,8 +2996,10 @@ proc leftHandStep(c: var FirContext; n: Cursor; fact: var LeXplusC;
   of UIntLit: k = createXint(r.uintVal)
   else: k = foldOrdinal(c.bits, r)
   if k.isNaN: return false
+  let delta = if isSub: k else: -k
+  if not exact and not locFits(c, sub(n), VarId(0), delta): return false
   fact.a = v
-  fact.c = fact.c + (if isSub: k else: -k)
+  fact.c = fact.c + delta
   result = true
 
 type
@@ -3071,8 +3094,8 @@ proc translateCond(c: var FirContext; pc: var Cursor; kind: var CondKind;
     result.a = ov
     result.c = result.c - ok
     skip r
-  elif r.exprKind in {AddX, SubX} and noWrap(c, r) and
-      leftHandStep(c, r, result, call):
+  elif r.exprKind in {AddX, SubX} and
+      leftHandStep(c, r, result, call, xk == EqX and eqToZero(cmpStart)):
     # `i + 3 <= n` is `i <= n - 3`. Only the *right* side of a comparison used
     # to be read arithmetically, so the loop `while i + 3 <= n:` — which is how
     # a chunked walk states its bound, `base64.encode` among them — proved
@@ -3671,7 +3694,8 @@ proc pureOperand(c: var FirContext; n: Cursor; rd: Reading;
     cnst = baseConst + (if isSub: -off else: off)
     # ... once the facts about what the operands resolved to keep `v + cnst`
     # inside the type: `old(s.len) - 1` under `old(s.len) > 0`
-    if not wraps: return true
+    if not wraps or (rd.modular and locFits(c, opType, VarId(0), -cnst)):
+      return true
     # Only the facts here can rule out a wrap, and never the ones about a
     # `result` a call site has not computed yet
     for _, rv in rd.results:
@@ -4329,7 +4353,9 @@ proc analyseDivMod(c: var FirContext; pc: var Cursor; call: var CallContext) =
     var k = zero()
     var lo = zero()
     var hi = zero()
-    let pure = pureOperand(c, d, plainReading(), v, k) and v != NilVarId
+    var rd = plainReading()
+    rd.modular = true
+    let pure = pureOperand(c, d, rd, v, k) and v != NilVarId
     if not isInt or not c.p.tr.live or RuntimeContractsFeature in c.features:
       discard "nothing to judge"
     elif valueBounds(c, d, lo, hi) and (zero() < lo or hi < zero()) or
