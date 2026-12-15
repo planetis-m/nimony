@@ -110,7 +110,24 @@ func viewLen(first, last: int): int =
 func toOpenArray*[T](x: ptr UncheckedArray[T]; first, last: int): openArray[T] =
   openArray[T](a: cast[ptr UncheckedArray[T]](cast[uint](x) + uint(first * sizeof(T))), len: viewLen(first, last))
 
+proc panicViewIndex(first, last, len: int) {.noinline, noreturn.} =
+  writeErr "index out of bounds: "
+  writeErr int64(first)
+  writeErr ".."
+  writeErr int64(last)
+  writeErr " notin 0.."
+  writeErr int64(len - 1)
+  writeErr "\n"
+  die 1'i32
+
 func toOpenArray*[T](x: openArray[T]; first, last: int): openArray[T] {.establishesBorrow.} =
+  # Nim 2's check: any view but the empty `first == last + 1` must lie within `x`
+  # (the difference is taken as `uint`, where `last - first` could overflow).
+  when not defined(danger):
+    if uint(last) - uint(first) != high(uint) and
+        (first < 0 or first >= x.len or last < 0 or last >= x.len):
+      {.cast(noSideEffect).}:
+        panicViewIndex(first, last, x.len)
   openArray[T](a: cast[ptr UncheckedArray[T]](cast[uint](x.a) + uint(first * sizeof(T))), len: viewLen(first, last))
 
 func `@`*[T](a: openArray[T]): seq[T] {.nodestroy.} =
