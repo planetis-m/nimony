@@ -1447,6 +1447,24 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
     it.n = cs.scope; skip it.n
     # do not add symbols defined in args on failed match:
     closeArgsScope c, cs, merge = false
+    if idx == -1 and cs.source == SubscriptAsgnCall and not anyArgTypeIsError(cs):
+      # `x[i] = v` with no matching `[]=`: "`[]=` has precedence over assigning
+      # to the result of `[]`" (doc/language.md), so a `var T` `[]` such as
+      # `s[^1]` of a seq takes the assignment. The asgn path rejects a
+      # non-`var` result.
+      var asgn = createTokenBuf(16)
+      asgn.addParLe(AsgnS, cs.callNodeInfo)
+      asgn.addParLe(CallX, cs.callNodeInfo)
+      asgn.addIdent(pool.strings.getOrIncl("[]"), cs.callNodeInfo)
+      for i in 0 ..< cs.args.len - 1:
+        asgn.addSubtree cs.args[i].orig
+      asgn.addParRi()
+      asgn.addSubtree cs.args[^1].orig
+      asgn.addParRi()
+      var fallback = Item(n: cursorAt(asgn, 0), typ: it.typ)
+      semExpr c, dest, fallback
+      it.typ = fallback.typ
+      return
     var errored = createTokenBuf(4)
     buildCallSource errored, cs, cs.fn.n
     let erroredN = cursorAt(errored, 0)

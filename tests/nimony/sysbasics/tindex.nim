@@ -22,3 +22,19 @@ proc main() =
   let t3 = tup[2]
   let t3t: bool = t3
   tup[2] = t3t
+
+# No `[]=` matches `s[^1] = v`: it assigns to the `var T` result of `[]`.
+type Box = object
+  a: array[3, int]
+
+func `[]`(b: var Box; i: int): var int = b.a[i]
+
+proc backwards() =
+  var s = @[1, 2, 3]
+  s[^1] = 7
+  var a = [1, 2, 3]
+  a[^1] = 9
+  var str = "abc"
+  str[^1] = 'z'
+  var b = Box()
+  b[1] = 5

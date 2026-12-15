@@ -648,6 +648,11 @@ template `[]`*[T](s: openArray[T]; i: BackwardsIndex): var T =
 template `[]`*(s: string; i: BackwardsIndex): var char =
   s[s.len - int(i)]
 
+template `[]=`*(s: var string; i: BackwardsIndex; x: char) =
+  ## Ported from Nim 2 lib/system/indices.nim (line 40): the `[]` above
+  ## expands to the `char` reader of a string, which cannot be assigned to.
+  s[s.len - int(i)] = x
+
 template `..^`*(a, b: untyped): untyped =
   ## A shortcut for `a .. ^b`. Note that `a .. ^b` would be tokenized as
   ## `a` `..^` `b` anyway, so this operator must exist for that to parse.
