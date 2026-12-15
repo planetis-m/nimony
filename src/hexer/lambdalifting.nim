@@ -1092,7 +1092,12 @@ proc transformClosureIter(c: var Context; dest: var TokenBuf; n: var Cursor) =
     # frame by the env slot that `emitIterValue` fills in and `preLowerIter`
     # reads back.
     c.coroCtx.pendingCapturedEnvField = coro_transform.coroEnvFieldForIter(iterSym)
+  # Routines nested in the body are lifted into `c.dest`, which is the output
+  # buffer only while a routine is being lifted (`treProcLift`).
+  let outermost = c.procStack.len == c.liftDepth
+  if outermost: swap c.dest, dest
   var lowered = preLowerIter(c, n, iterSym, captures)   # consumes `n`
+  if outermost: swap c.dest, dest
   # Exceptions are lowered before the cut into state procs, in the order a
   # `.passive` iterator gets them (eraiser, then cps): afterwards a raise
   # would sit in a state proc, whose return value is the `Continuation`.
@@ -1315,7 +1320,10 @@ proc trClosureCoroFor(c: var Context; dest: var TokenBuf; n: var Cursor) =
         for i in 0 ..< realArgCount:
           tre c, dest, w   # ordinary code: captures, raising loop variables
         var addrW = lastArgPos
-        dest.takeTree addrW
+        if raisingLoopVar != NoSymId:
+          dest.takeTree addrW # the whole success tuple, not its value half
+        else:
+          tre c, dest, addrW  # the loop variable may live in the environment
         if upstreamEnvArg or valSymForEnv != SymId(0):
           # iter-value call: caller = `Continuation(fn: nil, env: addr(envSlot[]))`.
           # A bare `(cast (ptr CoroutineBase) ref)` would be a raw
