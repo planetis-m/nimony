@@ -166,6 +166,11 @@ type
                                ## and emits the state machine if so.
 
   Context* = object
+    raisesRefStates*: HashSet[SymId]
+      ## The state procs of a coroutine that can leave with a `ref` error in
+      ## flight. Their pragmas drop `.raises` by design (they return a
+      ## `Continuation`), so the destroyer, which runs next, would not know
+      ## that their `ret` carries an error.
     counter*: int
     ptrSize*: int
       ## Target pointer size in bytes. Needed to give `int`/`uint`/`float`
@@ -1068,6 +1073,7 @@ proc newLocalProc*(c: var Context; dest: var TokenBuf; state: int; sym: SymId) =
   dest.addParLe ProcS, info
   let name = stateToProcName(c, sym, state)
   dest.addSymDef name, info
+  if c.currentProc.raisesRef: c.raisesRefStates.incl name
   for i in 0..<3:
     dest.addDotToken() # exported, pattern, typevars
   dest.copyIntoKind ParamsU, info:

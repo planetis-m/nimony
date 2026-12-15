@@ -87,6 +87,9 @@ type
     anonBlock: SymId
     dest: TokenBuf
     tmpCounter: int
+    raisesRefStates: HashSet[SymId]
+      ## State procs of a `.closure` iterator that can raise a `ref` error: their
+      ## pragmas have no `.raises` (see `coro_transform`), their `ret` carries it.
     raisesRef: bool
       ## Can a `ret` leave the routine being translated with a `ref` error in
       ## flight? See `typeprops.raisesRef`.
@@ -308,7 +311,7 @@ proc trProcDecl(c: var Context; n: var Cursor) =
       swap c.flow, outerFlow
       registerSinkParameters(c, r.params)
       let outerRaisesRef = c.raisesRef
-      c.raisesRef = raisesRef(r.pragmas)
+      c.raisesRef = raisesRef(r.pragmas) or r.name.symId in c.raisesRefStates
       trScope c, r.body
       c.raisesRef = outerRaisesRef
       swap c.flow, outerFlow
@@ -582,11 +585,13 @@ proc tr(c: var Context; n: var Cursor) =
         c.dest.addSubtree n
         inc n
 
-proc injectDestructors*(pass: var Pass; lifter: ref LiftingCtx) =
+proc injectDestructors*(pass: var Pass; lifter: ref LiftingCtx;
+                        raisesRefStates: HashSet[SymId]) =
   var n = pass.n  # Extract cursor locally
   var c = Context(lifter: lifter, currentScope: createEntryScope(n.info),
     anonBlock: pool.symId("`anonblock.0"),
-    dest: move(pass.dest), flow: initTracker[SymId, bool]())
+    dest: move(pass.dest), flow: initTracker[SymId, bool](),
+    raisesRefStates: raisesRefStates)
   assert n.stmtKind == StmtsS
   c.currentScope.labels = collectLabels(n)   # a module-level `try`'s labels
   c.dest.addParLe(n.cursorTagId, n.info)
