@@ -75,6 +75,9 @@ type
                                ## and growth budget
     banned*: bool              ## a veto no rule may lift: `.noinline`, no body,
                                ## importc, varargs
+    touchesOvf*: bool          ## the body holds a `keepovf`: it overwrites the
+                               ## enclosing proc's one overflow flag
+    readsOvf*: bool           ## the body holds an `(ovf)`
   ModuleAnalysis = object
     ## Hexer-stage scratch: the inlinable procs `analyzeModule` found, so
     ## `hexerStage` knows which bodies to flatten. Importers never see
@@ -180,6 +183,16 @@ proc emitsLocation(smry: Cursor): bool =
   inc s
   result = s.kind == Ident and pool.strings[s.strId] == "emit"
 
+proc scanOverflowFlag(n: Cursor; touches, reads: var bool) =
+  ## `(keepovf …)` / `(ovf)` anywhere in `n`.
+  if n.kind == TagLit:
+    if n.stmtKind == KeepovfS: touches = true
+    if n.exprKind == OvfC: reads = true
+    var m = n
+    m.loopInto:
+      scanOverflowFlag(m, touches, reads)
+      skip m
+
 proc computeInlineInfo*(procDecl: Cursor): InlineInfo =
   ## The whole inlining policy, derived from the proc decl itself, and it is
   ## a size question only:
@@ -248,6 +261,7 @@ proc computeInlineInfo*(procDecl: Cursor): InlineInfo =
   if hasVarargsParam(pd.params): return
 
   result.banned = false
+  scanOverflowFlag(pd.body, result.touchesOvf, result.readsOvf)
   let size = tokenCount(pd.body)
   result.size = size
   if forced:
@@ -284,6 +298,9 @@ type
     xnifDir: string                         # directory holding the `.c.nif`s
     callerFacts: LocalFacts                 # `lengaa` owned-ness of the proc being
                                             # walked, splices included (`emitSplice`)
+    callerReadsOvf: bool
+      # The proc being walked reads `(ovf)`, in its own text or in a spliced
+      # body being re-walked: a `keepovf` spliced in would overwrite what it reads.
     growthLeft: int
       # Remaining tokens the proc currently being walked may gain from
       # splices. Set per top-level `(proc …)` from `growthBudget` (a caller
@@ -551,6 +568,8 @@ proc shouldInlineCall(c: var InlinerCtx; calleeSym: SymId;
         "; size=", info.size, " growthLeft=", c.growthLeft, ")"
     return v
   if not info.inlinable: decide(false, "policy")
+  # `keepovf` writes the one flag of the proc it lands in (`callerReadsOvf`).
+  if info.touchesOvf and c.callerReadsOvf: decide(false, "overflow flag")
   when defined(inlinerTrace) or defined(inlinerDeny):
     # bisect aid: INLINER_DENY="name1,name2," refuses those callees outright
     let denyList = getEnv("INLINER_DENY")
@@ -2120,12 +2139,20 @@ proc spliceHere(c: var InlinerCtx; dest: var TokenBuf; n: var Cursor;
     of spAsgn: trySpliceAsgn(c, spliced, n)
   if emitted == 0: return false
   c.inProgress.incl callee
+  # The case this serves: a spliced callee that reads `(ovf)` after a `keepovf`
+  # (`addChecked`) has a call in between whose body is spliced too; that
+  # second `keepovf` would replace the verdict the callee reads. While the
+  # callee's body is re-walked, the flag counts as read, as in a caller that
+  # reads it itself (the ProcS arm).
+  let savedReadsOvf = c.callerReadsOvf
+  if lookupInlineInfo(c, callee).readsOvf: c.callerReadsOvf = true
   var expanded = createTokenBuf(spliced.len)
   var inner = beginRead(spliced)
   for _ in 0 ..< emitted:
     trIntra(c, expanded, inner)
   endRead(inner)
   c.inProgress.excl callee
+  c.callerReadsOvf = savedReadsOvf
   prunedInto(dest, expanded)
   result = true
 
@@ -2161,6 +2188,10 @@ proc trIntra(c: var InlinerCtx; dest: var TokenBuf; n: var Cursor) =
       let bodySize = (if pd.body.isTagLit: tokenCount(pd.body) else: 0)
       let savedGrowth = c.growthLeft
       c.growthLeft = growthBudget(bodySize)
+      let savedReadsOvf = c.callerReadsOvf
+      var touches = false
+      c.callerReadsOvf = false
+      if pd.body.isTagLit: scanOverflowFlag(pd.body, touches, c.callerReadsOvf)
       var savedFacts = analyseLocals(n)
       swap savedFacts, c.callerFacts
       dest.addParLe(n.cursorTagId, n.info)
@@ -2169,6 +2200,7 @@ proc trIntra(c: var InlinerCtx; dest: var TokenBuf; n: var Cursor) =
           trIntra(c, dest, n)
       dest.addParRi()
       c.growthLeft = savedGrowth
+      c.callerReadsOvf = savedReadsOvf
       swap savedFacts, c.callerFacts
     else:
       if sk == VarS and spliceHere(c, dest, n, spVarInit): return

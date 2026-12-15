@@ -160,6 +160,10 @@ const
     # in a `{.keepOverflowFlag.}` block: the flag has to be taken at the op's
     # width, before the result is normalized.
     "tests/nimony/basicarith/toverflowflag",
+    # `overflowFlag()` after a call: arkham reads the CPU's overflow flag, not
+    # the per-proc flag `keepovf` sets, and any call clobbers it
+    # (nimony-bugs-llms#863, #115).
+    "tests/nimony/opt/topt_keepoverflow_inline_callee",
     # `overflowFlag()` read as a value (`echo overflowFlag()`) rather than as an
     # `if` condition right after the checked op: Leng's `(ovf)` exists only there.
     "tests/nimony/cps/tpassive_keepoverflow_suspend",
