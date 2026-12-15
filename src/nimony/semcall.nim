@@ -1021,7 +1021,7 @@ proc tryVarargsConverter(c: var SemContext; convMatch: var Match; f: TypeCursor,
     result = true
     convMatch = ensureMove(match)
 
-proc runCompiledMacroPlugin(c: var SemContext; dest: var TokenBuf; it: var Item; cs: var CallState; finalFn: SymId) =
+proc runCompiledMacroPlugin(c: var SemContext; dest: var TokenBuf; it: var Item; cs: var CallState; m: var Match; finalFn: SymId) =
   # A macro's plugin binary is compiled when its declaration is semchecked
   # (semdecls: `kind == MacroY and pass == checkBody`), which registers it in
   # `c.compiledMacros`. A macro imported from another module has its
@@ -1039,11 +1039,42 @@ proc runCompiledMacroPlugin(c: var SemContext; dest: var TokenBuf; it: var Item;
     # …)` diagnostics or other sem rewrites the user never wrote.
     var argsBuf = createTokenBuf(30)
     argsBuf.addParLe StmtsS, cs.callNodeInfo
-    for a in cs.args:
-      if not cursorIsNil(a.orig):
-        argsBuf.addSubtree a.orig
-      else:
-        argsBuf.addSubtree a.n
+    var params = skipProcTypeToParams(m.fn.typ)
+    params = sub(params)
+    var hasStatic = false
+    var scan = params
+    while scan.hasMore:
+      if asLocal(scan).kind == StaticParamY: hasStatic = true
+      skip scan
+    if not hasStatic:
+      for a in cs.args:
+        if not cursorIsNil(a.orig):
+          argsBuf.addSubtree a.orig
+        else:
+          argsBuf.addSubtree a.n
+    else:
+      # the match's arguments, in parameter order with names removed; a
+      # `static` one is evaluated here to the literal the plugin receives
+      var arg = beginRead(m.args)
+      while params.hasMore:
+        let param = asLocal(params)
+        let isVarargs = param.typ.typeKind == VarargsT
+        # an omitted argument is a dot token or missing: its default stands in
+        var n = if not arg.hasMore or arg.isDotToken: param.val else: arg
+        if param.kind == StaticParamY:
+          var value = evalExpr(c, n)
+          if staticAccessor(params).len == 0 or
+              cursorAt(value, 0).kind notin {IntLit, UIntLit, CharLit, FloatLit, StrLit}:
+            buildErrAt c, dest, cs.beforeCall, "a `static` macro parameter must be an integer, char, float or string, evaluated to a literal"
+            return
+          argsBuf.addSubtree cursorAt(value, 0)
+        else:
+          argsBuf.addSubtree n
+        if arg.hasMore: skip arg
+        while isVarargs and arg.hasMore:
+          argsBuf.addSubtree arg
+          skip arg
+        skip params
     argsBuf.addParRi()
 
     # Run the macro plugin
@@ -1359,7 +1390,7 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
         buildErrAt c, dest, cs.beforeCall, "recursion limit exceeded for template expansions"
     elif finalFn.kind == MacroY:
       # Run compiled macro plugin
-      runCompiledMacroPlugin(c, dest, it, cs, finalFn.sym)
+      runCompiledMacroPlugin(c, dest, it, cs, m[idx], finalFn.sym)
     elif isMagic == MagicCallNeedsSemcheck:
       # semcheck produced magic expression
       var magicExprBuf = createTokenBuf(dest.len - cs.beforeCall)
