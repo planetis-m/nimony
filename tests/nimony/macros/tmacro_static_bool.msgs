@@ -1,0 +1,2 @@
+tests/nimony/macros/tmacro_static_bool.nim(6, 13) Error: a `static` macro parameter must be an integer, char, float or string, evaluated to a literal
+tests/nimony/macros/tmacro_static_bool.nim(7, 13) Error: a `static` macro parameter must be an integer, char, float or string, evaluated to a literal

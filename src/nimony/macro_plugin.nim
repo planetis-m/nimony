@@ -16,7 +16,7 @@ import ".." / lib / [nifpools, bitabs, nifindexes, symparser]
 import ".." / lib / [nifreader, nifchecksums]
 from ".." / lib / nifcoreparse import parse
 import ".." / models / [tags]
-import nimony_model, decls, programs
+import nimony_model, decls, programs, builtintypes
 from semos import shellArgs, nativeHostArgs, stdcacheArg, writeFileIfChanged
 from ".." / lengc / mangler import mangleToC
 
@@ -109,6 +109,23 @@ proc emitNimNodeRetType(dest: var TokenBuf; info: NifLineInfo) =
   ## against `lib/std/macros.nim`'s `NimNode*` type.
   dest.addIdent "NimNode", info
 
+proc paramSlot*(p: Cursor; slot: int): Cursor =
+  ## Slot 3 of a `(param name export pragmas TYPE default)` is its type, 4 its default.
+  result = p
+  inc result
+  for _ in 0 ..< slot: skip result
+
+proc staticAccessor*(p: Cursor): string =
+  ## The `NimNode` field that holds the literal of a `static` parameter: the
+  ## call site passes its argument evaluated. "" for any other parameter, and
+  ## for a type without such a literal (the call is then an error).
+  result = ""
+  if p.substructureKind == StaticParamU:
+    let t = paramSlot(p, 3)
+    if t.typeKind in {IntT, UIntT, CharT}: result = "intVal"
+    elif t.typeKind == FloatT: result = "floatVal"
+    elif isStringType(t): result = "strVal"
+
 proc copyParamsRewritingMetatypes(dest: var TokenBuf; params: Cursor;
                                   info: NifLineInfo) =
   ## Copy a `(params (param ...)*)` subtree but rewrite the type slot
@@ -126,8 +143,11 @@ proc copyParamsRewritingMetatypes(dest: var TokenBuf; params: Cursor;
   copyInto dest, n:
     while n.hasMore:
       if isParamLike(n.substructureKind):
-        let isNode = n.substructureKind == ParamU
-        copyInto dest, n:
+        let accessor = staticAccessor(n)
+        # a `static` parameter is a plain one here: the plugin's main passes
+        # the argument's value
+        dest.addParLe(ParamU, n.info)
+        n.into:
           # Slot 0: name (SymbolDef or Ident)
           dest.takeTree n
           # Slot 1: exported marker (DotToken)
@@ -136,13 +156,14 @@ proc copyParamsRewritingMetatypes(dest: var TokenBuf; params: Cursor;
           dest.takeTree n
           # Slot 3: type — a `param` (a `static` one is a `staticParam`) that
           # is not `varargs` gets its argument's AST, so its type becomes NimNode
-          if isNode and n.typeKind != VarargsT:
+          if accessor.len == 0 and n.typeKind != VarargsT:
             dest.addIdent "NimNode", info
             skip n
           else:
             dest.takeTree n
           # Slot 4: default value
           dest.takeTree n
+        dest.addParRi()
       else:
         # Non-param entry (e.g. return-type-of-routine slot at end). Copy verbatim.
         dest.takeTree n
@@ -167,7 +188,7 @@ proc emitImplProc(dest: var TokenBuf; implName: string; macroDecl: Cursor;
     dest.addEmpty2 info                       # pragmas, effects
     spliceBodyWithoutResult(dest, r.body)
 
-proc emitMainProc(dest: var TokenBuf; implName: string; paramCount: int;
+proc emitMainProc(dest: var TokenBuf; implName: string; params: seq[Cursor];
                   info: NifLineInfo) =
   ## Emit:
   ##   proc main =
@@ -190,7 +211,7 @@ proc emitMainProc(dest: var TokenBuf; implName: string; paramCount: int;
     dest.addEmpty info                        # return type (void)
     dest.addEmpty2 info                       # pragmas, effects
     dest.copyInto(stmtsTag, info):
-      if paramCount > 0:
+      if params.len > 0:
         # let input = loadInput()
         dest.copyInto(letTag, info):
           dest.addIdent "input", info
@@ -205,13 +226,23 @@ proc emitMainProc(dest: var TokenBuf; implName: string; paramCount: int;
             dest.addIdent "loadInput", info
 
       # let argN = input[N]
-      for i in 0 ..< paramCount:
+      for i in 0 ..< params.len:
         dest.copyInto(letTag, info):
           dest.addIdent "arg" & $i, info
           dest.addEmpty3 info
-          dest.copyInto(bracketExprTag, info):
-            dest.addIdent "input", info
-            dest.addIntLit i, info
+          # a `static` parameter gets the literal's value, as its own type
+          if staticAccessor(params[i]).len > 0:
+            dest.copyInto(globalTags.registerTag("cast"), info):
+              dest.addSubtree paramSlot(params[i], 3)
+              dest.copyInto(globalTags.registerTag("dot"), info):
+                dest.copyInto(bracketExprTag, info):
+                  dest.addIdent "input", info
+                  dest.addIntLit i, info
+                dest.addIdent staticAccessor(params[i]), info
+          else:
+            dest.copyInto(bracketExprTag, info):
+              dest.addIdent "input", info
+              dest.addIntLit i, info
 
       # let output = implName(arg0, arg1, ...)
       dest.copyInto(letTag, info):
@@ -219,7 +250,7 @@ proc emitMainProc(dest: var TokenBuf; implName: string; paramCount: int;
         dest.addEmpty3 info
         dest.copyInto(callTag, info):
           dest.addIdent implName, info
-          for i in 0 ..< paramCount:
+          for i in 0 ..< params.len:
             dest.addIdent "arg" & $i, info
 
       # saveOutput(output)
@@ -227,16 +258,16 @@ proc emitMainProc(dest: var TokenBuf; implName: string; paramCount: int;
         dest.addIdent "saveOutput", info
         dest.addIdent "output", info
 
-func countParams(macroDecl: Cursor): int =
-  result = 0
+proc macroParams*(macroDecl: Cursor): seq[Cursor] =
+  ## The macro's parameters, each as a cursor at its declaration.
+  result = @[]
   let r = asRoutine(macroDecl, SkipInclBody)
-  if r.params.isDotToken or r.params.substructureKind != ParamsU:
-    return 0
-  var p = r.params
-  p.loopInto:
-    if isParamLike(p.substructureKind):
-      inc result
-    skip p
+  if not r.params.isDotToken and r.params.substructureKind == ParamsU:
+    var p = r.params
+    p.loopInto:
+      if isParamLike(p.substructureKind):
+        result.add p
+      skip p
 
 proc buildPluginNif*(macroDecl: Cursor; macroSym: SymId;
                      info: NifLineInfo): TokenBuf =
@@ -254,12 +285,12 @@ proc buildPluginNif*(macroDecl: Cursor; macroSym: SymId;
   result = createTokenBuf(128)
   let macroName = cleanSymbolName(pool.symString(macroSym))
   let implName = macroName & "Impl"
-  let paramCount = countParams(macroDecl)
+  let params = macroParams(macroDecl)
 
   result.copyInto(globalTags.registerTag("stmts"), info):
     emitImportStdMacros(result, info)
     emitImplProc(result, implName, macroDecl, info)
-    emitMainProc(result, implName, paramCount, info)
+    emitMainProc(result, implName, params, info)
     # call main()
     result.copyInto(globalTags.registerTag("call"), info):
       result.addIdent "main", info

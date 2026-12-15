@@ -1039,8 +1039,24 @@ proc runCompiledMacroPlugin(c: var SemContext; dest: var TokenBuf; it: var Item;
     # …)` diagnostics or other sem rewrites the user never wrote.
     var argsBuf = createTokenBuf(30)
     argsBuf.addParLe StmtsS, cs.callNodeInfo
-    for a in cs.args:
-      if not cursorIsNil(a.orig):
+    let macroDecl = tryLoadSym(finalFn)
+    let params = if macroDecl.status == LacksNothing: macroParams(macroDecl.decl) else: @[]
+    var args = cs.args
+    if cs.hasNamedArgs or cs.args.len < params.len:
+      # in parameter order, names removed, defaults left empty
+      var m = createMatch(addr c)
+      args = orderArgs(m, asRoutine(macroDecl.decl, SkipInclBody).params, cs.args)
+    for i, a in args:
+      if i < params.len and params[i].substructureKind == StaticParamU:
+        # a `static` parameter gets the argument's (or default's) value, as a literal
+        var n = if a.n.isDotToken: paramSlot(params[i], 4) else: a.n
+        var value = evalExpr(c, n)
+        if staticAccessor(params[i]).len == 0 or
+            cursorAt(value, 0).kind notin {IntLit, UIntLit, CharLit, FloatLit, StrLit}:
+          buildErrAt c, dest, cs.beforeCall, "a `static` macro parameter must be an integer, char, float or string, evaluated to a literal"
+          return
+        argsBuf.addSubtree cursorAt(value, 0)
+      elif not cursorIsNil(a.orig):
         argsBuf.addSubtree a.orig
       else:
         argsBuf.addSubtree a.n
