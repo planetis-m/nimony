@@ -45,6 +45,8 @@ type
     m: ptr MainModule  ## module type context; nil ⇒ emit `.` and let the backend
                        ## re-infer (what the self-tests, which parse a body in
                        ## isolation, still do)
+    addrSyms: HashSet[SymId]  ## locals whose address is taken anywhere in the
+                       ## routine: a store through some pointer may reach them
 
 func createContext(orig: ptr TokenBuf;
                    m: ptr MainModule; scaledIndex: bool): Context =
@@ -52,7 +54,8 @@ func createContext(orig: ptr TokenBuf;
           patchset: initPatchset(orig),
           synth: @[],
           tempCounter: 0,
-          m: m)
+          m: m,
+          addrSyms: initHashSet[SymId]())
 
 func freshTempName(c: var Context; role = "p"): string =
   inc c.tempCounter
@@ -297,7 +300,10 @@ proc baseIsStable(c: var Context; base: Cursor; f: LoopFacts): bool =
     if base.exprKind == DotC:
       let obj = base.childCursor
       if obj.kind == Symbol:
-        result = symIsInvariant(c, symId(obj), f)
+        # an address-taken local can also be written through a pointer
+        result = symIsInvariant(c, symId(obj), f) and
+          (symId(obj) notin c.addrSyms or
+           (f.ptrStoreTargets.len == 0 and not f.hasCall))
       elif obj.kind == TagLit and obj.exprKind == DerefC:
         let p = obj.childCursor
         if p.kind == Symbol and symIsInvariant(c, symId(p), f) and not f.hasCall:
@@ -306,6 +312,8 @@ proc baseIsStable(c: var Context; base: Cursor; f: LoopFacts): bool =
           result = true
           for target in f.ptrStoreTargets:
             if target != own: result = false
+          for w in f.written:                # `lb.data = …` with `p = addr lb`
+            if w in c.addrSyms: result = false
   else: discard
 
 proc operandIsInvariant(c: Context; inv: Cursor; f: LoopFacts): bool =
@@ -737,6 +745,11 @@ proc runInductionVariables*(buf: var TokenBuf; m: ptr MainModule;
   var ctx = createContext(addr buf, m, scaledIndex)
   ctx.tempCounter = temps
   var n = beginRead(buf)
+  var all = LoopFacts(assigned: initHashSet[SymId](), written: initHashSet[SymId](),
+                      declared: initHashSet[SymId](), addrTaken: initHashSet[SymId](),
+                      m: m)
+  collectLoopFacts(n, all)
+  ctx.addrSyms = all.addrTaken
   tr(ctx, n)
   temps = ctx.tempCounter
   if not ctx.patchset.isEmpty:
