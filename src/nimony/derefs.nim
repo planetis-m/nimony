@@ -36,7 +36,7 @@ We can then improve compat with Nim 2 by making all inner procs `.closure` by de
 
 ]##
 
-import std / [assertions, tables, hashes, sets]
+import std / [assertions, tables, hashes, sets, algorithm]
 
 when defined(nimony):
   {.feature: "lenientnils".}
@@ -89,6 +89,14 @@ type
     inRoutine: bool # false for the module's toplevel statements
     mustBeUsed: seq[(SymId, NifLineInfo)]
       ## the let/var/const locals whose `LocalInfo.used` must not stay 0
+    slotOf: Table[SymId, int]
+      ## a param or local of the routine -> its entry in `slots`
+    slots: seq[int]
+      ## where its pragmas are in `dest`, for `markAliased`. A slot noted while
+      ## `dest` is a side buffer (`trCall`'s) is relative to that buffer until
+      ## `shiftSlots` places it.
+    aliased: seq[SymId]
+      ## the params and locals whose address this routine takes
 
   Context = object
     dest: TokenBuf
@@ -149,6 +157,65 @@ proc rootOf(n: Cursor): SymId =
     result = n.symId
   else:
     result = NoSymId
+
+proc noteAddr(c: var Context; operand: Cursor) =
+  ## `dest` gets `(addr operand)` or `(haddr operand)`: a pointer to the local
+  ## the operand is rooted in may now exist, so the local is `(aliased)`.
+  let s = rootOf(operand)
+  if s != NoSymId and c.r.slotOf.hasKey(s) and s notin c.r.aliased:
+    c.r.aliased.add s
+
+proc noteSlot(c: var Context; s: SymId; pos: int) =
+  c.r.slotOf[s] = c.r.slots.len
+  c.r.slots.add pos
+
+proc notePragmaSlot(c: var Context; s: SymId) {.inline.} =
+  ## The pragmas of the param or local `s` are the next thing in `dest`.
+  if c.r.inRoutine: noteSlot c, s, c.dest.len
+
+proc shiftSlots(c: var Context; first, base: int) =
+  ## The side buffer that slots `first..` were noted in is appended to `dest`
+  ## at `base`.
+  for i in first ..< c.r.slots.len: c.r.slots[i] += base
+
+proc dropSlots(c: var Context; first: int) =
+  ## The side buffer that slots `first..` were noted in is discarded: so are
+  ## the declarations in it.
+  var gone: seq[SymId] = @[]
+  for s, i in c.r.slotOf:
+    if i >= first: gone.add s
+  for s in gone:
+    c.r.slotOf.del s
+    let k = c.r.aliased.find(s)
+    if k >= 0: c.r.aliased.delete k
+  c.r.slots.setLen first
+
+proc markAliased(c: var Context) =
+  ## Adds `(aliased)` to the pragmas of every param and local whose address the
+  ## routine took. A declaration precedes its uses, so this patches what is in
+  ## `dest` already: the latest slot first, so the earlier ones stay put.
+  var slots: seq[int] = @[]
+  for s in c.r.aliased: slots.add c.r.slots[c.r.slotOf.getOrDefault(s)]
+  slots.sort(Descending)
+  for pos in slots:
+    let at = readonlyCursorAt(c.dest, pos)
+    let before = c.dest.len
+    if at.isDotToken:
+      var prag = createTokenBuf(4)
+      prag.addParLe PragmasU, NoLineInfo
+      prag.addParLe AliasedP, NoLineInfo
+      prag.addParRi()
+      prag.addParRi()
+      c.dest.replace(beginRead(prag), pos)
+      widenEnclosingSealed(c.dest, pos, c.dest.len - before)
+    elif at.substructureKind == PragmasU and not hasPragma(at, AliasedP):
+      var prag = createTokenBuf(2)
+      prag.addParLe AliasedP, NoLineInfo
+      prag.addParRi()
+      c.dest.insert(prag, pos + tokenWidth(at))  # first entry, past the head
+      # the `(pragmas)` itself, which may have been empty, then what encloses it
+      widenSealed(c.dest, pos, c.dest.len - before)
+      widenEnclosingSealed(c.dest, pos, c.dest.len - before)
 
 proc callReturnsVarOrLent(n: Cursor): bool =
   ## True if the call at `n` resolves to a proc returning `var T` or `lent T`.
@@ -1044,6 +1111,17 @@ proc trProcDecl(c: var Context; n: var Cursor) =
         takeTree c.dest, n
       elif i == ParamsPos:
         c.typeCache.registerParams(symId, decl, n)
+        if n.substructureKind == ParamsU:
+          # `takeTree` copies the params token for token: a param's pragmas
+          # land as far from `dest.len` as they are from `n`.
+          var p = n.childCursor
+          while p.hasMore:
+            var q = p.childCursor
+            if q.isSymbolDef:
+              let s = q.symId
+              for k in 0..<LocalPragmasPos: skip q
+              noteSlot c, s, c.dest.len + cursorToPosition(n, q)
+            skip p
         var params = n
         inc params
         let firstParam = asLocal(params)
@@ -1086,6 +1164,8 @@ proc trProcDecl(c: var Context; n: var Cursor) =
         c.dest.addParRi()
     if c.r.mustBeUsed.len > 0:
       reportUnusedLocals c, bodyStart
+    if c.r.aliased.len > 0:
+      markAliased c
   c.inferredOwner = outerOwner
   swap c.r, r
   c.typeCache.closeScope()
@@ -1255,6 +1335,7 @@ proc trCall(c: var Context; n: var Cursor; e: Expects; dangerous: var bool) =
   let callExpr = n
 
   var callBuf = createTokenBuf()
+  let firstSlot = c.r.slots.len
 
   swap c.dest, callBuf
   let head = n.load()
@@ -1264,6 +1345,7 @@ proc trCall(c: var Context; n: var Cursor; e: Expects; dangerous: var bool) =
     while n.hasMore: skip n
     n = callStart; skip n # leave the call without emitting into callBuf
     swap c.dest, callBuf # restore original dest; discard partial callBuf
+    dropSlots c, firstSlot
     cannotPassToVar c.dest, info, callExpr
     return
 
@@ -1285,6 +1367,7 @@ proc trCall(c: var Context; n: var Cursor; e: Expects; dangerous: var bool) =
   if IsNoSideEffect in c.r.props:
     if calleeEffect(tt.skipModifier, pragmas) == HasSideEffect:
       swap c.dest, callBuf
+      dropSlots c, firstSlot
       buildLocalErr c.dest, n.info, "cannot call a routine with side effects from a `.noSideEffect` context"
       n = callExpr
       skip n
@@ -1328,9 +1411,11 @@ proc trCall(c: var Context; n: var Cursor; e: Expects; dangerous: var bool) =
   swap c.dest, callBuf
   if needHderef and not endsWithOpenHderef(c.dest):
     c.dest.addParLe(HderefX, info)
+    shiftSlots c, firstSlot, c.dest.len
     c.dest.add callBuf
     c.dest.addParRi()
   else:
+    shiftSlots c, firstSlot, c.dest.len
     c.dest.add callBuf
 
 proc readonlyViewBinding(c: var Context; le, ri: Cursor; expected: Cursor) =
@@ -1466,6 +1551,7 @@ proc trLocation(c: var Context; n: var Cursor; e: Expects) =
         trSonsLocation c, n, WantT
   elif e.wantMutable:
     if e == WantVarTResult:
+      noteAddr c, n
       c.dest.addParLe(HaddrX, n.info)
       if n.isSymbol:
         takeTree c, n
@@ -1479,6 +1565,7 @@ proc trLocation(c: var Context; n: var Cursor; e: Expects) =
       # a `var openArray` is passed by value, like the view it is
       trSonsLocation c, n, WantT
     else:
+      noteAddr c, n
       c.dest.addParLe(HaddrX, n.info)
       trSonsLocation c, n, WantT
       c.dest.addParRi()
@@ -1510,11 +1597,14 @@ proc trLocal(c: var Context; n: var Cursor) =
     if kind == ResultY:
       c.r.resultSym = name.symId
     for i in 0..<LocalTypePos:
+      if i == LocalPragmasPos and kind notin {GvarY, GletY, TvarY, TletY, ConstY}:
+        notePragmaSlot c, name.symId
       takeTree c.dest, n
     let typ = n
     takeTree c.dest, n
     noteLocal c, local
     if kind == PatternvarY:
+      noteAddr c, n
       c.dest.addParLe(HaddrX, n.info)
       tr c, n, WantT
       c.dest.addParRi()
@@ -2051,6 +2141,15 @@ proc trForHelper(c: var Context; n: var Cursor; dangerous: seq[SymId]) =
       if loopContainerIsReadonly(c, n):
         for s in dangerous:
           c.r.dangerousLocations[s] = n.info
+    # An inline iterator may bind a by-value parameter to the argument's
+    # location (`iterinliner.bindsByAddr`), through a pointer that lives as long
+    # as the loop.
+    if n.exprKind in CallKinds:
+      var arg = n.childCursor
+      skip arg # the iterator
+      while arg.hasMore:
+        noteAddr c, arg
+        skip arg
     tr c, n, WantT # iterator call
     c.inLoopVars = true
     trSons c, n, WantT # decls
@@ -2325,6 +2424,7 @@ proc trStringConcatChain(c: var Context; n: var Cursor) =
   for leaf in leaves:
     var l = leaf
     var translated = createTokenBuf(16)
+    let firstSlot = c.r.slots.len
     swap c.dest, translated
     tr c, l, WantT
     swap c.dest, translated
@@ -2337,9 +2437,12 @@ proc trStringConcatChain(c: var Context; n: var Cursor) =
         c.dest.addDotToken() # not exported
         c.dest.addDotToken() # no pragmas
         c.dest.addSubtree stringType
+        shiftSlots c, firstSlot, c.dest.len
         c.dest.add translated
       use.addSymUse tmp, info
     else:
+      # a plain value, emitted twice (length and append): it declares nothing
+      assert c.r.slots.len == firstSlot
       use = ensureMove translated
     uses.add ensureMove use
   inc c.tmpCounter
@@ -2347,7 +2450,8 @@ proc trStringConcatChain(c: var Context; n: var Cursor) =
   c.dest.copyIntoKind VarS, info:
     c.dest.addSymDef s, info
     c.dest.addDotToken() # not exported
-    c.dest.addDotToken() # no pragmas
+    c.dest.copyIntoKind PragmasU, info: # appended to through `(haddr s)`
+      c.dest.copyIntoKind AliasedP, info: discard
     c.dest.addSubtree stringType
     c.dest.copyIntoKind CallX, info:
       c.dest.addSymUse newStrSym, info
@@ -2448,11 +2552,15 @@ proc tr(c: var Context; n: var Cursor; e: Expects; expected: Cursor = default(Cu
           cannotPassToVar c.dest, n.info, n
           skip n
         else:
+          noteAddr c, n
           c.dest.addParLe(HaddrX, n.info)
           trSons c, n, WantT
           c.dest.addParRi()
       else:
         trSons c, n, WantT
+    of AddrX:
+      noteAddr c, n.childCursor
+      trSons c, n, WantT
     of ParX:
       trSons c, n, e, expected
     of EmoveX:

@@ -442,7 +442,7 @@ proc genVarPragmasLLVM(c: var LLVMCode; n: var Cursor): set[LengPragma] =
     n.loopInto:
       let pk = n.pragmaKind
       case pk
-      of AlignP, AttrP, WasP:
+      of AlignP, AttrP, WasP, AliasedP:
         skip n
       of HeaderP:
         n.into:
@@ -673,6 +673,9 @@ proc parseProcPragmasLLVM(c: var LLVMCode; n: var Cursor): PragmaInfo =
         # inside one. See the C backend's `parseProcPragmas` for the reasoning.
         result.flags.incl pk
         skip n
+      of AliasedP:
+        # optimizer information about a local; nothing to emit
+        skip n
       of WasP:
         n.into:
           result.wasName = toString(n, false)
@@ -712,9 +715,10 @@ proc genParamPragmasLLVM(c: var LLVMCode; n: var Cursor) =
       case n.pragmaKind
       of AttrP, WasP:
         skip n
-      of ConstrefP:
-        # Provenance only (see `doc/tags.md`): the pointer stands for a
-        # by-value source parameter. Nothing to emit — it exists for
+      of ConstrefP, AliasedP:
+        # Provenance only (see `doc/tags.md`): `constref` says the pointer
+        # stands for a by-value source parameter, `aliased` that the routine
+        # takes the parameter's address. Nothing to emit — they exist for
         # `funcsummary`/the optimizer.
         skip n
       else:

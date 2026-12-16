@@ -142,7 +142,7 @@ proc registerParams*(c: var MainModule; params: Cursor) =
     if p.substructureKind == ParamU:
       let d = takeParamDecl(p)
       if d.name.kind == SymbolDef:
-        registerLocal(c, d.name.symId, d.typ)
+        registerLocal(c, d.name.symId, d.typ, hasPragma(d.pragmas, AliasedP))
     else:
       skip p
 

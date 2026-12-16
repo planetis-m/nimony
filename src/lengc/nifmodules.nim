@@ -22,7 +22,7 @@ when defined(nimony):
   # `TypeScope.parent` is a nilable linked list: the outermost scope has none.
   {.feature: "lenientnils".}
 
-import std / [assertions, tables, syncio] # syncio: `quit`
+import std / [assertions, tables, sets, syncio] # syncio: `quit`
 from std / os import fileExists           # not a whole `os` import: it exports a
                                           # `FileId` that collides with nifcore's
 import ".." / "lib" / nifcoreparse        # re-exports nifcore + parse
@@ -52,6 +52,7 @@ type
 
   TypeScope* {.acyclic.} = ref object
     locals*: Table[SymId, Cursor]
+    aliased*: HashSet[SymId]  ## the locals and params declared `(aliased)`
     parent*: TypeScope
 
   MainModule* = object
@@ -202,8 +203,18 @@ proc getExtern*(c: var MainModule; s: SymId): StrId =
 
 # ---- scopes ---------------------------------------------------------------
 
-proc registerLocal*(c: var MainModule; s: SymId; typ: Cursor) =
+proc registerLocal*(c: var MainModule; s: SymId; typ: Cursor; aliased = false) =
   c.current.locals[s] = typ
+  if aliased: c.current.aliased.incl s
+
+proc isAliased*(c: MainModule; s: SymId): bool =
+  ## Was the local or param `s` registered as `(aliased)`: may a pointer to it
+  ## exist?
+  var it {.cursor.} = c.current
+  while it != nil:
+    if s in it.aliased: return true
+    it = it.parent
+  result = false
 
 func openScope*(c: var MainModule) =
   c.current = TypeScope(locals: initTable[SymId, Cursor](), parent: c.current)

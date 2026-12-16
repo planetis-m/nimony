@@ -707,7 +707,7 @@ proc semPragma*(c: var SemContext; dest: var TokenBuf; n: var Cursor; crucial: v
     dest.addParRi()
   of FeatureP:
     buildErr c, dest, n.info, "`feature` pragma is only allowed as top level pragma"
-  of LiftedP:
+  of LiftedP, AliasedP:
     buildErr c, dest, n.info, "unsupported pragma", n
     skip n
   of MethodsP:

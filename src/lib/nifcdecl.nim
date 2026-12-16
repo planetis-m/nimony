@@ -91,6 +91,15 @@ func substructureKind*(c: Cursor): LengOther {.inline.} =
   let e = tagEnumOf(c)
   if rawTagIsLengOther(e): cast[LengOther](e) else: NoSub
 
+func hasPragma*(n: Cursor; p: LengPragma): bool =
+  ## Is `p` in the `(pragmas …)` at `n`? False for `.`.
+  result = false
+  if n.substructureKind == PragmasU:
+    var n = n
+    n.loopInto:
+      if n.pragmaKind == p: result = true
+      skip n
+
 func typeKind*(c: Cursor): LengType {.inline.} =
   if c.kind == DotToken: return VoidT       # an empty type slot reads as void
   let e = tagEnumOf(c)
