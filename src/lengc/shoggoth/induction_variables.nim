@@ -751,19 +751,19 @@ proc registerDecl(c: var Context; n: Cursor) =
   var probe = n
   var nameStart = default(Cursor)
   var typeStart = default(Cursor)
-  var aliased = false
+  var pragmas = default(Cursor)
   probe.into:
     nameStart = probe
     skip probe                             # name
     if probe.hasMore:
-      aliased = hasPragma(probe, AliasedP)
+      pragmas = probe
       skip probe                           # pragmas
     if probe.hasMore:
       typeStart = probe
       skip probe                           # type
     while probe.hasMore: skip probe
   if nameStart.kind == SymbolDef and not cursorIsNil(typeStart):
-    c.m[].registerLocal(nameStart.symId, typeStart, aliased)
+    c.m[].registerLocal(nameStart.symId, typeStart, pragmas)
 
 proc tr(c: var Context; n: var Cursor) =
   if not n.hasMore: return
