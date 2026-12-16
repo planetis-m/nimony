@@ -2648,8 +2648,8 @@ proc addErrorPragmas(c: var Context) =
 proc injectDerefs*(n: Cursor; hooks: ref Table[SymId, HooksPerType];
                    classes: sink Classes;
                    lookedUp: sink HashSet[SymId];
-                   thisModuleSuffix: string; bits: int; cycles = false;
-                   aliased: sink HashSet[SymId] = initHashSet[SymId]()): TokenBuf =
+                   aliased: sink HashSet[SymId];
+                   thisModuleSuffix: string; bits: int; cycles = false): TokenBuf =
   ## `cycles`: the runtime collects cycles (`NifConfig.cycles`).
   ## `hooks`: the frontend hooks the lifter consults. A `{.cyclic.}` group
   ## hands every member the same table; anything else hands its own.
