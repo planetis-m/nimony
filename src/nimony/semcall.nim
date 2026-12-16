@@ -1332,6 +1332,8 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
           # generic `varargs[T]`: bundle with the inferred element type
           varargsElem = instantiateType(c, varargsElem, m[idx].inferred)
         compatBundleVarargsInMatch c, m[idx], varargsElem, cs.callNodeInfo
+    if finalFn.kind notin {TemplateY, MacroY}:
+      markVarArgs c, finalFn.typ, beginRead(m[idx].args)
     addArgsInstConverters(c, dest, m[idx], cs.args)
     leaveCall dest, it, cs
     buildTypeArgs(m[idx])

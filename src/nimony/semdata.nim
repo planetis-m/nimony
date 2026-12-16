@@ -250,6 +250,9 @@ type
       ## the symbols of this module's scopes a lookup resolved: the unused
       ## check of derefs (`noteLocal`) counts them as used. The tree is no
       ## witness: sem folds `sizeof(x)` or `a.len` and drops a disabled `assert`.
+    aliasedLocals*: HashSet[SymId]
+      ## the symbols a pointer may be taken to (`markAliased`): derefs gives
+      ## the module's locals and params among them the `(aliased)` pragma
     importedModules*: OrderedTable[SymId, ImportedModule]
     selfModuleSym*: SymId
     instantiatedFrom*: seq[NifLineInfo]

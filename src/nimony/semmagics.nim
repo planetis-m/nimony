@@ -811,7 +811,9 @@ proc semVoidHook*(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let expected = it.typ
   copyInto dest, it.n:
     it.typ = c.types.autoType
+    let beforeArg = dest.len
     semExpr c, dest, it
+    markAliased c, readonlyCursorAt(dest, beforeArg) # passed as `var`
     if it.n.hasMore:
       # hook has 2nd argument:
       it.typ = c.types.autoType
@@ -870,6 +872,7 @@ proc semAddr*(c: var SemContext; dest: var TokenBuf; it: var Item) =
     arg.n = it.n
     semExpr c, dest, arg
     it.n = arg.n
+    markAliased c, readonlyCursorAt(dest, beforeArg)
     let a = cursorAt(dest, beforeArg)
     # `UarrayT` admits internal-only aconstr literals such as
     # `(aconstr (uarray T) e1 …)` emitted by exprexec's ptr-to-nif rule;

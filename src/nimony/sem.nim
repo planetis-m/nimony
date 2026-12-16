@@ -238,6 +238,9 @@ proc semStaticExpr(c: var SemContext; dest: var TokenBuf; it: var Item) =
 proc commonType*(c: var SemContext; dest: var TokenBuf; it: var Item; argBegin: int; expected: TypeCursor) =
   if typeKind(expected) == AutoT:
     return
+  if typeKind(expected) in {MutT, OutT, LentT}:
+    # a view, a `var T` result or a `yield` binds the location's address
+    markAliased c, readonlyCursorAt(dest, argBegin)
 
   var arg = Item(n: cursorAt(dest, argBegin), typ: it.typ)
   var done = false
@@ -3733,8 +3736,11 @@ proc semCaseImpl(c: var SemContext; dest: var TokenBuf; it: var Item; mode: Case
           dest.addParRi()
         else:
           dest.addSubtree selectorType
+        let selectorAt = dest.len
         for i in 0 ..< savedSelector.len:
           dest.add savedSelector[i]
+        if tmpKind == PatternvarY:
+          markAliased c, readonlyCursorAt(dest, selectorAt)
         dest.addParRi()
         publish c, dest, tmpSym, tmpDeclStart
         let s = Sym(kind: tmpKind, name: tmpSym, pos: tmpDeclStart)
@@ -3821,8 +3827,12 @@ proc semCaseImpl(c: var SemContext; dest: var TokenBuf; it: var Item; mode: Case
                 dest.addParLe(DdotX, b.info)
               else:
                 dest.addParLe(DotX, b.info)
+              let selectorAt = dest.len
               for i in 0 ..< savedSelector.len:
                 dest.add savedSelector[i]
+              if not stInfo.isRef:
+                # the binding is a view into the selector's field
+                markAliased c, readonlyCursorAt(dest, selectorAt)
               dest.addSymUse(b.fieldSym, b.info)
               # Like `fields()`, the binding names the field for the code
               # that matched the branch: the type's module authorizes it.
@@ -4149,6 +4159,18 @@ proc semTypeofLoopBody(c: var SemContext; dest: var TokenBuf; n: var Cursor; bod
   n = body.n
   bodyType = body.typ
 
+proc markIterArgs(c: var SemContext; dest: TokenBuf; callAt: int) =
+  ## An inline iterator may bind a by-value parameter to its argument's
+  ## location (`iterinliner.bindsByAddr`), by a pointer that lives as long as
+  ## the loop.
+  var call = readonlyCursorAt(dest, callAt)
+  if call.exprKind in CallKinds:
+    inc call
+    skip call # the iterator
+    while call.hasMore:
+      markAliased c, call
+      skip call
+
 proc semFor(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let info = it.n.info
   var bodyType = c.types.autoType
@@ -4173,6 +4195,7 @@ proc semFor(c: var SemContext; dest: var TokenBuf; it: var Item) =
     # expression of type auto" (nim-lang/nimony#2553).
     discard "already produced an error"
   elif isIteratorCall(c, dest, beforeCall):
+    markIterArgs c, dest, beforeCall
     if isRecursiveInlineIterCall(c, dest, beforeCall):
       dest.shrink beforeCall
       buildErr c, dest, callInfo, "recursion is not supported in inline iterators"
@@ -4225,6 +4248,7 @@ proc semFor(c: var SemContext; dest: var TokenBuf; it: var Item) =
       shrink dest, beforeCall
       semCall c, dest, iterCall, {PreferIterators}
       if isIteratorCall(c, dest, beforeCall):
+        markIterArgs c, dest, beforeCall
         if isRecursiveInlineIterCall(c, dest, beforeCall):
           dest.shrink beforeCall
           buildErr c, dest, callInfo, "recursion is not supported in inline iterators"

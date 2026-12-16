@@ -729,7 +729,11 @@ proc semLocal(c: var SemContext; dest: var TokenBuf; n: var Cursor; kind: SymKin
               withNewScope c:
                 semConstExpr c, dest, it # 4
           else:
+            let beforeValue = dest.len
             semLocalValue c, dest, it, crucial, kind # 4
+            if kind == PatternvarY:
+              # binds the location's address
+              markAliased c, readonlyCursorAt(dest, beforeValue)
           n = it.n
           # an erroneous declared type stays: patching it with the value's
           # type would drop the error and leave only its follow-up mismatch

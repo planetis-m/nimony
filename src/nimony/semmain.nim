@@ -519,7 +519,8 @@ proc derefsOf(c: var SemContext; afterSem: sink TokenBuf): TokenBuf =
       endRead(r)
   var finalBuf = beginRead afterSem
   result = injectDerefs(finalBuf, c.typeHooks, c.classes, move c.lookedUpLocals,
-                        c.thisModuleSuffix, c.g.config.bits, cycles = c.g.config.cycles)
+                        c.thisModuleSuffix, c.g.config.bits, cycles = c.g.config.cycles,
+                        aliased = move c.aliasedLocals)
   when defined(dumpPhases):
     block:
       var r = beginRead(result)

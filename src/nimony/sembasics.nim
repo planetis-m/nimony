@@ -32,6 +32,43 @@ template buildTree*(dest: var TokenBuf; kind: StmtKind|ExprKind|TypeKind|SymKind
 func markLookedUp*(c: var SemContext; s: SymId) {.inline.} =
   c.lookedUpLocals.incl s
 
+proc markAliased*(c: var SemContext; loc: Cursor) =
+  ## A pointer to the location `loc` may exist: `addr loc`, or a hidden one
+  ## where `loc` binds a `var`/`out`/`lent` parameter, a view, a `var T`
+  ## result or a `for` loop's iterator argument. The symbol it is rooted in
+  ## is `(aliased)`. Marking a location that is reached through a pointer, or
+  ## that is no local, costs nothing: derefs only marks the declarations it
+  ## emits for this module's routines.
+  var n = loc
+  while true:
+    case n.exprKind
+    of DotX, AtX, ArratX, TupatX, ParX:
+      inc n
+    of DconvX, HconvX, ConvX:
+      inc n
+      skip n # the type
+    of BaseobjX:
+      inc n
+      skip n # the intlit
+      skip n # the type
+    else: break
+  if n.kind in {Symbol, SymbolDef}:
+    c.aliasedLocals.incl n.symId
+
+proc markVarArgs*(c: var SemContext; fnType: Cursor; args: Cursor) =
+  ## `args` are the arguments of a call of a routine of type `fnType`: the
+  ## ones bound to a `var`/`out`/`lent` parameter are passed by address.
+  var f = fnType
+  if f.typeKind in RoutineTypes: skipToParams f
+  if f.substructureKind != ParamsU: return
+  inc f
+  var a = args
+  while a.hasMore and f.substructureKind == ParamU:
+    let param = asLocal(f)
+    if param.typ.typeKind in {MutT, OutT, LentT}: markAliased c, a
+    skip a
+    if param.typ.typeKind != VarargsT: skip f
+
 proc considerImportedSymbols(c: var SemContext; dest: var TokenBuf; name: StrId; info: NifLineInfo;
                              marker: var HashSet[SymId]; option = FindAll): int =
   result = 0
