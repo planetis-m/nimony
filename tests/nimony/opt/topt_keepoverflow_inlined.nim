@@ -17,6 +17,8 @@ func addChecked(x, y: int): int {.inline.} =
     result = x + y
     if overflowFlag(): result = -1
 
+let big0 = 0x4000_0000_0000_0000
+
 proc main =
   var big = 0x4000_0000_0000_0000
   var four = 4
@@ -40,5 +42,16 @@ proc main =
   var s = newSeq[int](2)
   s[1] = 7
   echo s.len, " ", s[1]
+
+# A call followed by a checked operation is fine: the read sees the operation.
+proc callThenOp(big, k: int): int {.noinline.} =
+  result = 0
+  {.keepOverflowFlag.}:
+    let b = addChecked(1, k)
+    let a = big * k
+    if overflowFlag(): result = 1000
+    result += a + b
+
+echo callThenOp(big0, 4)
 
 main()

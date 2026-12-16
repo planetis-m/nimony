@@ -1660,6 +1660,47 @@ proc hasCastUncheckedAccess(n: Cursor): bool =
             result = true
             break
 
+type
+  OvfScan = object
+    callee: string # last call since the last signed + - *, "" = clean
+    err: NifLineInfo
+    msg: string
+
+proc hasKeepOverflowFlag(n: Cursor): bool =
+  ## `n` is `(pragmax (pragmas ...) body)`.
+  result = false
+  var kids = sub(n)
+  if kids.stmtKind == PragmasS:
+    var prag = sub(kids)
+    while prag.hasMore:
+      if prag.pragmaKind == KeepOverflowFlagP: result = true
+      skip prag
+
+proc scanOvf(n: Cursor; s: var OvfScan) =
+  ## Post-order walk of a semchecked `{.keepOverflowFlag.}` block: a call marks
+  ## the flag as possibly clobbered, a signed `+ - *` clears that, a read of it
+  ## while marked is the error. Nested routines and nested keepOverflowFlag blocks
+  ## (checked by their own scan) are skipped.
+  if n.isTagLit and n.symKind notin RoutineKinds and
+      not (n.exprKind == PragmaxX and hasKeepOverflowFlag(n)):
+    let kind = n.exprKind
+    var kids = sub(n)
+    var name = ""
+    if kind in CallKinds:
+      name = if kids.isSymbol: pool.symBasename(kids.symId) else: "<call>"
+    let isSignedArith = kind in {AddX, SubX, MulX} and kids.typeKind == IntT
+    while kids.hasMore:
+      scanOvf kids, s
+      skip kids
+    if name.len > 0:
+      s.callee = name
+    elif isSignedArith:
+      s.callee = ""
+    elif kind == OvfX and s.callee.len > 0 and s.msg.len == 0:
+      s.err = n.info
+      s.msg = "overflowFlag() may not be read after a call to '" & s.callee &
+        "': the callee may leave the overflow flag at its own verdict"
+
 proc semPragmaExpr*(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let info = it.n.info
   if it.n.childCursor.stmtKind != PragmasS:
@@ -1668,6 +1709,7 @@ proc semPragmaExpr*(c: var SemContext; dest: var TokenBuf; it: var Item) =
     skip it.n
     return
   var hasUncheckedAccess = false
+  let blockStart = dest.len
   copyInto dest, it.n: # (pragmax
     hasUncheckedAccess = hasCastUncheckedAccess(it.n)
     copyInto dest, it.n: # (pragmas
@@ -1682,4 +1724,16 @@ proc semPragmaExpr*(c: var SemContext; dest: var TokenBuf; it: var Item) =
     skip it.n
     if hasUncheckedAccess:
       dec c.inUncheckedAccess
+  var scan = OvfScan()
+  if c.inGenericDefinition == 0:
+    var n = cursorAt(dest, blockStart)
+    if hasKeepOverflowFlag(n):
+      var kids = sub(n)
+      skip kids # pragmas
+      while kids.hasMore:
+        scanOvf kids, scan
+        skip kids
+    endRead n
+  if scan.msg.len > 0:
+    buildErr c, dest, scan.err, scan.msg
   producesVoid c, dest, info, it.typ
