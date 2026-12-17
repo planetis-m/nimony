@@ -262,6 +262,16 @@ proc isAliased(c: Context; s: SymId): bool =
   ## untyped self-tests) nothing is.
   c.m != nil and (not c.orig[].pool.symIsLocal(s) or c.m[].isAliased(s))
 
+proc storesOnlyThrough(loc: Cursor; f: LoopFacts): bool =
+  ## Does every store through a pointer in the loop go through `loc` itself?
+  ## Such a store writes what `loc` points to, never `loc`: no pointer
+  ## location contains itself.
+  var own = ""
+  treeKey(loc, own)
+  result = true
+  for target in f.ptrStoreTargets:
+    if target != own: return false
+
 proc symIsInvariant(c: Context; s: SymId; f: LoopFacts): bool =
   ## Same value on every iteration: the loop neither writes the symbol nor takes
   ## its address, and — unless it is a local no pointer to which exists —
@@ -314,29 +324,18 @@ proc baseIsStable(c: var Context; base: Cursor; f: LoopFacts): bool =
       let b = symId(base)
       result = b notin f.assigned and b notin f.addrTaken and not f.hasCall
       if result and isAliased(c, b):
-        var own = ""
-        treeKey(base, own)
-        for target in f.ptrStoreTargets:
-          if target != own: result = false
+        result = storesOnlyThrough(base, f)
   of TagLit:
     if base.exprKind == DotC:
       let obj = base.childCursor
       if obj.kind == Symbol:
         result = symIsInvariant(c, symId(obj), f)
         if result and isAliased(c, symId(obj)):
-          var own = ""
-          treeKey(base, own)
-          if f.hasCall: result = false
-          for target in f.ptrStoreTargets:
-            if target != own: result = false
+          result = not f.hasCall and storesOnlyThrough(base, f)
       elif obj.kind == TagLit and obj.exprKind == DerefC:
         let p = obj.childCursor
         if p.kind == Symbol and symIsInvariant(c, symId(p), f) and not f.hasCall:
-          var own = ""
-          treeKey(base, own)
-          result = true
-          for target in f.ptrStoreTargets:
-            if target != own: result = false
+          result = storesOnlyThrough(base, f)
           for w in f.written:
             if isAliased(c, w): result = false
   else: discard

@@ -635,8 +635,8 @@ proc parseProcPragmasLLVM(c: var LLVMCode; n: var Cursor): PragmaInfo =
         # Static-import library annotation for the native backend (arkham);
         # meaningless for LLVM output — the linker resolves the symbol.
         skip n
-      of ConstrefP:
-        # A parameter pragma; never legal on a proc.
+      of ConstrefP, AliasedP:
+        # Parameter and local pragmas; never legal on a proc.
         error c.m, "invalid proc pragma: ", n
       of ImportjsP:
         # As in codegen.parseProcPragmas: the splice template is jorogumo's
@@ -672,9 +672,6 @@ proc parseProcPragmasLLVM(c: var LLVMCode; n: var Cursor): PragmaInfo =
         # `{.assembler.}` bodies are arkham's; the location pins are assertions
         # inside one. See the C backend's `parseProcPragmas` for the reasoning.
         result.flags.incl pk
-        skip n
-      of AliasedP:
-        # optimizer information about a local; nothing to emit
         skip n
       of WasP:
         n.into:
@@ -718,7 +715,7 @@ proc genParamPragmasLLVM(c: var LLVMCode; n: var Cursor) =
       of ConstrefP, AliasedP:
         # Provenance only (see `doc/tags.md`): `constref` says the pointer
         # stands for a by-value source parameter, `aliased` that the routine
-        # takes the parameter's address. Nothing to emit — they exist for
+        # may keep the parameter's address. Nothing to emit — they exist for
         # `funcsummary`/the optimizer.
         skip n
       else:

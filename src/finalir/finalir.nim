@@ -916,7 +916,7 @@ proc stripAnalysisFacts*(buf: sink TokenBuf; aliased: HashSet[SymId]): TokenBuf 
   ## Remove the prover's `(kill …)` and `(unknown …)` facts from a lowered
   ## module; the backend derives destruction from the `scope` tags. The
   ## locals and parameters in `aliased` are declared `(aliased)`
-  ## (`aliasing.collectEscaped`).
+  ## (`aliasing.collectAliasedToplevel`).
   var n = beginRead(buf)
   result = createTokenBuf(buf.len)
   while n.hasMore:

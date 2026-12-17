@@ -32,7 +32,7 @@ import std / [assertions, tables, hashes, sets]
 include ".." / lib / nifprelude
 include ".." / lib / compat2
 import ".." / lib / symparser
-import nimony_model, decls, programs, typenav, typeprops, sizeof
+import nimony_model, decls, programs, typenav, typeprops
 
 type
   WrittenRoot* = object
@@ -202,158 +202,25 @@ proc isBarrierCall*(tc: var TypeCache; call: Cursor; inits: Table[SymId, Cursor]
     skip n
 
 # --- The variables whose address is taken or that a nested routine names ---
-
-proc addrRoot(tc: var TypeCache; n: Cursor; inits: Table[SymId, Cursor]): SymId =
-  ## The variable whose own storage the operand `n` of an `addr` lies in. A
-  ## call is followed into its first argument, an inline temp into what it
-  ## stands for; a dereference ends the walk, and so does a call that takes
-  ## its first argument by value: what it returns lies in the buffer that
-  ## argument points to (`addr s[0]` for a `seq`).
-  result = NoSymId
-  var r = n
-  var guard = 0
-  while guard < 64:
-    inc guard
-    if r.isSymbol:
-      if r.symId in inits:
-        r = inits.getOrQuit(r.symId)
-        continue
-      return r.symId
-    if not r.isTagLit: return NoSymId
-    case r.exprKind
-    of DotX, TupatX, ArratX, AtX, AddrX, HaddrX, HderefX:
-      r = r.childCursor
-    of ConvKinds:
-      r = r.childCursor
-      skip r # type
-    of BaseobjX:
-      r = r.childCursor
-      skip r # type
-      skip r # intlit
-    of CallKinds:
-      if resultOutsideFirstArg(tc, r): return NoSymId
-      r = r.childCursor
-      skip r # fn
-      if not r.hasMore: return NoSymId
-    else:
-      return NoSymId
-
-proc collectDefs(n: var Cursor; defs: var HashSet[SymId]) =
-  if n.kind == SymbolDef:
-    defs.incl n.symId
-    inc n
-  elif n.isTagLit:
-    n.into:
-      while n.hasMore: collectDefs(n, defs)
-  else:
-    inc n
-
-proc markUses(n: var Cursor; defs: HashSet[SymId]; dest: var HashSet[SymId]) =
-  if n.kind == Symbol:
-    # a local name the routine does not declare is a local of an enclosing one
-    if n.symId notin defs and isLocalName(pool.syms[n.symId]):
-      dest.incl n.symId
-    inc n
-  elif n.isTagLit:
-    n.into:
-      while n.hasMore: markUses(n, defs, dest)
-  else:
-    inc n
-
-proc collectAliased*(tc: var TypeCache; n: var Cursor;
-                     inits: var Table[SymId, Cursor]; dest: var HashSet[SymId]) =
-  ## Pre-pass over a routine body: the locals that are shared because their
-  ## address is taken anywhere in it (`addr x`, `unsafeAddr x`) or because a
-  ## nested routine names them. Flow-insensitive: a pointer taken late in a
-  ## loop counts for the whole body. `inits` receives what the inline temps
-  ## stand for.
-  if not n.isTagLit or n.substructureKind == PragmasU:
-    skip n
-  elif n.stmtKind in {ProcS, FuncS, IteratorS, ConverterS, MethodS}:
-    var defs = initHashSet[SymId]()
-    var r = n
-    collectDefs(r, defs)
-    r = n
-    markUses(r, defs, dest)
-    skip n
-  else:
-    if n.exprKind == AddrX:
-      let r = addrRoot(tc, n.childCursor, inits)
-      if r != NoSymId: dest.incl r
-    elif n.symKind in {LetY, CursorY, VarY}:
-      let local = asLocal(n)
-      if local.name.kind == SymbolDef and hasPragma(local.pragmas, InlineP):
-        inits[local.name.symId] = local.val
-    n.into:
-      while n.hasMore: collectAliased(tc, n, inits, dest)
-
-proc collectAliasedToplevel*(tc: var TypeCache; n: var Cursor;
-                             inits: var Table[SymId, Cursor];
-                             dest: var HashSet[SymId]) =
-  ## `collectAliased` for the module's own statements; its routines have
-  ## their own.
-  if n.stmtKind in {StmtsS, PragmaxS}:
-    n.into:
-      while n.hasMore: collectAliasedToplevel(tc, n, inits, dest)
-  elif n.stmtKind in {ProcS, FuncS, IteratorS, ConverterS, MethodS, MacroS,
-                      TemplateS, TypeS}:
-    skip n
-  else:
-    collectAliased(tc, n, inits, dest)
-
-# --- The variables a pointer to may outlive the expression that makes it ---
 #
-# What the optimizer needs (`(aliased)`, doc/tags.md) is wider than what the
-# prover keeps facts about: a `var` argument the callee keeps the address of
-# (doc/language.md, "Aliasing": "a routine that keeps the address of its `var`
-# parameter past the call is as unsafe as one that keeps the address of a
-# local") leaves a pointer behind that a later store or call can write through.
-# A routine's parameters that escape this way are themselves `(aliased)`, so a
-# caller reads from the callee's declaration whether handing it a location by
+# One walk answers two questions. The prover's: which locals are shared
+# because their address is taken anywhere (`addr x`) or a nested routine
+# names them. And the optimizer's (`(aliased)`, doc/tags.md), which is wider
+# in one way: a pointer handed to a callee that keeps it (doc/language.md,
+# "Aliasing": "a routine that keeps the address of its `var` parameter past
+# the call is as unsafe as one that keeps the address of a local") leaves a
+# pointer behind that a later store or call can write through. A routine's
+# parameters that escape this way are themselves `(aliased)`, so a caller
+# reads from the callee's declaration whether handing it a location by
 # address leaves a pointer behind.
-
-proc isLocation*(n: Cursor): bool =
-  ## A variable or a path into one: something `haddr` can take.
-  var n = n
-  while true:
-    if n.kind == Symbol: return true
-    if n.kind != TagLit: return false
-    let k = n.exprKind
-    if k in {DotX, TupatX, ArratX, AtX}:
-      inc n
-    else:
-      return k in {DdotX, HderefX, DerefX, PatX}
-
-proc isSimpleLocation*(n: Cursor): bool =
-  ## A variable, or a field, tuple element or constant index of one, possibly
-  ## behind a dereference: cheap to evaluate again, and evaluating it again
-  ## names the same location unless the loop body changes it.
-  var n = n
-  while true:
-    if n.kind == Symbol: return true
-    if n.kind != TagLit: return false
-    let k = n.exprKind
-    if k notin {DotX, DdotX, TupatX, ArratX, AtX, HderefX, DerefX}: return false
-    let isIndex = k in {TupatX, ArratX, AtX}
-    var arg = n.childCursor
-    skip arg # the operand
-    while arg.hasMore:
-      if arg.kind == TagLit or (isIndex and arg.kind == Symbol): return false
-      skip arg
-    inc n
-
-proc bindsByAddr*(typ, arg: Cursor): bool =
-  ## Is the parameter of type `typ` of an inline iterator bound to the
-  ## argument `arg` as the caller's location rather than a copy of its value
-  ## (`iterinliner`)? Every location is; a `var` or `sink` parameter is
-  ## already bound as it must be.
-  result = typ.typeKind notin {MutT, OutT, LentT, SinkT, TypedescT, StaticT} and
-    isLocation(arg)
 
 type
   EscapeInfo* = object
     ## The module's routines and what is known of their escaping locals.
-    own: Table[SymId, Cursor]           ## routine name -> its declaration
+    ## Without `active` only the prover's question is answered.
+    active*: bool
+    routines*: Table[SymId, Cursor]     ## routine name -> its declaration
+                                        ## (`collectAccessors` fills it)
     memo: Table[SymId, HashSet[SymId]]  ## routine -> its escaping locals/params
     # Tarjan's walk over the module's call graph: the routines of one cycle
     # count as unknown callees of each other, whichever is reached first
@@ -365,23 +232,23 @@ type
     inCycle: HashSet[SymId]             ## the cycle being computed again
     thisModule*: string
 
-  EscWalk = object
-    inits: Table[SymId, Cursor]         ## inline temps -> what they stand for
+  AliasWalk = object
     types: Table[SymId, Cursor]         ## the routine's locals -> their types
-    dest: HashSet[SymId]
+    shared: HashSet[SymId]              ## the prover's: address taken, or
+                                        ## named by a nested routine
+    escaped: HashSet[SymId]             ## `(aliased)`
 
-proc indexRoutines*(ei: var EscapeInfo; n: var Cursor) =
-  ## The module's top-level routines, so that a call can be answered before
-  ## the callee is reached: generic instances come after their users.
-  if n.stmtKind in {StmtsS, PragmaxS}:
-    n.into:
-      while n.hasMore: indexRoutines(ei, n)
-  elif n.stmtKind in {ProcS, FuncS, IteratorS, ConverterS, MethodS}:
-    let r = asRoutine(n)
-    if r.name.kind == SymbolDef: ei.own[r.name.symId] = n
-    skip n
-  else:
-    skip n
+proc isLocation(n: Cursor): bool =
+  ## A variable or a path into one: something `haddr` can take.
+  var n = n
+  while true:
+    if n.kind == Symbol: return true
+    if n.kind != TagLit: return false
+    let k = n.exprKind
+    if k in {DotX, TupatX, ArratX, AtX}:
+      inc n
+    else:
+      return k in {DdotX, HderefX, DerefX, PatX}
 
 proc escapedOf(tc: var TypeCache; ei: var EscapeInfo; s: SymId): HashSet[SymId]
 
@@ -390,11 +257,11 @@ proc routineDecl(ei: EscapeInfo; s: SymId; isOwn: var bool): Cursor =
   result = default(Cursor)
   isOwn = false
   if isLocalName(pool.syms[s]): return
-  if ei.own.hasKey(s):
+  if ei.routines.hasKey(s):
     isOwn = true
-    result = ei.own.getOrQuit(s)
+    result = ei.routines.getOrQuit(s)
   elif pool.symModule(s) == ei.thisModule:
-    # one of ours not reached yet: what the frontend published has no
+    # one of ours not indexed: what the frontend published has no
     # `(aliased)` written into it
     discard
   else:
@@ -464,23 +331,6 @@ proc paramEscapes(tc: var TypeCache; ei: var EscapeInfo; fn: Cursor; idx: int;
     paramType = default(Cursor)
     result = true
 
-proc mayPassByRef(ei: EscapeInfo; fn: Cursor; idx: int): bool =
-  ## May the callee's by-value `idx`-th parameter arrive by reference
-  ## (`constparams`)? The test with 8-byte pointers: a type is never smaller
-  ## with them, so a 32-bit target passes by reference a subset of these.
-  result = true
-  if not fn.isSymbol: return
-  var isOwn = false
-  let decl = routineDecl(ei, fn.symId, isOwn)
-  if cursorIsNil(decl): return
-  let r = asRoutine(decl, SkipExclBody)
-  let p = nthParam(r.params, idx)
-  if cursorIsNil(p): return
-  let param = asLocal(p)
-  result = (idx == 0 and firstParamPassedByRef(r.params)) or
-    passByConstRef(param.typ, param.pragmas, 8) or
-    isInheritable(param.typ, false)
-
 proc standsForLocation(ei: EscapeInfo; init: Cursor): bool =
   ## Does an inline temp bound to `init` name a location (a path into a
   ## variable, an address, the `var T`/`lent T` result of a call) rather than
@@ -502,21 +352,28 @@ proc standsForLocation(ei: EscapeInfo; init: Cursor): bool =
   else:
     result = false
 
-proc escRoot(tc: var TypeCache; ei: var EscapeInfo; w: EscWalk; n: Cursor): SymId =
-  ## `addrRoot` for a pointer that may outlive its expression: a call returning
-  ## `var T`/`lent T` is followed into its first argument also when that is
-  ## passed by value, if the callee keeps its address (doc/language.md, "Var
-  ## return type": such a first parameter is passed by reference).
+proc addrRoot(tc: var TypeCache; ei: var EscapeInfo; n: Cursor;
+              inits: Table[SymId, Cursor]; followVarResults: bool): SymId =
+  ## The variable whose own storage the operand `n` of an `addr` lies in. A
+  ## call is followed into its first argument, an inline temp into what it
+  ## stands for; a dereference ends the walk, and so does a call that takes
+  ## its first argument by value: what it returns lies in the buffer that
+  ## argument points to (`addr s[0]` for a `seq`).
+  ##
+  ## With `followVarResults`, for a pointer that may outlive its expression:
+  ## a call returning `var T`/`lent T` is followed into its first argument
+  ## also when that is passed by value, if the callee keeps its address
+  ## (doc/language.md, "Var return type": such a first parameter is passed by
+  ## reference), and an inline temp holding a value is storage of its own.
   result = NoSymId
   var r = n
   var guard = 0
   while guard < 64:
     inc guard
     if r.isSymbol:
-      if r.symId in w.inits:
-        let init = w.inits.getOrQuit(r.symId)
-        # a temp that holds a value, not a location, is storage of its own
-        if not standsForLocation(ei, init): return r.symId
+      if r.symId in inits:
+        let init = inits.getOrQuit(r.symId)
+        if followVarResults and not standsForLocation(ei, init): return r.symId
         r = init
         continue
       return r.symId
@@ -532,145 +389,139 @@ proc escRoot(tc: var TypeCache; ei: var EscapeInfo; w: EscWalk; n: Cursor): SymI
       skip r # type
       skip r # intlit
     of CallKinds:
-      var fn = r.childCursor
-      var pt = default(Cursor)
-      let esc = paramEscapes(tc, ei, fn, 0, pt)
-      if not cursorIsNil(pt) and pt.typeKind notin {MutT, OutT} and not esc:
-        return NoSymId
-      skip fn
-      if not fn.hasMore: return NoSymId
-      r = fn
+      if followVarResults:
+        var fn = r.childCursor
+        var pt = default(Cursor)
+        let esc = paramEscapes(tc, ei, fn, 0, pt)
+        if not cursorIsNil(pt) and pt.typeKind notin {MutT, OutT} and not esc:
+          return NoSymId
+        skip fn
+        if not fn.hasMore: return NoSymId
+        r = fn
+      else:
+        if resultOutsideFirstArg(tc, r): return NoSymId
+        r = r.childCursor
+        skip r # fn
+        if not r.hasMore: return NoSymId
     else:
       return NoSymId
+
+proc collectDefs(n: var Cursor; defs: var HashSet[SymId]) =
+  if n.kind == SymbolDef:
+    defs.incl n.symId
+    inc n
+  elif n.isTagLit:
+    n.into:
+      while n.hasMore: collectDefs(n, defs)
+  else:
+    inc n
+
+proc markUses(n: var Cursor; defs: HashSet[SymId]; dest: var HashSet[SymId]) =
+  if n.kind == Symbol:
+    # a local name the routine does not declare is a local of an enclosing one
+    if n.symId notin defs and isLocalName(pool.syms[n.symId]):
+      dest.incl n.symId
+    inc n
+  elif n.isTagLit:
+    n.into:
+      while n.hasMore: markUses(n, defs, dest)
+  else:
+    inc n
 
 proc isByAddrType(t: Cursor): bool {.inline.} =
   not cursorIsNil(t) and t.typeKind in {MutT, OutT, LentT}
 
-proc escWalk(tc: var TypeCache; ei: var EscapeInfo; w: var EscWalk; n: var Cursor)
+proc markEscaped(tc: var TypeCache; ei: var EscapeInfo; w: var AliasWalk;
+                 inits: Table[SymId, Cursor]; n: Cursor) =
+  let r = addrRoot(tc, ei, n, inits, true)
+  if r != NoSymId: w.escaped.incl r
 
-proc markRoot(tc: var TypeCache; ei: var EscapeInfo; w: var EscWalk; n: Cursor) =
-  let r = escRoot(tc, ei, w, n)
-  if r != NoSymId: w.dest.incl r
-
-proc walkOperand(tc: var TypeCache; ei: var EscapeInfo; w: var EscWalk; n: var Cursor) =
-  ## `n` is bound by address where it stands and does not escape by itself:
-  ## walk what is inside it.
-  if n.exprKind == HaddrX:
-    n.into:
-      while n.hasMore: escWalk(tc, ei, w, n)
-  else:
-    escWalk(tc, ei, w, n)
-
-proc escCall(tc: var TypeCache; ei: var EscapeInfo; w: var EscWalk; n: var Cursor) =
-  ## A location handed to the callee by address escapes if the callee keeps
-  ## its address (E2). So does one bound to a by-value parameter the callee
-  ## keeps the address of, if the parameter may be passed by reference.
-  n.into:
-    let fn = n
-    escWalk(tc, ei, w, n) # the callee
-    var idx = 0
-    while n.hasMore:
-      var pt = default(Cursor)
-      let esc = paramEscapes(tc, ei, fn, idx, pt)
-      let unknownType = cursorIsNil(pt)
-      var byAddr = n.exprKind == HaddrX or isByAddrType(pt)
-      if not byAddr and unknownType and n.isSymbol:
-        byAddr = isByAddrType(w.types.getOrDefault(n.symId))
-      if byAddr:
-        if esc: markRoot(tc, ei, w, n)
-        walkOperand(tc, ei, w, n)
-      else:
-        if esc and not unknownType and isLocation(n) and mayPassByRef(ei, fn, idx):
-          markRoot(tc, ei, w, n)
-        escWalk(tc, ei, w, n)
-      inc idx
-
-proc escFor(tc: var TypeCache; ei: var EscapeInfo; w: var EscWalk; n: var Cursor) =
-  ## A `for` loop keeps its iterator's arguments bound for as long as it runs
-  ## (E4): one bound by address escapes; `iterinliner` writes a simple location
-  ## out at every use instead, which leaves a pointer only where the iterator
-  ## takes its parameter's address.
-  n.into:
-    var it = n
-    while it.exprKind in {HderefX, HaddrX}: inc it
-    if it.isSymbol and w.inits.hasKey(it.symId): it = w.inits.getOrQuit(it.symId)
-    if it.exprKind in CallKinds:
-      var a = it
-      inc a
-      let fn = a
-      skip a
-      var idx = 0
-      while a.hasMore:
-        var pt = default(Cursor)
-        let esc = paramEscapes(tc, ei, fn, idx, pt)
-        if a.exprKind == HaddrX or isByAddrType(pt) or cursorIsNil(pt):
-          if isLocation(a) or a.exprKind == HaddrX: markRoot(tc, ei, w, a)
-        elif bindsByAddr(pt, a) and (esc or not isSimpleLocation(a)):
-          markRoot(tc, ei, w, a)
-        skip a
-        inc idx
-    while n.hasMore: escWalk(tc, ei, w, n)
-
-proc escLocal(tc: var TypeCache; ei: var EscapeInfo; w: var EscWalk; n: var Cursor) =
-  let local = asLocal(n)
-  let name = if local.name.kind == SymbolDef: local.name.symId else: NoSymId
-  if name != NoSymId:
-    w.types[name] = local.typ
-  let isInline = hasPragma(local.pragmas, InlineP)
-  if isInline and name != NoSymId: w.inits[name] = local.val
-  n.into:
-    skip n # name
-    skip n # export marker
-    skip n # pragmas
-    skip n # type
-    while n.hasMore:
-      if isInline: walkOperand(tc, ei, w, n) # stands for the location
-      else: escWalk(tc, ei, w, n)
-
-proc escWalk(tc: var TypeCache; ei: var EscapeInfo; w: var EscWalk; n: var Cursor) =
+proc aliasWalk(tc: var TypeCache; ei: var EscapeInfo; w: var AliasWalk;
+               inits: var Table[SymId, Cursor]; n: var Cursor; bound = false) =
+  ## Flow-insensitive: a pointer taken late in a loop counts for the whole
+  ## body. `inits` receives what the inline temps stand for. `bound`: `n` is
+  ## bound by address where it stands (a call argument, the operand of an
+  ## `hderef`, what an inline temp stands for), so an `haddr` there does not
+  ## escape by itself.
   if not n.isTagLit or n.substructureKind == PragmasU:
     skip n
     return
   let sk = n.stmtKind
   if sk in {ProcS, FuncS, IteratorS, ConverterS, MethodS}:
-    # a nested routine: the enclosing locals it names are shared (E5), and
-    # its own locals are its own business
+    # a nested routine: the enclosing locals it names are shared, and its
+    # own locals are its own business (`escapedOf` walks it for `(aliased)`;
+    # `lambdalifting` turns what it captures into fields of an environment)
     var defs = initHashSet[SymId]()
     var r = n
     collectDefs(r, defs)
     r = n
-    markUses(r, defs, w.dest)
-    let rt = asRoutine(n)
-    if rt.name.kind == SymbolDef and not rt.isGeneric:
-      ei.own[rt.name.symId] = n
-      discard escapedOf(tc, ei, rt.name.symId)
+    markUses(r, defs, w.shared)
     skip n
-  elif sk in {TemplateS, MacroS, TypeS}:
-    skip n
-  elif sk == ForS:
-    escFor(tc, ei, w, n)
-  elif n.symKind in {LetY, VarY, CursorY, ResultY, PatternvarY} and
+    return
+  let active = ei.active
+  if sk in {TemplateS, MacroS, TypeS}:
+    # nothing in here runs
+    ei.active = false
+  case n.exprKind
+  of AddrX:
+    let r = addrRoot(tc, ei, n.childCursor, inits, false)
+    if r != NoSymId: w.shared.incl r
+    if ei.active: markEscaped(tc, ei, w, inits, n.childCursor)
+  of HaddrX:
+    # a hidden pointer that is not just handed on (a `var T` result, a view)
+    if ei.active and not bound: markEscaped(tc, ei, w, inits, n.childCursor)
+  else: discard
+  if n.symKind in {LetY, CursorY, VarY, ResultY, PatternvarY} and
       n.childCursor.kind == SymbolDef:
-    escLocal(tc, ei, w, n)
+    let local = asLocal(n)
+    let name = local.name.symId
+    w.types[name] = local.typ
+    let isInline = hasPragma(local.pragmas, InlineP)
+    if isInline and n.symKind in {LetY, CursorY, VarY}:
+      inits[name] = local.val
+    n.into:
+      skip n # name
+      while n.hasMore:
+        aliasWalk(tc, ei, w, inits, n, bound = isInline)
+  elif ei.active and n.exprKind in CallKinds:
+    # A location handed to the callee by address escapes if the callee keeps
+    # its address. So does one bound to a by-value parameter the callee keeps
+    # the address of: it may be passed by reference.
+    n.into:
+      let fn = n
+      aliasWalk(tc, ei, w, inits, n) # the callee
+      var idx = 0
+      while n.hasMore:
+        var pt = default(Cursor)
+        let esc = paramEscapes(tc, ei, fn, idx, pt)
+        let unknownType = cursorIsNil(pt)
+        var byAddr = n.exprKind == HaddrX or isByAddrType(pt)
+        if not byAddr and unknownType and n.isSymbol:
+          byAddr = isByAddrType(w.types.getOrDefault(n.symId))
+        if esc and (byAddr or (not unknownType and isLocation(n))):
+          markEscaped(tc, ei, w, inits, n)
+        aliasWalk(tc, ei, w, inits, n, bound = byAddr)
+        inc idx
   else:
-    case n.exprKind
-    of CallKinds:
-      escCall(tc, ei, w, n)
-    of AddrX, HaddrX:
-      # E1, E3: a pointer that is not just handed to a call
-      markRoot(tc, ei, w, n.childCursor)
-      n.into:
-        while n.hasMore: escWalk(tc, ei, w, n)
-    of HderefX:
-      # `(hderef (haddr x))` is `x`
-      n.into:
-        while n.hasMore: walkOperand(tc, ei, w, n)
-    else:
-      n.into:
-        while n.hasMore: escWalk(tc, ei, w, n)
+    let inner = n.exprKind == HderefX # `(hderef (haddr x))` is `x`
+    n.into:
+      while n.hasMore: aliasWalk(tc, ei, w, inits, n, bound = inner)
+  ei.active = active
+
+proc collectAliased*(tc: var TypeCache; n: var Cursor;
+                     inits: var Table[SymId, Cursor]; dest: var HashSet[SymId]) =
+  ## Pre-pass over a routine body: the locals that are shared because their
+  ## address is taken anywhere in it (`addr x`, `unsafeAddr x`) or because a
+  ## nested routine names them. Flow-insensitive: a pointer taken late in a
+  ## loop counts for the whole body. `inits` receives what the inline temps
+  ## stand for.
+  var ei = EscapeInfo(active: false)
+  var w = AliasWalk(shared: move dest)
+  aliasWalk(tc, ei, w, inits, n)
+  dest = move w.shared
 
 proc walkRoutine(tc: var TypeCache; ei: var EscapeInfo; r: Routine): HashSet[SymId] =
-  var w = EscWalk()
+  var w = AliasWalk()
   if r.params.isParamsTag:
     var p = r.params
     p = sub(p)
@@ -678,9 +529,13 @@ proc walkRoutine(tc: var TypeCache; ei: var EscapeInfo; r: Routine): HashSet[Sym
       let param = takeLocal(p, SkipFinalParRi)
       if param.name.kind == SymbolDef:
         w.types[param.name.symId] = param.typ
+  var inits = initTable[SymId, Cursor]()
   var body = r.body
-  escWalk(tc, ei, w, body)
-  result = ensureMove w.dest
+  let active = ei.active
+  ei.active = true
+  aliasWalk(tc, ei, w, inits, body)
+  ei.active = active
+  result = ensureMove w.escaped
 
 proc escapedOf(tc: var TypeCache; ei: var EscapeInfo; s: SymId): HashSet[SymId] =
   ## The locals and parameters of the module's routine `s` a pointer to may
@@ -688,7 +543,7 @@ proc escapedOf(tc: var TypeCache; ei: var EscapeInfo; s: SymId): HashSet[SymId] 
   ## of calls still being walked; `ei.memo` has the final answer.
   if ei.memo.hasKey(s): return ei.memo.getOrQuit(s)
   result = initHashSet[SymId]()
-  let decl = ei.own.getOrDefault(s)
+  let decl = ei.routines.getOrDefault(s)
   if cursorIsNil(decl) or s in ei.onStack or s in ei.inCycle: return
   let r = asRoutine(decl, SkipInclBody)
   if r.isGeneric or r.body.kind == DotToken or hasPragma(r.pragmas, AssemblerP):
@@ -719,33 +574,34 @@ proc escapedOf(tc: var TypeCache; ei: var EscapeInfo; s: SymId): HashSet[SymId] 
       # same answer whichever of them the walk reached first
       for m in members: ei.inCycle.incl m
       for m in members:
-        ei.memo[m] = walkRoutine(tc, ei, asRoutine(ei.own.getOrQuit(m), SkipInclBody))
+        ei.memo[m] = walkRoutine(tc, ei, asRoutine(ei.routines.getOrQuit(m), SkipInclBody))
       ei.inCycle.clear()
     result = ei.memo.getOrQuit(s)
 
-proc escTopLevel(tc: var TypeCache; ei: var EscapeInfo; w: var EscWalk; m: var Cursor) =
-  if m.stmtKind in {StmtsS, PragmaxS}:
-    m.into:
-      while m.hasMore: escTopLevel(tc, ei, w, m)
-  elif m.stmtKind in {ProcS, FuncS, IteratorS, ConverterS, MethodS, MacroS,
+proc toplevelWalk(tc: var TypeCache; ei: var EscapeInfo; w: var AliasWalk;
+                  n: var Cursor; inits: var Table[SymId, Cursor]) =
+  if n.stmtKind in {StmtsS, PragmaxS}:
+    n.into:
+      while n.hasMore: toplevelWalk(tc, ei, w, n, inits)
+  elif n.stmtKind in {ProcS, FuncS, IteratorS, ConverterS, MethodS, MacroS,
                       TemplateS, TypeS}:
-    skip m
+    skip n
   else:
-    escWalk(tc, ei, w, m)
+    aliasWalk(tc, ei, w, inits, n)
 
-proc collectEscaped*(tc: var TypeCache; ei: var EscapeInfo; n: Cursor;
-                     dest: var HashSet[SymId]) =
-  ## Every local and parameter of the module whose address may outlive the
-  ## expression that takes it: what `(aliased)` marks. `n` is the module.
-  var r = n
-  indexRoutines(ei, r)
+proc collectAliasedToplevel*(tc: var TypeCache; ei: var EscapeInfo; n: var Cursor;
+                             inits: var Table[SymId, Cursor];
+                             dest, escaped: var HashSet[SymId]) =
+  ## `collectAliased` for the module's own statements; its routines have
+  ## their own. `escaped` receives every local and parameter of the module a
+  ## pointer to may outlive the expression that makes it: what `(aliased)`
+  ## marks. `ei.routines` must hold the module's routines.
+  var w = AliasWalk(shared: move dest)
+  ei.active = true
+  toplevelWalk(tc, ei, w, n, inits)
+  dest = move w.shared
+  for s in w.escaped: escaped.incl s
   var syms: seq[SymId] = @[]
-  for s in ei.own.keys: syms.add s
-  for s in syms: discard escapedOf(tc, ei, s)
-  # the module's own statements: their locals are a routine's of their own
-  var w = EscWalk()
-  var m = n
-  escTopLevel(tc, ei, w, m)
-  for s in w.dest: dest.incl s
-  for _, v in ei.memo:
-    for s in v: dest.incl s
+  for s in ei.routines.keys: syms.add s
+  for s in syms:
+    for e in escapedOf(tc, ei, s): escaped.incl e

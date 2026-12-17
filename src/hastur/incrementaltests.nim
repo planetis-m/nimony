@@ -457,7 +457,7 @@ proc incrementalTests*() =
   # Phase: an imported proc that is not inline starts keeping the address of
   # its `var` parameter. Its body changed, and so did its interface: the
   # parameter is now `(aliased)`, which is how the importer learns that the
-  # argument it passes escapes (`aliasing.collectEscaped`). The importer must
+  # argument it passes escapes (`aliasing.collectAliasedToplevel`). The importer must
   # be semchecked again, or its stale view lets the induction-variable
   # rewrite hoist an address a call in the loop rebinds.
   let escSrc = "tests/incremental/escapeuser.nim"

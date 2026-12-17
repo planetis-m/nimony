@@ -306,8 +306,8 @@ proc parseProcPragmas(c: var GeneratedCode; n: var Cursor): PragmaInfo =
         # Static-import library annotation for the native backend (arkham);
         # meaningless for C output — the linker resolves the symbol.
         skip n
-      of ConstrefP:
-        # A parameter pragma; never legal on a proc.
+      of ConstrefP, AliasedP:
+        # Parameter and local pragmas; never legal on a proc.
         error c.m, "invalid proc pragma: ", n
       of ImportjsP:
         # The JS back end's extern: the argument is a JS splice template only
@@ -362,9 +362,6 @@ proc parseProcPragmas(c: var GeneratedCode; n: var Cursor): PragmaInfo =
         # (rejected above) and allocator hints outside one; C has no way to
         # honour either (its own `register` keyword is advisory), so drop them.
         result.flags.incl pk
-        skip n
-      of AliasedP:
-        # optimizer information about a local; nothing to emit
         skip n
       of WasP:
         genWasPragma c, n
@@ -428,7 +425,7 @@ proc genParamPragmas(c: var GeneratedCode; n: var Cursor) =
       of ConstrefP, AliasedP:
         # Provenance only (see `doc/tags.md`): `constref` says the pointer
         # stands for a by-value source parameter, `aliased` that the routine
-        # takes the parameter's address. Nothing to emit — they exist for
+        # may keep the parameter's address. Nothing to emit — they exist for
         # `funcsummary`/the optimizer.
         skip n
       else:

@@ -241,6 +241,8 @@ type
                                        # load before the module is written
     moduleTypes: Table[SymId, Cursor]  # `type`s declared in this module, which
                                        # `tryLoadSym` cannot load yet either
+    esc: EscapeInfo                    # the module's routines (`collectAccessors`)
+                                       # and what escapes in them (`(aliased)`)
     moduleFuncs: HashSet[SymId]        # `func`s declared in this module, generic
                                        # instances included (see `collectAccessors`)
     steps: Table[SymId, StepInfo]      # routines that are just `x = x ± k`
@@ -2122,10 +2124,12 @@ proc collectAccessors(c: var FirContext; n: var Cursor) =
     if local.name.kind == SymbolDef and not cursorIsNil(local.val):
       c.moduleConsts[local.name.symId] = local.val
   if n.symKind in RoutineKinds:
-    if n.symKind == FuncY:
-      var fname = n
-      fname = sub(fname)
-      if fname.kind == SymbolDef: c.moduleFuncs.incl fname.symId
+    var fname = n
+    fname = sub(fname)
+    if fname.kind == SymbolDef:
+      if n.symKind == FuncY: c.moduleFuncs.incl fname.symId
+      if n.symKind in {ProcY, FuncY, IteratorY, ConverterY, MethodY}:
+        c.esc.routines[fname.symId] = n
     var param = NoSymId
     var value = default(Cursor)
     var temps: seq[(SymId, Cursor)] = @[]
@@ -7206,7 +7210,7 @@ proc analyzeFinalIr*(finalBuf: var TokenBuf; moduleSuffix: string; features: set
   ## `hooks` are the module's own type-bound hooks, which tell whether a
   ## local's `=destroy` is a barrier. `escaped` receives the locals and
   ## parameters a pointer to may outlive the expression that makes it
-  ## (`aliasing.collectEscaped`), which the published tree declares
+  ## (`aliasing.collectAliasedToplevel`), which the published tree declares
   ## `(aliased)`.
   let lifter = createLiftingCtx(moduleSuffix, bits, hooks)
   assert lifter != nil # `lifter` is a `lenientnils` module
@@ -7224,7 +7228,8 @@ proc analyzeFinalIr*(finalBuf: var TokenBuf; moduleSuffix: string; features: set
     verbose: verbose,
     features: features,
     bits: bits,
-    lifter: lifter
+    lifter: lifter,
+    esc: EscapeInfo(thisModule: moduleSuffix)
   )
   c.typeCache.openScope()
   var ownSplits = initHashSet[SymId]()
@@ -7240,12 +7245,9 @@ proc analyzeFinalIr*(finalBuf: var TokenBuf; moduleSuffix: string; features: set
     endRead(scan2)
     for s in ownSplits: c.splitRoutines.incl s
     var scan3 = beginRead(finalBuf)
-    collectAliasedToplevel(c.typeCache, scan3, c.p.aliasInits, c.p.aliased)
+    collectAliasedToplevel(c.typeCache, c.esc, scan3, c.p.aliasInits,
+                           c.p.aliased, escaped)
     endRead(scan3)
-    var esc = EscapeInfo(thisModule: moduleSuffix)
-    var scan4 = beginRead(finalBuf)
-    collectEscaped(c.typeCache, esc, scan4, escaped)
-    endRead(scan4)
 
   block:
     var fin = beginRead(finalBuf)

@@ -2,25 +2,19 @@ import std / [assertions, tables, hashes, sets, syncio]
 include ".." / lib / nifprelude
 include ".." / lib / compat2
 import hexer_context, passes
-import ".." / nimony / [nimony_model, programs, decls, typenav, aliasing]
+import ".." / nimony / [nimony_model, programs, decls, typenav]
 import ".." / finalir / finalir_model
 import duplifier
 
 
 proc createDecl(e: var EContext; dest: var TokenBuf; destSym: SymId;
         typ: var Cursor; value: var Cursor;
-        info: NifLineInfo; kind: StmtKind; needsAddr: bool; aliased = false) =
-  ## `aliased`: the local stands for a parameter the iterator takes the
-  ## address of, and is declared `(aliased)` as the parameter is.
+        info: NifLineInfo; kind: StmtKind; needsAddr: bool) =
   assert typ.hasMore
   dest.addParLe kind, info
   dest.addSymDef(destSym, info)
   dest.addDotToken()
-  if aliased:
-    dest.copyIntoKind PragmasU, info:
-      dest.copyIntoKind AliasedP, info: discard
-  else:
-    dest.addDotToken()
+  dest.addDotToken()
   takeTree(dest, typ)
   if needsAddr:
     dest.copyIntoKind HaddrX, info:
@@ -631,6 +625,43 @@ proc emitCoroForFir(e: var EContext; dest: var TokenBuf; forStmt: ForStmt) =
   emitForBody(e, dest, forStmt.body, noMapping, prefix)
   dest.addParRi() # close corofor
 
+proc isLocation(n: Cursor): bool =
+  ## A variable or a path into one: something `haddr` can take.
+  var n = n
+  while true:
+    if n.kind == Symbol: return true
+    if n.kind != TagLit: return false
+    let k = n.exprKind
+    if k in {DotX, TupatX, ArratX, AtX}:
+      inc n
+    else:
+      return k in {DdotX, HderefX, DerefX, PatX}
+
+proc isSimpleLocation(n: Cursor): bool =
+  ## A variable, or a field, tuple element or constant index of one, possibly
+  ## behind a dereference: cheap to evaluate again, and evaluating it again
+  ## names the same location unless the loop body changes it.
+  var n = n
+  while true:
+    if n.kind == Symbol: return true
+    if n.kind != TagLit: return false
+    let k = n.exprKind
+    if k notin {DotX, DdotX, TupatX, ArratX, AtX, HderefX, DerefX}: return false
+    let isIndex = k in {TupatX, ArratX, AtX}
+    var arg = n.childCursor
+    skip arg # the operand
+    while arg.hasMore:
+      if arg.kind == TagLit or (isIndex and arg.kind == Symbol): return false
+      skip arg
+    inc n
+
+proc bindsByAddr(typ, arg: Cursor): bool =
+  ## Is the parameter of type `typ` bound to the argument `arg` as the
+  ## caller's location rather than a copy of its value? Every location is; a
+  ## `var` or `sink` parameter is already bound as it must be.
+  result = typ.typeKind notin {MutT, OutT, LentT, SinkT, TypedescT, StaticT} and
+    isLocation(arg)
+
 proc expandInlineIterator(e: var EContext; dest: var TokenBuf; forStmt: ForStmt;
                           iter, iterDecl: Cursor; exit: var IterExit) =
   ## `iter` is at the callee of the iterator call.
@@ -683,8 +714,7 @@ proc expandInlineIterator(e: var EContext; dest: var TokenBuf; forStmt: ForStmt;
       byAddr.incl newName
     else:
       createDecl(e, w, newName, typ, iter, name.info,
-                 if constructsValue(iter): VarS else: CursorS, needsAddr=false,
-                 aliased = hasPragma(param.pragmas, AliasedP))
+                 if constructsValue(iter): VarS else: CursorS, needsAddr=false)
     relationsMap[name.symId] = newName
     inc paramCount
     skip params
