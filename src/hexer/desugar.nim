@@ -105,6 +105,7 @@ proc declareTemp(c: var Context; dest: var TokenBuf; typ: Cursor; info: NifLineI
 
 proc tr(c: var Context; dest: var TokenBuf; n: var Cursor; isTopScope = false)
   {.ensuresNif: addedAny(dest).}
+proc emitCloseRaisedCheck(c: var Context; dest: var TokenBuf; code: SymId; info: NifLineInfo)
 
 proc trSons(c: var Context; dest: var TokenBuf; n: var Cursor; isTopScope = false) =
   if n.substructureKind == KvU:
@@ -204,6 +205,34 @@ proc trProcBody(c: var Context; dest: var TokenBuf; n: var Cursor) =
   n.into:
     while n.hasMore:
       trStmt(c, dest, n)
+
+proc trClosingGuardedBody(c: var Context; dest: var TokenBuf; n: var Cursor) =
+  ## The body of a `.raises` coroutine iterator: an error that escapes it while
+  ## the iterator is being closed ends the program (`iterCloseRaised`), as the
+  ## closing destructor can take no error. Otherwise the error goes on:
+  ##
+  ##   result decls; try: body except: (if cancelled: iterCloseRaised(code)); raise
+  let info = n.info
+  n.into:
+    while n.hasMore and n.stmtKind == ResultS:
+      trStmt(c, dest, n)
+    let code = pool.symId("`closeCode." & $c.counter)
+    inc c.counter
+    copyIntoKind dest, TryS, info:
+      copyIntoKind dest, StmtsS, info:
+        while n.hasMore:
+          trStmt(c, dest, n)
+      copyIntoKind dest, ExceptU, info:
+        copyIntoKind dest, LetS, info:
+          dest.addSymDef code, info
+          dest.addDotToken() # exported
+          dest.addDotToken() # pragmas
+          dest.addSymUse pool.symId("ErrorCode.0." & SystemModuleSuffix), info
+          dest.addDotToken() # the raised code
+        copyIntoKind dest, StmtsS, info:
+          emitCloseRaisedCheck(c, dest, code, info)
+          copyIntoKind dest, RaiseS, info:
+            dest.addDotToken() # the error in flight, as it was
 
 proc trRoutineHeader(c: var Context; dest: var TokenBuf; decl: Cursor; n: var Cursor; pragmas: var Cursor): bool =
   # returns false if the routine is generic
@@ -329,7 +358,10 @@ proc trProc(c: var Context; dest: var TokenBuf; n: var Cursor) =
       if c.pre.len > 0:
         dest.insert(c.pre, guardStart)
       swap outer, c.pre
-      trProcBody(c, dest, n)
+      if (c.inPassiveIter or c.inClosureIter) and hasPragma(pragmas, RaisesP):
+        trClosingGuardedBody(c, dest, n)
+      else:
+        trProcBody(c, dest, n)
       dest.addParRi()
     elif isAsm:
       trAsmBody dest, n
@@ -366,6 +398,18 @@ proc emitCancelCheck(c: var Context; dest: var TokenBuf; info: NifLineInfo) =
     copyIntoKind dest, StmtsS, info:
       copyIntoKind dest, RetS, info:
         dest.addDotToken()
+    dest.addDotToken() # no else
+
+proc emitCloseRaisedCheck(c: var Context; dest: var TokenBuf; code: SymId; info: NifLineInfo) =
+  ## `if iterCancelled(): iterCloseRaised(code)`: an error that escapes the
+  ## iterator while it is being closed ends the program.
+  let cancelled = emitCancelled(c, dest, info)
+  copyIntoKind dest, IteV, info:
+    dest.addSymUse cancelled, info
+    copyIntoKind dest, StmtsS, info:
+      copyIntoKind dest, CallS, info:
+        dest.addSymUse pool.symId("iterCloseRaised.0." & SystemModuleSuffix), info
+        dest.addSymUse code, info
     dest.addDotToken() # no else
 
 proc addUIntType(buf: var TokenBuf; bits: int; info: NifLineInfo) =

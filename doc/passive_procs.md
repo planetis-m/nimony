@@ -327,6 +327,12 @@ declares the cell as an ordinary local, before the destroyer runs, so the destro
 every way out of its scope — `break`, `return`, `raise` — even in a passive loop that
 spans several state procs.
 
+Closing resumes the iterator at its `yield` with `done = -1`; the check after the `yield`
+returns, which runs the iterator's `finally` sections. A `yield` reached on that way out
+hands nothing out and does not suspend, and an error that escapes the iterator while it is
+being closed ends the program (`iterCloseRaised`): `Join`'s `=destroy` cannot pass it on,
+as a type hook cannot be `.raises`.
+
 `.closure` iterators keep their own protocol (`caller.fn` as the resume slot).
 
 `Join` and the `iter*` procs are compiler-internal: nothing in `system` exports them,

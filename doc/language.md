@@ -4503,6 +4503,15 @@ as there are components in the tuple. The i'th iteration variable's type is
 the type of the i'th component. In other words, implicit tuple unpacking in a
 for loop context is supported.
 
+A `.closure` or `.passive` iterator that is not run to its end is *closed*:
+when a `for` loop over it is left early, or the last iterator value naming it
+goes away, it is resumed at its `yield` and returns from there, which runs its
+`finally` sections and destroys its locals. A `yield` reached while the
+iterator is being closed hands nothing out and does not suspend. An error that
+escapes the iterator while it is being closed ends the program: closing is a
+destructor's job, and a type hook cannot raise (`.raises` hooks are rejected),
+so nothing can take the error there.
+
 
 ## Converters
 
