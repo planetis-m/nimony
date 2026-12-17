@@ -831,3 +831,14 @@ template uncheckedBorrow*(x: untyped): untyped =
   addr(x)[]
 
 include "system/dollars"
+
+proc iterCloseRaised(code: ErrorCode) {.noinline, noreturn.} =
+  ## Used by the compiler: an error escaped a `.closure` or `.passive` iterator
+  ## while it was being closed (a loop over it was left early, or the last
+  ## iterator value naming it went away), out of a `finally` the closing return
+  ## ran. Closing is a destructor's job, so nothing can take the error: the
+  ## program ends, reporting it.
+  if exc != nil:
+    panic "an error escaped an iterator while it was being closed: " & exc.msg & "\n"
+  else:
+    panic "an error escaped an iterator while it was being closed: " & $code & "\n"
