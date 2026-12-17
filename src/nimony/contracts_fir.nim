@@ -167,6 +167,10 @@ type
     tr: FlowTracker                    # control flow: fall-through liveness +
                                        # per-exit state accumulation (journaled).
     procCanRaise: bool
+    inKeepOvf: bool                    # inside a `{.keepOverflowFlag.}` block:
+                                       # `flow.ovf` is tracked (`noteOvfCall`)
+    ovfBackEdges: Table[int, string]   # loop body position -> the call its
+                                       # back-edge brought when last analysed
     inHook: bool                       # inside a `=destroy`/`=wasMoved`/… body:
                                        # hooks operate on raw, possibly
                                        # moved-from memory, so a `notnil` field
@@ -4203,6 +4207,33 @@ proc checkRequires(c: var FirContext; req: Cursor; rd: Reading;
 
 # --- Expression analysis ---
 
+# --- `overflowFlag()` ---
+#
+# Inside a `{.keepOverflowFlag.}` block `overflowFlag()` reports the last
+# signed `+`, `-` or `*`; a call may leave it at the verdict of an operation of
+# its own, depending on whether the callee is inlined (doc/language.md). So a
+# read is an error where, on some path, a call may have run since the last such
+# operation. `flow.ovf` holds that call; it is joined like a borrow: a call on
+# any incoming path counts. Hooks are not seen yet: the prover runs before the
+# duplifier and destroyer insert them; nor are constructor elements (llms#984).
+
+proc noteOvfCall(c: var FirContext; callee: string) =
+  if c.p.inKeepOvf and c.p.tr.live:
+    c.p.flow.ovf.set callee
+
+proc noteSignedOp(c: var FirContext; typ: Cursor) {.inline.} =
+  ## A `+`, `-` or `*` of type `typ` that ran (after its operands): inside the
+  ## block it sets the flag if it is signed arithmetic (`setsOverflowFlag`).
+  if c.p.inKeepOvf and c.p.tr.live and setsOverflowFlag(typ):
+    c.p.flow.ovf.set ""
+
+proc checkOvfRead(c: var FirContext; n: Cursor) =
+  if c.p.inKeepOvf and c.p.tr.live and not c.rereading:
+    let callee = c.p.flow.ovf.callee
+    if callee.len > 0:
+      buildErr c, n.info, "`overflowFlag()` may not be read after a call to '" &
+        callee & "': the callee may leave the overflow flag at its own verdict"
+
 proc analyseOconstr(c: var FirContext; n: var Cursor) =
   n.into:
     let objType = n
@@ -4480,14 +4511,23 @@ proc traverseExpr(c: var FirContext; pc: var Cursor; call: var CallContext) =
         if not isCast:
           checkRangeAssign c, convType, pc
         traverseExpr c, pc, call
-    of AddX, SubX, MulX, NegX:
+    of AddX, SubX, MulX:
+      let op = pc
       pc.loopInto:
         traverseExpr c, pc, call
+      noteSignedOp c, op.childCursor # after its operands ran
+    of NegX:
+      pc.loopInto:
+        traverseExpr c, pc, call
+    of OvfX:
+      checkOvfRead c, pc
+      skip pc
     of SuccX, PredX:
       let op = pc
       pc.loopInto:
         traverseExpr c, pc, call
       checkSuccPred c, op
+      noteSignedOp c, op.childCursor # desugared to `+`/`-`
     of NilX:
       # `(nil)` / `(nil <Type>)` / `(nil <Type> <arg>)` — nil literal,
       # possibly carrying its formal type subtree (which for itertype /
@@ -4858,7 +4898,9 @@ proc analyseCall(c: var FirContext; n: var Cursor; call: var CallContext) =
         skip pragmas # params
         skip pragmas # return type
         isNoReturn = hasPragma(pragmas, NoreturnP)
+    let fn = n
     analyseCallArgs(c, n, call)
+    if c.p.inKeepOvf: noteOvfCall c, asNimCode(fn)
   if barrier and not c.rereading: forgetShared(c, named)
   if isNoReturn:
     c.p.tr.live = false
@@ -5388,6 +5430,7 @@ proc traverseIncDec(c: var FirContext; n: var Cursor; call: var CallContext) =
   buf.addParRi()
   let value = cursorAt(buf, 0)
   checkSuccPred c, value
+  noteSignedOp c, typ # desugared to `x = x + y`
   var d = dest
   storeValue c, d, value, normalizedArith(c, value),
              (if hasStep: step else: default(Cursor)), call
@@ -6007,6 +6050,11 @@ proc analyseLoopBody(c: var FirContext; n: var Cursor; iterBarrier = false;
   var demoted = initHashSet[VarId]()
   var added: seq[VarId] = @[]   # this loop's own `assumedSteps`, undone after
   var cp = base
+  # A call the back-edge brings to the head (`overflowFlag()`). An enclosing
+  # loop's next round starts from what this loop found last time, so nesting
+  # does not double the rounds.
+  let bodyPos = cursorToPosition(c.root, bodyStart)
+  var ovfAtHead = if c.p.inKeepOvf: c.p.ovfBackEdges.getOrDefault(bodyPos) else: ""
   while true:
     # Before the checkpoint, not after: the rollback below restores the state
     # the checkpoint captured, so an invalidation made after it would be undone
@@ -6023,6 +6071,9 @@ proc analyseLoopBody(c: var FirContext; n: var Cursor; iterBarrier = false;
       # a barrier in the body is one before every iteration too
       if iterBarrier: noteBarrier(w, iterNamed)
       forgetWrites(c, w)
+      # `overflowFlag()`: a call the previous round's back-edge brought.
+      if ovfAtHead.len > 0 and c.p.flow.ovf.callee.len == 0:
+        c.p.flow.ovf.set ovfAtHead
       assumeInvariants(c)
       for v in w.assumed:
         if v notin demoted and v notin c.assumedSteps and
@@ -6031,6 +6082,7 @@ proc analyseLoopBody(c: var FirContext; n: var Cursor; iterBarrier = false;
           added.add v
     for v in added: c.assumedSteps.incl v
     cp = c.p.flow.checkpoint()
+    let headOvf = c.p.flow.ovf.callee
     traverseStmt c, n, call        # the body `(stmts ...)`; ends by leaving
     for v in added: c.assumedSteps.excl v
     var broken = false
@@ -6039,8 +6091,16 @@ proc analyseLoopBody(c: var FirContext; n: var Cursor; iterBarrier = false;
         demoted.incl v
         broken = true
     added.setLen 0
+    # A call that reaches the back-edge may have run before the head, in the
+    # previous iteration: analyse the body once more with it in force there.
+    if c.p.inKeepOvf and headOvf.len == 0 and ovfAtHead.len == 0:
+      ovfAtHead = backEdgeOvf(c.p.tr)
+      if ovfAtHead.len > 0:
+        c.p.ovfBackEdges[bodyPos] = ovfAtHead
+        broken = true
     if not broken: break
-    # A step an assumption rests on may wrap: undo the round, try again.
+    # A step an assumption rests on may wrap, or a call reached the back-edge:
+    # undo the round, try again.
     c.brokenSteps.clear()
     c.errors.shrink errMark
     revokeProofs(c, proofMark)
@@ -6762,13 +6822,30 @@ proc traverseProc(c: var FirContext; n: var Cursor; nested: bool) =
   n = procStart; skip n
   c.p = ensureMove outer
 
+proc enterKeepOvf(c: var FirContext; pragmas: Cursor): bool =
+  ## Entering a pragma block with the pragmas `pragmas`: does it start a
+  ## `{.keepOverflowFlag.}` block (`flow.ovf` tracked from here on)? No call
+  ## before the block counts: no operation of it ran yet.
+  result = not c.p.inKeepOvf and hasPragma(pragmas, KeepOverflowFlagP)
+  if result:
+    c.p.inKeepOvf = true
+    c.p.flow.ovf.set ""
+
+proc leaveKeepOvf(c: var FirContext; entered: bool) =
+  if entered:
+    c.p.flow.ovf.set ""
+    c.p.inKeepOvf = false
+
 proc traversePragmaBlock(c: var FirContext; n: var Cursor; call: var CallContext) =
   let oldAssumeSync = c.assumeSync
+  var keepOvf = false
   n.into:
     if hasCastAssumeSync(n): c.assumeSync = true
+    keepOvf = enterKeepOvf(c, n)
     skip n # pragmas
     while n.hasMore:
       traverseStmt c, n, call
+  leaveKeepOvf c, keepOvf
   c.assumeSync = oldAssumeSync
 
 proc traverseStmt(c: var FirContext; n: var Cursor; call: var CallContext) =
@@ -6955,13 +7032,16 @@ proc traverseToplevel(c: var FirContext; n: var Cursor) =
       while n.hasMore:
         traverseToplevel c, n
   of PragmaxS:
+    var keepOvf = false
     n.into:
+      keepOvf = enterKeepOvf(c, n)
       skip n # pragmas
       # A pragma block (e.g. `{.cast(uncheckedAccess).}:`) carries a whole body,
       # not a single statement — traverse every child before closing, as the
       # non-toplevel `traverseStmt` already does.
       while n.hasMore:
         traverseToplevel c, n
+    leaveKeepOvf c, keepOvf
   of ProcS, FuncS, IteratorS, ConverterS, MethodS:
     inc c.nestedProcs
     traverseProc c, n, false

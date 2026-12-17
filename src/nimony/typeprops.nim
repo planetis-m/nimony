@@ -793,6 +793,13 @@ proc toTypeImpl*(n: Cursor): Cursor =
     else:
       bug "could not load: " & pool.symString(result.symId)
 
+proc setsOverflowFlag*(typ: Cursor): bool =
+  ## Inside a `{.keepOverflowFlag.}` block, does a `+`, `-` or `*` computed in
+  ## `typ` set `overflowFlag()`? Only signed integer arithmetic does
+  ## (doc/language.md, "Signed overflow"); `constparams` emits the checked
+  ## operation for exactly these, and the contract prover judges reads by it.
+  toTypeImpl(typ).typeKind == IntT
+
 proc isConceptSym*(s: SymId): bool =
   let section = getTypeSection(s)
   result = section.kind == TypeY and section.body.typeKind == ConceptT

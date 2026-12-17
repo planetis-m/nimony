@@ -295,7 +295,7 @@ proc tr(c: var Context; dest: var TokenBuf; n: var Cursor) =
       # (`doc/language.md`, "Signed overflow"): `div`, `mod`, unsigned and
       # float arithmetic stay plain, as outside the block.
       if c.keepOverflowFlag and ek in {AddX, SubX, MulX} and
-          toTypeImpl(n.childCursor).typeKind == IntT:
+          setsOverflowFlag(n.childCursor):
         checkedArithOp c, dest, n
       else:
         copyInto dest, n:
