@@ -256,11 +256,33 @@ proc collectLoopFacts(n: Cursor; f: var LoopFacts) =
     collectLoopFacts(m, f)
     skip m
 
-func symIsInvariant(c: Context; s: SymId; f: LoopFacts): bool =
+proc isAliased(c: Context; s: SymId): bool =
+  ## May a pointer to `s` exist? A global's address may be taken anywhere; a
+  ## local or param says so with `(aliased)`. Without a type context (the
+  ## untyped self-tests) nothing is.
+  c.m != nil and (not c.orig[].pool.symIsLocal(s) or c.m[].isAliased(s))
+
+proc storesOnlyThrough(loc: Cursor; f: LoopFacts): bool =
+  ## Does every store through a pointer in the loop go through `loc` itself?
+  ## Such a store writes what `loc` points to, never `loc`: no pointer
+  ## location contains itself.
+  var own = ""
+  treeKey(loc, own)
+  result = true
+  for target in f.ptrStoreTargets:
+    if target != own: return false
+
+proc symIsInvariant(c: Context; s: SymId; f: LoopFacts): bool =
   ## Same value on every iteration: the loop neither writes the symbol nor takes
-  ## its address, and — unless it is a local — calls nothing that could.
-  s notin f.declared and s notin f.written and s notin f.addrTaken and
-    (c.orig[].pool.symIsLocal(s) or not f.hasCall)
+  ## its address, and — unless it is a local no pointer to which exists —
+  ## calls nothing that could. An `(aliased)` local can also be written by a
+  ## store through a pointer made before the loop.
+  result = s notin f.declared and s notin f.written and s notin f.addrTaken
+  if result:
+    if not c.orig[].pool.symIsLocal(s):
+      result = not f.hasCall
+    elif isAliased(c, s):
+      result = not f.hasCall and f.ptrStoreTargets.len == 0
 
 proc baseIsStable(c: var Context; base: Cursor; f: LoopFacts): bool =
   ## Is `addr base[…]` — the address this rewrite hoists out of the loop — the
@@ -282,6 +304,13 @@ proc baseIsStable(c: var Context; base: Cursor; f: LoopFacts): bool =
   ## every store through a pointer must go through this very base: a store into
   ## `P`'s payload cannot overwrite `P`'s header, since no seq contains its own
   ## header. A store through any other pointer — `P` itself included — could.
+  ##
+  ## An `(aliased)` local is one slot under two spellings: with `p = addr s`,
+  ## `p.data = …` rebinds `s.data` and `s.data = …` rebinds `p.data`. So
+  ## `(dot S data)` of an aliased `S` needs what the `deref` form needs (no
+  ## call: a callee may hold such a pointer too), `(dot (deref P) data)` needs
+  ## the loop to write no aliased local, and an aliased pointer base needs
+  ## every store through a pointer to go through itself.
   result = false
   case base.kind
   of Symbol:
@@ -294,19 +323,21 @@ proc baseIsStable(c: var Context; base: Cursor; f: LoopFacts): bool =
       # only `base = …` rebinds it; an element store `base[i] = …` does not
       let b = symId(base)
       result = b notin f.assigned and b notin f.addrTaken and not f.hasCall
+      if result and isAliased(c, b):
+        result = storesOnlyThrough(base, f)
   of TagLit:
     if base.exprKind == DotC:
       let obj = base.childCursor
       if obj.kind == Symbol:
         result = symIsInvariant(c, symId(obj), f)
+        if result and isAliased(c, symId(obj)):
+          result = not f.hasCall and storesOnlyThrough(base, f)
       elif obj.kind == TagLit and obj.exprKind == DerefC:
         let p = obj.childCursor
         if p.kind == Symbol and symIsInvariant(c, symId(p), f) and not f.hasCall:
-          var own = ""
-          treeKey(base, own)
-          result = true
-          for target in f.ptrStoreTargets:
-            if target != own: result = false
+          result = storesOnlyThrough(base, f)
+          for w in f.written:
+            if isAliased(c, w): result = false
   else: discard
 
 proc operandIsInvariant(c: Context; inv: Cursor; f: LoopFacts): bool =
@@ -738,16 +769,19 @@ proc registerDecl(c: var Context; n: Cursor) =
   var probe = n
   var nameStart = default(Cursor)
   var typeStart = default(Cursor)
+  var pragmas = default(Cursor)
   probe.into:
     nameStart = probe
     skip probe                             # name
-    if probe.hasMore: skip probe           # pragmas
+    if probe.hasMore:
+      pragmas = probe
+      skip probe                           # pragmas
     if probe.hasMore:
       typeStart = probe
       skip probe                           # type
     while probe.hasMore: skip probe
   if nameStart.kind == SymbolDef and not cursorIsNil(typeStart):
-    c.m[].registerLocal(nameStart.symId, typeStart)
+    c.m[].registerLocal(nameStart.symId, typeStart, pragmas)
 
 proc tr(c: var Context; n: var Cursor) =
   if not n.hasMore: return

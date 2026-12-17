@@ -442,7 +442,7 @@ proc genVarPragmasLLVM(c: var LLVMCode; n: var Cursor): set[LengPragma] =
     n.loopInto:
       let pk = n.pragmaKind
       case pk
-      of AlignP, AttrP, WasP:
+      of AlignP, AttrP, WasP, AliasedP:
         skip n
       of HeaderP:
         n.into:
@@ -635,8 +635,8 @@ proc parseProcPragmasLLVM(c: var LLVMCode; n: var Cursor): PragmaInfo =
         # Static-import library annotation for the native backend (arkham);
         # meaningless for LLVM output — the linker resolves the symbol.
         skip n
-      of ConstrefP:
-        # A parameter pragma; never legal on a proc.
+      of ConstrefP, AliasedP:
+        # Parameter and local pragmas; never legal on a proc.
         error c.m, "invalid proc pragma: ", n
       of ImportjsP:
         # As in codegen.parseProcPragmas: the splice template is jorogumo's
@@ -712,9 +712,10 @@ proc genParamPragmasLLVM(c: var LLVMCode; n: var Cursor) =
       case n.pragmaKind
       of AttrP, WasP:
         skip n
-      of ConstrefP:
-        # Provenance only (see `doc/tags.md`): the pointer stands for a
-        # by-value source parameter. Nothing to emit — it exists for
+      of ConstrefP, AliasedP:
+        # Provenance only (see `doc/tags.md`): `constref` says the pointer
+        # stands for a by-value source parameter, `aliased` that the routine
+        # may keep the parameter's address. Nothing to emit — they exist for
         # `funcsummary`/the optimizer.
         skip n
       else:
