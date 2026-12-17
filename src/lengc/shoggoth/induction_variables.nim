@@ -256,17 +256,23 @@ proc collectLoopFacts(n: Cursor; f: var LoopFacts) =
     collectLoopFacts(m, f)
     skip m
 
-func symIsInvariant(c: Context; s: SymId; f: LoopFacts): bool =
-  ## Same value on every iteration: the loop neither writes the symbol nor takes
-  ## its address, and — unless it is a local — calls nothing that could.
-  s notin f.declared and s notin f.written and s notin f.addrTaken and
-    (c.orig[].pool.symIsLocal(s) or not f.hasCall)
-
 proc isAliased(c: Context; s: SymId): bool =
   ## May a pointer to `s` exist? A global's address may be taken anywhere; a
   ## local or param says so with `(aliased)`. Without a type context (the
   ## untyped self-tests) nothing is.
   c.m != nil and (not c.orig[].pool.symIsLocal(s) or c.m[].isAliased(s))
+
+proc symIsInvariant(c: Context; s: SymId; f: LoopFacts): bool =
+  ## Same value on every iteration: the loop neither writes the symbol nor takes
+  ## its address, and — unless it is a local no pointer to which exists —
+  ## calls nothing that could. An `(aliased)` local can also be written by a
+  ## store through a pointer made before the loop.
+  result = s notin f.declared and s notin f.written and s notin f.addrTaken
+  if result:
+    if not c.orig[].pool.symIsLocal(s):
+      result = not f.hasCall
+    elif isAliased(c, s):
+      result = not f.hasCall and f.ptrStoreTargets.len == 0
 
 proc baseIsStable(c: var Context; base: Cursor; f: LoopFacts): bool =
   ## Is `addr base[…]` — the address this rewrite hoists out of the loop — the

@@ -32,7 +32,7 @@ import std / [assertions, tables, hashes, sets]
 include ".." / lib / nifprelude
 include ".." / lib / compat2
 import ".." / lib / symparser
-import nimony_model, decls, programs, typenav, typeprops
+import nimony_model, decls, programs, typenav, typeprops, sizeof
 
 type
   WrittenRoot* = object
@@ -464,6 +464,23 @@ proc paramEscapes(tc: var TypeCache; ei: var EscapeInfo; fn: Cursor; idx: int;
     paramType = default(Cursor)
     result = true
 
+proc mayPassByRef(ei: EscapeInfo; fn: Cursor; idx: int): bool =
+  ## May the callee's by-value `idx`-th parameter arrive by reference
+  ## (`constparams`)? The test with 8-byte pointers: a type is never smaller
+  ## with them, so a 32-bit target passes by reference a subset of these.
+  result = true
+  if not fn.isSymbol: return
+  var isOwn = false
+  let decl = routineDecl(ei, fn.symId, isOwn)
+  if cursorIsNil(decl): return
+  let r = asRoutine(decl, SkipExclBody)
+  let p = nthParam(r.params, idx)
+  if cursorIsNil(p): return
+  let param = asLocal(p)
+  result = (idx == 0 and firstParamPassedByRef(r.params)) or
+    passByConstRef(param.typ, param.pragmas, 8) or
+    isInheritable(param.typ, false)
+
 proc standsForLocation(ei: EscapeInfo; init: Cursor): bool =
   ## Does an inline temp bound to `init` name a location (a path into a
   ## variable, an address, the `var T`/`lent T` result of a call) rather than
@@ -547,7 +564,7 @@ proc walkOperand(tc: var TypeCache; ei: var EscapeInfo; w: var EscWalk; n: var C
 proc escCall(tc: var TypeCache; ei: var EscapeInfo; w: var EscWalk; n: var Cursor) =
   ## A location handed to the callee by address escapes if the callee keeps
   ## its address (E2). So does one bound to a by-value parameter the callee
-  ## keeps the address of: it may be passed by reference.
+  ## keeps the address of, if the parameter may be passed by reference.
   n.into:
     let fn = n
     escWalk(tc, ei, w, n) # the callee
@@ -563,7 +580,8 @@ proc escCall(tc: var TypeCache; ei: var EscapeInfo; w: var EscWalk; n: var Curso
         if esc: markRoot(tc, ei, w, n)
         walkOperand(tc, ei, w, n)
       else:
-        if esc and not unknownType and isLocation(n): markRoot(tc, ei, w, n)
+        if esc and not unknownType and isLocation(n) and mayPassByRef(ei, fn, idx):
+          markRoot(tc, ei, w, n)
         escWalk(tc, ei, w, n)
       inc idx
 
