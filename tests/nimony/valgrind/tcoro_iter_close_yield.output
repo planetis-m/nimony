@@ -1,0 +1,29 @@
+direct
+  evaluated first
+36
+  finally
+  evaluated from finally
+  finally done
+passive
+  evaluated first
+36
+  finally
+  evaluated from finally
+  finally done
+value closed after its loop is gone
+  evaluated first
+36
+  dropping
+  finally
+  evaluated from finally
+  finally done
+run to the end
+  evaluated first
+36
+  evaluated second
+37
+  finally
+  evaluated from finally
+43
+  finally done
+end

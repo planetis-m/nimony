@@ -44,7 +44,7 @@ include ".." / lib / compat2
 import ".." / lib / symparser
 import ".." / nimony / [nimony_model, decls, programs, typenav, sizeof, expreval, xints, builtintypes, langmodes, renderer, reporters, typeprops]
 import ".." / finalir / finalir_model
-import passes, defaultvalues, constparams, duplifier, closuretypes
+import passes, defaultvalues, constparams, duplifier, closuretypes, lifter
 export closuretypes  # the lowered-closure shape, shared with the passes below
 include ".." / nimony / nif_annotations
 
@@ -196,6 +196,9 @@ type
       ## wrapper form. Published only once the whole module is translated:
       ## while it runs, every type this pass asks typenav about has to be
       ## nimsem's, and a field's type is read from its object's declaration.
+    lifter*: ref LiftingCtx
+      ## Hooks for the parameters a frame copies or re-delivers
+      ## (`frameCopiesParam`): this pass runs after the duplifier.
     coroTypes*: TokenBuf
     hooks*: Hooks
     awaitingSuspendPark*: bool
@@ -565,6 +568,10 @@ proc contNextState*(c: var Context; dest: var TokenBuf; state: int; info: NifLin
         dest.copyIntoKind PtrT, info:
           dest.addSymUse pool.symId(RootObjName), info
         dest.addSymUse pool.symId(EnvParamName), info
+
+func routineKind(c: Context): SymKind =
+  ## The kind of the coroutine being cut, for `frameCopiesParam`.
+  if c.currentProc.kind == IsIterator: IteratorY else: ProcY
 
 proc baseDepth(c: Context): int =
   ## How far up the frame type `CoroutineBase` and its `caller`/`callee` are:
@@ -2232,6 +2239,84 @@ proc emitFreshFrameCall(c: var Context; d: var TokenBuf; sym: SymId; params: Cur
         d.addSymUse pool.symId(ResultParamName), info
       d.addSymUse pool.symId(CallerParamName), info
 
+proc emitFieldAccess(dest: var TokenBuf; thisLocal, field: SymId; info: NifLineInfo) =
+  dest.copyIntoKind DotX, info:
+    dest.copyIntoKind DerefX, info:
+      dest.addSymUse thisLocal, info
+    dest.addSymUse field, info
+    dest.addIntLit 0, info
+
+proc emitDestroyCall(dest: var TokenBuf; destructor, thisLocal, field, local: SymId;
+                     info: NifLineInfo) =
+  ## `=destroy(this.field)`, or `=destroy(local)` when `field` is `NoSymId`,
+  ## spelled as the destroyer spells it (`callDestroy`).
+  dest.copyIntoKind CallS, info:
+    dest.addSymUse destructor, info
+    let mutFirst = isMutFirstParam(destructor)
+    if mutFirst: dest.addParLe HaddrX, info
+    if field != NoSymId: emitFieldAccess dest, thisLocal, field, info
+    else: dest.addSymUse local, info
+    if mutFirst: dest.addParRi()
+
+proc deliverParams(c: var Context; dest: var TokenBuf; thisLocal: SymId;
+                   params, routinePragmas: Cursor; info: NifLineInfo) =
+  ## The reuse branch of a `.closure` iter's wrapper hands the frame the
+  ## call's arguments. A parameter the frame owns (`frameCopiesParam`, `sink`)
+  ## is replaced the way the duplifier spells an assignment: the old value is
+  ## destroyed, then the frame takes a `=dup` of a lent argument or the `sink`
+  ## argument itself. Unless the iter has finished (`iterStop` in its resume
+  ## slot): its body destroyed its parameters on its way out, so it takes
+  ## none, and a `sink` argument, which the wrapper owns, is destroyed here.
+  var delivered = createTokenBuf(16)
+  var dropped = createTokenBuf(4)
+  var p = params
+  if p.isTagLit:
+    p = sub(p)  # throwaway copy; bounds the walk under vpr
+    while p.hasMore:
+      assert isParamLike(p.substructureKind)
+      p.into:
+        let paramSym = p.symId
+        let field = c.currentProc.localToEnv.getOrDefault(paramSym)
+        skip p, SkipName
+        skip p, SkipExport
+        skip p, SkipPragmas
+        let typ = p
+        if field.field != SymId(0):
+          var destructor = NoSymId
+          var dupHook = NoSymId
+          if typ.typeKind == SinkT:
+            destructor = getDestructor(c.lifter[], typ.childCursor, info)
+            if destructor != NoSymId:
+              emitDestroyCall dropped, destructor, thisLocal, NoSymId, paramSym, info
+          elif frameCopiesParam(IteratorY, routinePragmas, typ):
+            destructor = getDestructor(c.lifter[], typ, info)
+            dupHook = getHook(c.lifter[], attachedDup, typ, info)
+          if destructor != NoSymId:
+            emitDestroyCall delivered, destructor, thisLocal, field.field, NoSymId, info
+          delivered.copyIntoKind AsgnS, info:
+            emitFieldAccess delivered, thisLocal, field.field, info
+            if dupHook != NoSymId:
+              delivered.copyIntoKind CallX, info:
+                delivered.addSymUse dupHook, info
+                delivered.addSymUse paramSym, info
+            else:
+              delivered.addSymUse paramSym, info
+        skip p, SkipType
+        skip p, SkipValue
+  if delivered.len == 0: return
+  # if closureIterCancelled(this): dropped else: delivered
+  dest.copyIntoKind IteV, info:
+    dest.copyIntoKind CallX, info:
+      dest.addSymUse sysCall("closureIterCancelled"), info
+      dest.copyIntoKind CastX, info:
+        dest.copyIntoKind PtrT, info:
+          dest.addSymUse pool.symId(RootObjName), info
+        dest.addSymUse thisLocal, info
+    dest.copyIntoKind StmtsS, info:
+      dest.add dropped
+    dest.copyIntoKind StmtsS, info:
+      dest.add delivered
+
 proc generateCoroutineHelpers*(c: var Context; dest: var TokenBuf; sym: SymId; iter: Cursor) =
   let newSym = coroWrapperProc(c, sym)
   let info = iter.info
@@ -2333,27 +2418,12 @@ proc generateCoroutineHelpers*(c: var Context; dest: var TokenBuf; sym: SymId; i
                 dest.addSymUse callerParam, info
                 dest.addSymUse envFld, info
                 dest.addIntLit 0, info
-          var p = params
-          if p.isTagLit:
-            p = sub(p)  # throwaway copy; bounds the walk under vpr
-            while p.hasMore:
-              assert isParamLike(p.substructureKind)
-              p.into:
-                let paramSym = p.symId
-                let field = c.currentProc.localToEnv.getOrDefault(paramSym)
-                if field.field != SymId(0):
-                  dest.copyIntoKind AsgnS, info:
-                    dest.copyIntoKind DotX, info:
-                      dest.copyIntoKind DerefX, info:
-                        dest.addSymUse thisLocal, info
-                      dest.addSymUse field.field, info
-                      dest.addIntLit 0, info
-                    dest.addSymUse paramSym, info
-                skip p, SkipName
-                skip p, SkipExport
-                skip p, SkipPragmas
-                skip p, SkipType
-                skip p, SkipValue
+          # The parameters are delivered again, Nim-style: the frame takes the
+          # new arguments. It owns its parameters (`frameCopiesParam`, `sink`),
+          # so a delivery replaces the old value through the hooks. A finished
+          # iter's body has destroyed them already and takes nothing: a `sink`
+          # argument is destroyed instead.
+          deliverParams(c, dest, thisLocal, params, asRoutine(iter).pragmas, info)
           if hasResult:
             dest.copyIntoKind AsgnS, info:
               dest.copyIntoKind DotX, info:
@@ -2452,6 +2522,7 @@ proc registerParamsInTypecache*(c: var Context; sym: SymId; origParams: Cursor) 
 proc patchParamList*(c: var Context; dest, init: var TokenBuf; sym: SymId;
                      paramsBegin, paramsEnd: int; origParams, pragmas: Cursor) =
   let info = readonlyCursorAt(dest, paramsBegin).info
+  let routinePragmas = pragmas
   var retType = createTokenBuf(4)
   # The signature is nimsem's, so the result slot holds the Leng return type:
   # a `.raises` routine hands back its success tuple through it — or, when it
@@ -2482,6 +2553,7 @@ proc patchParamList*(c: var Context; dest, init: var TokenBuf; sym: SymId;
         assert isParamLike(n.substructureKind)
         var field = SymId(0)
         var paramSym = SymId(0)
+        var dupHook = NoSymId
         takeInto dest, n:
           paramSym = n.symId
           dest.takeTree n # name
@@ -2499,13 +2571,22 @@ proc patchParamList*(c: var Context; dest, init: var TokenBuf; sym: SymId;
             def: -1,
             use: 0)
           c.typeCache.registerLocal(paramSym, ParamY, n)
+          if frameCopiesParam(c.routineKind, routinePragmas, n):
+            dupHook = getHook(c.lifter[], attachedDup, n, info)
           c.hooks.trProctype(c, dest, n) # type
           dest.takeTree n # default value
 
         c.currentProc.constrFields.incl field
         init.copyIntoKind KvU, info:
           init.addSymUse field, info
-          init.addSymUse paramSym, info
+          # A parameter the caller lends: the frame takes its own copy, which
+          # the body destroys (`frameCopiesParam`).
+          if dupHook != NoSymId:
+            init.copyIntoKind CallX, info:
+              init.addSymUse dupHook, info
+              init.addSymUse paramSym, info
+          else:
+            init.addSymUse paramSym, info
 
     dest.copyIntoKind ParamU, info:
       dest.addSymDef thisParam, info

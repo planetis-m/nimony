@@ -44,6 +44,28 @@ proc publishHooks*(n: var Cursor) =
   else:
     inc n
 
+proc mergeLiftedHooks(c: var EContext; pass: var Pass; moduleSuffix: string; bits: int) =
+  ## Appends the hooks the lifter generated since the last merge to the open
+  ## root of `pass.dest`. The lifter emits Nimony IR (nimsem runs it too), so
+  ## its hooks are lowered to the Final IR here.
+  if c.liftingCtx[].dest.len > 0:
+    var hooks = createTokenBuf(c.liftingCtx[].dest.len + 2)
+    hooks.addParLe StmtsS, NoLineInfo
+    hooks.add move(c.liftingCtx[].dest)
+    c.liftingCtx[].dest = initTokenBuf() # ready for the next merge
+    hooks.addParRi()
+    var hookPass = initPass(ensureMove hooks, moduleSuffix, "finalir_hooks", bits,
+                            pass.nextTemp)
+    toFinalIr(hookPass, analysisFacts = false)
+    var hookReader = beginRead(hookPass.dest)
+    hookReader.into:
+      let first = hookReader
+      while hookReader.hasMore:
+        publishHooks hookReader
+      hookReader = first
+      while hookReader.hasMore:
+        pass.dest.takeTree hookReader
+
 proc transform*(c: var EContext; n: Cursor; moduleSuffix: string; bits: int): TokenBuf =
   # The input is already the Final IR (`doc/final_ir.md`): nimsem lowers a
   # module before publishing it. Every pass here reads and writes that form.
@@ -94,24 +116,7 @@ proc transform*(c: var EContext; n: Cursor; moduleSuffix: string; bits: int): To
 
   # Special handling: Merge generated hooks. The destroyer left the root
   # `(stmts` open for us; append the hooks, then close it.
-  # The lifter emits Nimony IR (nimsem runs it too), so its hooks are lowered
-  # to the Final IR here.
-  if c.liftingCtx[].dest.len > 0:
-    var hooks = createTokenBuf(c.liftingCtx[].dest.len + 2)
-    hooks.addParLe StmtsS, NoLineInfo
-    hooks.add move(c.liftingCtx[].dest)
-    hooks.addParRi()
-    var hookPass = initPass(ensureMove hooks, moduleSuffix, "finalir_hooks", bits,
-                            pass.nextTemp)
-    toFinalIr(hookPass, analysisFacts = false)
-    var hookReader = beginRead(hookPass.dest)
-    hookReader.into:
-      let first = hookReader
-      while hookReader.hasMore:
-        publishHooks hookReader
-      hookReader = first
-      while hookReader.hasMore:
-        pass.dest.takeTree hookReader
+  mergeLiftedHooks(c, pass, moduleSuffix, bits)
   pass.dest.addParRi()
 
   when defined(verifyArc):
@@ -128,7 +133,12 @@ proc transform*(c: var EContext; n: Cursor; moduleSuffix: string; bits: int): To
 
   # Pass 7: CPS transform (coroutines)
   pass.prepareForNext("cps")
-  transformToCps(pass)
+  transformToCps(pass, c.liftingCtx)
+  # The hooks cps asked for (a frame's parameters, `frameCopiesParam`): cps
+  # left the root open for them, like the destroyer.
+  genMissingHooks c.liftingCtx[]
+  mergeLiftedHooks(c, pass, moduleSuffix, bits)
+  pass.dest.addParRi()
 
   # Pass 9: Transform VTables (Virtual Table Backend)
   var needsXelimAgain = false

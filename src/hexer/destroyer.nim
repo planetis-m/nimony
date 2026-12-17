@@ -267,14 +267,21 @@ proc trScope(c: var Context; body: var Cursor) =
     if not c.terminates:
       leaveScope(c, addr(c.currentScope))
 
-proc registerSinkParameters(c: var Context; params: Cursor) =
+proc registerOwnedParameters(c: var Context; routine: Routine) =
+  ## The parameters the routine owns: its `sink` ones, and those its frame
+  ## keeps a copy of (`frameCopiesParam`).
+  let params = routine.params
   if not params.isTagLit: return
   var p = params
   p = sub(p)  # throwaway copy; bounds the walk under vpr
   while p.hasMore:
     let r = takeLocal(p, SkipFinalParRi)
-    if r.typ.typeKind == SinkT:
-      let destructor = getDestructor(c.lifter[], r.typ.childCursor, p.endInfo)
+    let owned =
+      if r.typ.typeKind == SinkT: r.typ.childCursor
+      elif frameCopiesParam(routine.kind, routine.pragmas, r.typ): r.typ
+      else: default(Cursor)
+    if not cursorIsNil(owned):
+      let destructor = getDestructor(c.lifter[], owned, p.endInfo)
       if destructor != NoSymId:
         c.currentScope.destroyOps.add DestructorOp(destroyProc: destructor, arg: r.name.symId)
 
@@ -306,7 +313,7 @@ proc trProcDecl(c: var Context; n: var Cursor) =
       # leak into the enclosing statement list.
       var outerFlow = initTracker[SymId, bool]()
       swap c.flow, outerFlow
-      registerSinkParameters(c, r.params)
+      registerOwnedParameters(c, r)
       let outerRaisesRef = c.raisesRef
       c.raisesRef = raisesRef(r.pragmas)
       trScope c, r.body

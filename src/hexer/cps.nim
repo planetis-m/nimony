@@ -69,7 +69,7 @@ include ".." / lib / compat2
 import ".." / nimony / [nimony_model, decls, programs, typenav, builtintypes, typeprops]
 import passes
 include ".." / nimony / nif_annotations
-import coro_transform
+import coro_transform, lifter
 
 # ---------------------------------------------------------------------
 # `.passive`-specific predicates
@@ -448,9 +448,12 @@ func passiveHooks(): Hooks =
     trCoroutine: transformCoroutineDecl
   )
 
-proc transformToCps*(pass: var Pass) =
+proc transformToCps*(pass: var Pass; lifter: ref LiftingCtx) =
+  ## `lifter`: the hooks a frame's parameters need (`frameCopiesParam`). The
+  ## root `(stmts` is left open, as the destroyer leaves it: the caller appends
+  ## the hooks lifted here and closes it.
   var n = pass.n  # Extract cursor locally
-  var c = Context(thisModuleSuffix: pass.moduleSuffix,
+  var c = Context(thisModuleSuffix: pass.moduleSuffix, lifter: lifter,
     typeCache: createTypeCache(pass.bits), coroTypes: createTokenBuf(10),
     continuationProcImpl: generateContinuationProcImpl(),
     hooks: passiveHooks(), nextTemp: pass.nextTemp,
@@ -468,7 +471,6 @@ proc transformToCps*(pass: var Pass) =
     for i in 0..<c.loweredTypeDecls.len:
       programs.publish(c.loweredTypeDecls[i].sym, move c.loweredTypeDecls[i].decl)
     c.coroTypes.add pass.dest # concat coroTypes and other statements
-    c.coroTypes.addParRi() # close the root; its source ParRi may be elided
   swap c.coroTypes, pass.dest
   pass.nextTemp = c.nextTemp
   c.typeCache.closeScope()
@@ -504,4 +506,5 @@ when isMainModule:
   # A standalone debug driver: no target, so the host's width is stated.
   var pass = Pass(n: beginRead(buf), dest: createTokenBuf(10),
                   moduleSuffix: "slaldpees1", bits: sizeof(int)*8)
-  transformToCps(pass)
+  transformToCps(pass, createLiftingCtx("slaldpees1", sizeof(int)*8))
+  pass.dest.addParRi()

@@ -33,6 +33,9 @@ type
     inPassiveIter: bool
     inClosureIter: bool
       ## inside a `.passive` iterator's body: a `yield` gets a cancel check
+    iterResult: SymId
+      ## a `.closure` iterator's yield slot, the `result` local `iterinliner`
+      ## declares for it: a store to it is skipped while the iterator is closed
     lifter: ref LiftingCtx
       ## only asked whether a type has a `=destroy` (`delayWrapper`)
     delayWrappers: Table[SymId, SymId]
@@ -299,6 +302,8 @@ proc trProc(c: var Context; dest: var TokenBuf; n: var Cursor) =
   let decl = n
   let wasPassiveIter = c.inPassiveIter
   let wasClosureIter = c.inClosureIter
+  let wasIterResult = c.iterResult
+  c.iterResult = NoSymId
   c.inPassiveIter = decl.stmtKind == IteratorS and
                     hasPragma(asRoutine(decl).pragmas, PassiveP)
   c.inClosureIter = decl.stmtKind == IteratorS and
@@ -333,24 +338,29 @@ proc trProc(c: var Context; dest: var TokenBuf; n: var Cursor) =
   swap outerZeroArrays, c.zeroArrays
   c.inPassiveIter = wasPassiveIter
   c.inClosureIter = wasClosureIter
+  c.iterResult = wasIterResult
   c.typeCache.closeScope()
+
+proc emitCancelled(c: var Context; dest: var TokenBuf; info: NifLineInfo): SymId =
+  ## `let cancelled = iterCancelled()`: is the iterator being closed? `cps`
+  ## passes the frame to the check.
+  let check = if c.inClosureIter: "closureIterCancelled" else: "iterCancelled"
+  result = pool.symId("`desugarC." & $c.counter)
+  inc c.counter
+  copyIntoKind dest, LetS, info:
+    dest.addSymDef result, info
+    dest.addDotToken() # exported
+    dest.addDotToken() # pragmas
+    dest.addParPair BoolT, info
+    copyIntoKind dest, CallX, info:
+      dest.addSymUse pool.symId(check & ".0." & SystemModuleSuffix), info
 
 proc emitCancelCheck(c: var Context; dest: var TokenBuf; info: NifLineInfo) =
   ## After a coroutine iterator's `yield`: `if iterCancelled(): return`. A
   ## loop that is left early resumes a `.passive` iterator this way
   ## (`=destroy(Join)`), and an abandoned `.closure` iterator is resumed so too
   ## (`closeClosureIter`): the `return` destroys what the iterator still holds.
-  ## `cps` passes the frame to the check.
-  let check = if c.inClosureIter: "closureIterCancelled" else: "iterCancelled"
-  let cancelled = pool.symId("`desugarC." & $c.counter)
-  inc c.counter
-  copyIntoKind dest, LetS, info:
-    dest.addSymDef cancelled, info
-    dest.addDotToken() # exported
-    dest.addDotToken() # pragmas
-    dest.addParPair BoolT, info
-    copyIntoKind dest, CallX, info:
-      dest.addSymUse pool.symId(check & ".0." & SystemModuleSuffix), info
+  let cancelled = emitCancelled(c, dest, info)
   copyIntoKind dest, IteV, info:
     dest.addSymUse cancelled, info
     copyIntoKind dest, StmtsS, info:
@@ -1704,6 +1714,8 @@ proc tr(c: var Context; dest: var TokenBuf; n: var Cursor; isTopScope = false) =
                 FinU, UncheckedU, GfldU, CallargsU, ForcallU, DeferexpansionU, NeedtypesU, NoSub:
               tr(c, dest, n)
       of LocalDecls:
+        if c.inClosureIter and n.stmtKind == ResultS:
+          c.iterResult = n.childCursor.symId
         trLocal c, dest, n
       of ProcS, FuncS, MethodS, ConverterS:
         trProc c, dest, n
@@ -1749,12 +1761,37 @@ proc tr(c: var Context; dest: var TokenBuf; n: var Cursor; isTopScope = false) =
         inc peek
         if peek.exprKind in {TupX, TupconstrX}:
           trTupleAsgn(c, dest, n)
+        elif c.iterResult != NoSymId and peek.kind == Symbol and
+            peek.symId == c.iterResult:
+          # The value a `yield` hands out (`iterinliner` stores it here first):
+          # skipped like the `yield` while the iterator is being closed.
+          let info = n.info
+          let cancelled = emitCancelled(c, dest, info)
+          copyIntoKind dest, IteV, info:
+            copyIntoKind dest, NotX, info:
+              dest.addSymUse cancelled, info
+            copyIntoKind dest, StmtsS, info:
+              trSons(c, dest, n)
+            dest.addDotToken() # no else
         else:
           trSons(c, dest, n)
       of YldS:
         let info = n.info
-        trSons(c, dest, n)
-        if c.inPassiveIter or c.inClosureIter: emitCancelCheck(c, dest, info)
+        if c.inPassiveIter or c.inClosureIter:
+          # A `yield` reached while the iterator is being closed (in a
+          # `finally` the closing `return` runs) is skipped: no loop takes the
+          # value, and an abandoned iterator value's result slot may point at
+          # a loop variable that is gone.
+          let cancelled = emitCancelled(c, dest, info)
+          copyIntoKind dest, IteV, info:
+            copyIntoKind dest, NotX, info:
+              dest.addSymUse cancelled, info
+            copyIntoKind dest, StmtsS, info:
+              trSons(c, dest, n)
+              emitCancelCheck(c, dest, info)
+            dest.addDotToken() # no else
+        else:
+          trSons(c, dest, n)
       of CallS, CmdS, BlockS, IfS, WhenS, WhileS, CoroforS, RetS,
           PragmaxS, ImportasS, ExportexceptS, DiscardS,
           TryS, RaiseS, UnpackdeclS, AssumeS, AssertS, InvariantS,

@@ -35,6 +35,20 @@ proc isMutFirstParam*(destroyProc: SymId): bool =
     if firstParam.typ.typeKind in {MutT, OutT}:
       result = true
 
+proc frameCopiesParam*(kind: SymKind; pragmas, paramType: Cursor): bool =
+  ## Does the frame of this routine keep its own copy of a parameter that the
+  ## caller only lends? A `.closure` or `.passive` iterator keeps its
+  ## parameters in its frame while the caller runs on (the loop body, other
+  ## loops over an iterator value), so the frame takes a copy (`cps`) and the
+  ## body owns it like a `sink` parameter: the destroyer destroys it on every
+  ## way out. A view, `var`, `out` or `lent` parameter stays the caller's.
+  ## A `sink` parameter is the body's already and answers false.
+  result = kind == IteratorY and
+    (hasPragma(pragmas, ClosureP) or hasPragma(pragmas, PassiveP)) and
+    paramType.typeKind notin {SinkT, MutT, OutT, LentT, VarargsT, TypedescT,
+                              StaticT, UntypedT, TypedT} and
+    not isViewType(paramType)
+
 type
   TypeCursor = Cursor
 
