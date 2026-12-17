@@ -2252,6 +2252,16 @@ proc isDeclaredIn(scope: Scope; s: SymId): bool =
   for sym in scope.tab.getOrDefault(symToIdent(s)):
     if sym.name == s: return true
 
+proc isLocalOutside(scope, outer: Scope; s: SymId): bool =
+  ## `s` is declared below the toplevel scope, in `outer` or above it
+  result = false
+  var inside = true
+  var sc = scope
+  while sc != nil and sc.kind != ToplevelScope:
+    if sc == outer: inside = false
+    if isDeclaredIn(sc, s): return not inside
+    sc = sc.up
+
 proc semExprSym(c: var SemContext; dest: var TokenBuf; it: var Item; s: Sym; start: int;
                 flags: set[SemFlag]; nearestIsUnique = false) =
   it.kind = s.kind
@@ -2377,6 +2387,14 @@ proc semExprSym(c: var SemContext; dest: var TokenBuf; it: var Item; s: Sym; sta
       var n = res.decl
       if s.kind.isLocal or s.kind == EfldY:
         skipToLocalType n
+        if s.kind in {VarY, LetY, CursorY, ResultY, ParamY} and c.fieldDefaultScope != nil and
+            isLocalOutside(c.currentScope, c.fieldDefaultScope, s.name):
+          # a field default is evaluated wherever the type is constructed
+          let info = readonlyCursorAt(dest, start).info
+          dest.shrink start
+          c.buildErr dest, info, "a field default cannot refer to local variable '" & pool.symBasename(s.name) & "'"
+          it.typ = c.types.autoType
+          return
         if s.kind in {ParamY, StaticParamY} and c.paramDefaultScope != nil and
             (AllowOverloads notin flags or skipModifierAndOwned(n).typeKind in RoutineTypes) and
             isDeclaredIn(c.paramDefaultScope, s.name):

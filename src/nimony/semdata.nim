@@ -218,6 +218,9 @@ type
     paramDefaultScope*: Scope
       ## while a parameter's default is checked: the parameter scope, whose
       ## parameters the default cannot refer to; nil otherwise
+    fieldDefaultScope*: Scope
+      ## while a field's default is checked: the scope it is checked in; a
+      ## routine local declared there or above cannot be named; nil otherwise
     g*: ProgramContext
     procRequests*: seq[InstRequest]
     typeInstDecls*: seq[SymId]

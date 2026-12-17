@@ -2277,7 +2277,10 @@ proc semFieldDefaults(c: var SemContext; dest: var TokenBuf; n: var Cursor) =
           takeTree dest, n
         else:
           var it = Item(n: n, typ: typeToCursor(c, dest, typeStart))
+          let outer = c.fieldDefaultScope
+          c.fieldDefaultScope = c.currentScope
           semExpr c, dest, it
+          c.fieldDefaultScope = outer
           n = it.n
       while n.hasMore:
         semFieldDefaults c, dest, n

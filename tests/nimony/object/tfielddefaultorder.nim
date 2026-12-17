@@ -34,3 +34,11 @@ proc local() =
 discard Node()
 discard NoType()
 discard G[int]()
+
+proc localVar() =
+  # a default is evaluated wherever the type is constructed: a routine
+  # local is not in scope there
+  var g = 1
+  type O = object
+    x: int = g
+  discard O()

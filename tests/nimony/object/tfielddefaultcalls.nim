@@ -170,4 +170,11 @@ proc local() =
   assert L().s == @["x"] and L().v == (3, 'c')
 local()
 
+proc localInDefault() =
+  # a local declared inside the default itself
+  type L = object
+    k: int = (block: (let t = 4; t))
+  assert L().k == 4
+localInDefault()
+
 echo "ok"

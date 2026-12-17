@@ -6,3 +6,4 @@ tests/nimony/object/tfielddefaultorder.nim(16, 5) Error: field 's' with a defaul
 tests/nimony/object/tfielddefaultorder.nim(18, 5) Error: field 'x' with a default value needs a type
 tests/nimony/object/tfielddefaultorder.nim(21, 13) Error: cannot construct 'B' before its type section is checked
 tests/nimony/object/tfielddefaultorder.nim(31, 5) Error: field 'v' with a default value needs a type
+tests/nimony/object/tfielddefaultorder.nim(43, 14) Error: a field default cannot refer to local variable 'g'
