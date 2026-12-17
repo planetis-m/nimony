@@ -7065,7 +7065,8 @@ proc copyWithVerdicts(dest: var TokenBuf; n: var Cursor; v: Verdicts;
   else:
     dest.takeTree n
 
-proc emitRequiresBody(dest: var TokenBuf; decl: Cursor; v: Verdicts) =
+proc emitRequiresBody(dest: var TokenBuf; decl: Cursor; v: Verdicts;
+                      escaped: var HashSet[SymId]) =
   ## The routine as written, named `bodyOfRequires` and with its `.requires`
   ## turned into `(assume …)` so `desugar` emits no guard. Always a plain
   ## `proc`, never `exportc`: C knows the routine by the wrapper's name.
@@ -7077,6 +7078,9 @@ proc emitRequiresBody(dest: var TokenBuf; decl: Cursor; v: Verdicts) =
   for i in 0 ..< BodyPos:
     if i >= ParamsPos: collectHeaderDefs(h, ren)
     skip h
+  # the copy's parameters are the routine's under new names: `(aliased)` too
+  for old, fresh in ren:
+    if old in escaped: escaped.incl fresh
   dest.addParLe kind, decl.info
   dest.addSymDef bodyOfRequires(n.symId), n.info
   inc n
@@ -7153,19 +7157,19 @@ proc emitRequiresWrapper(dest: var TokenBuf; decl: Cursor; v: Verdicts) =
   dest.addParRi()            # the routine
 
 proc applyVerdictsTopLevel(dest: var TokenBuf; n: var Cursor; v: Verdicts;
-                           splits: HashSet[SymId]) =
+                           splits: HashSet[SymId]; escaped: var HashSet[SymId]) =
   ## Top-level statements: a split routine is emitted twice, guarded and
   ## guard-free; everything below a routine is copied with the verdicts.
   if n.isTagLit and n.stmtKind in {StmtsS, ScopeS}:
     dest.addParLe(n.cursorTagId, n.info)
     n.into:
       while n.hasMore:
-        applyVerdictsTopLevel dest, n, v, splits
+        applyVerdictsTopLevel dest, n, v, splits, escaped
     dest.addParRi()
   elif n.isTagLit and n.symKind in RoutineKinds and
       asRoutine(n).name.kind == SymbolDef and asRoutine(n).name.symId in splits:
     let decl = n
-    emitRequiresBody dest, decl, v
+    emitRequiresBody dest, decl, v, escaped
     emitRequiresWrapper dest, decl, v
     skip n
   else:
@@ -7173,14 +7177,14 @@ proc applyVerdictsTopLevel(dest: var TokenBuf; n: var Cursor; v: Verdicts;
     copyWithVerdicts dest, n, v, noRen
 
 proc applyVerdicts(buf: var TokenBuf; dischargedIndexes, provenCalls: HashSet[int];
-                   splits: HashSet[SymId]) =
+                   splits: HashSet[SymId]; escaped: var HashSet[SymId]) =
   var res = createTokenBuf(buf.len)
   block:
     var n = beginRead(buf)
     let v = Verdicts(base: n, dischargedIndexes: dischargedIndexes,
                      provenCalls: provenCalls)
     while n.hasMore:
-      applyVerdictsTopLevel res, n, v, splits
+      applyVerdictsTopLevel res, n, v, splits, escaped
     endRead(n)
   swap buf, res
 
@@ -7195,11 +7199,15 @@ proc lowerToFinalIr*(input: var TokenBuf; moduleSuffix: string; bits: int): Toke
   result = ensureMove pass.dest
 
 proc analyzeFinalIr*(finalBuf: var TokenBuf; moduleSuffix: string; features: set[Feature]; bits: int;
-                     hooks: ref Table[SymId, HooksPerType]; verbose = false): TokenBuf =
+                     hooks: ref Table[SymId, HooksPerType];
+                     escaped: var HashSet[SymId]; verbose = false): TokenBuf =
   ## Analyze contracts on an already lowered module. When `verbose` is true,
   ## every contract/init failure dumps the enclosing proc's IR to stderr.
   ## `hooks` are the module's own type-bound hooks, which tell whether a
-  ## local's `=destroy` is a barrier.
+  ## local's `=destroy` is a barrier. `escaped` receives the locals and
+  ## parameters a pointer to may outlive the expression that makes it
+  ## (`aliasing.collectEscaped`), which the published tree declares
+  ## `(aliased)`.
   let lifter = createLiftingCtx(moduleSuffix, bits, hooks)
   assert lifter != nil # `lifter` is a `lenientnils` module
   var c = FirContext(
@@ -7234,6 +7242,10 @@ proc analyzeFinalIr*(finalBuf: var TokenBuf; moduleSuffix: string; features: set
     var scan3 = beginRead(finalBuf)
     collectAliasedToplevel(c.typeCache, scan3, c.p.aliasInits, c.p.aliased)
     endRead(scan3)
+    var esc = EscapeInfo(thisModule: moduleSuffix)
+    var scan4 = beginRead(finalBuf)
+    collectEscaped(c.typeCache, esc, scan4, escaped)
+    endRead(scan4)
 
   block:
     var fin = beginRead(finalBuf)
@@ -7245,15 +7257,16 @@ proc analyzeFinalIr*(finalBuf: var TokenBuf; moduleSuffix: string; features: set
   # Only this module's routines are split here; imported ones were split by
   # their own module.
   if c.dischargedIndexes.len > 0 or c.provenCalls.len > 0 or ownSplits.len > 0:
-    applyVerdicts(finalBuf, c.dischargedIndexes, c.provenCalls, ownSplits)
+    applyVerdicts(finalBuf, c.dischargedIndexes, c.provenCalls, ownSplits, escaped)
   result = ensureMove c.errors
 
 proc analyzeContractsFinalIr*(input: var TokenBuf; moduleSuffix: string; features: set[Feature]; bits: int; verbose = false): TokenBuf =
   ## Lower `input` and analyze it. nimsem lowers once and calls
   ## `analyzeFinalIr` directly.
   var finalBuf = lowerToFinalIr(input, moduleSuffix, bits)
+  var escaped = initHashSet[SymId]()
   result = analyzeFinalIr(finalBuf, moduleSuffix, features, bits,
-                          (ref Table[SymId, HooksPerType])(), verbose)
+                          (ref Table[SymId, HooksPerType])(), escaped, verbose)
 
 when isMainModule:
   import std / [syncio, os]

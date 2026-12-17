@@ -707,6 +707,16 @@ proc semPragma*(c: var SemContext; dest: var TokenBuf; n: var Cursor; crucial: v
     dest.addParRi()
   of FeatureP:
     buildErr c, dest, n.info, "`feature` pragma is only allowed as top level pragma"
+  of AliasedP:
+    if n.isTagLit:
+      # `(aliased)` as the prover stage wrote it into a published parameter,
+      # read again as part of a routine's type: it is about the routine's
+      # body, which a type has none of
+      skip n
+      hasParRi = false
+    else:
+      buildErr c, dest, n.info, "unsupported pragma", n
+      skip n
   of LiftedP:
     buildErr c, dest, n.info, "unsupported pragma", n
     skip n

@@ -35,7 +35,7 @@
 ## registered as they are declared, scopes are opened/closed and emit `kill`
 ## instructions, and `getType` drives selector/typing decisions.
 
-import std / [tables, assertions, syncio]
+import std / [tables, assertions, syncio, sets, hashes]
 when defined(nimony):
   {.feature: "lenientnils".}
 include ".." / lib / nifprelude
@@ -874,24 +874,53 @@ proc trStmt(c: var Context; dest: var TokenBuf; n: var Cursor) =
         stderr.writeLine "FIR-FALLBACK " & globalTags.tags[n.cursorTagId]
       trExpr c, dest, n
 
-proc stripAnalysisFactsInto(dest: var TokenBuf; n: var Cursor) =
+proc addAliased(dest: var TokenBuf; n: var Cursor) =
+  ## Copies the pragmas `n` of a local or parameter with `(aliased)` added.
+  if n.substructureKind == PragmasU:
+    let info = n.info
+    dest.addParLe(n.cursorTagId, info)
+    n.into:
+      dest.copyIntoKind AliasedP, info: discard
+      while n.hasMore: dest.takeTree n
+    dest.addParRi()
+  else:
+    dest.copyIntoKind PragmasU, n.info:
+      dest.copyIntoKind AliasedP, n.info: discard
+    skip n
+
+proc stripAnalysisFactsInto(dest: var TokenBuf; n: var Cursor;
+                            aliased: HashSet[SymId]) =
   if n.isTagLit:
     if n.finalIrKind in {KillV, UnknownV}:
       skip n
+    elif n.symKind in {VarY, LetY, CursorY, ResultY, PatternvarY, ParamY} and
+        n.childCursor.kind == SymbolDef:
+      # (`(cursor)` is also a pragma, which declares nothing)
+      copyInto dest, n:
+        let marked = n.symId in aliased
+        dest.takeTree n # name
+        if n.hasMore: dest.takeTree n # export marker
+        if n.hasMore:
+          if marked: addAliased dest, n
+          else: dest.takeTree n
+        while n.hasMore:
+          stripAnalysisFactsInto dest, n, aliased
     else:
       copyInto dest, n:
         while n.hasMore:
-          stripAnalysisFactsInto dest, n
+          stripAnalysisFactsInto dest, n, aliased
   else:
     dest.takeTree n
 
-proc stripAnalysisFacts*(buf: sink TokenBuf): TokenBuf =
+proc stripAnalysisFacts*(buf: sink TokenBuf; aliased: HashSet[SymId]): TokenBuf =
   ## Remove the prover's `(kill …)` and `(unknown …)` facts from a lowered
-  ## module; the backend derives destruction from the `scope` tags.
+  ## module; the backend derives destruction from the `scope` tags. The
+  ## locals and parameters in `aliased` are declared `(aliased)`
+  ## (`aliasing.collectEscaped`).
   var n = beginRead(buf)
   result = createTokenBuf(buf.len)
   while n.hasMore:
-    stripAnalysisFactsInto result, n
+    stripAnalysisFactsInto result, n, aliased
 
 proc toFinalIr*(pass: var Pass; analysisFacts = true) =
   ## `analysisFacts`: see `Context.analysisFacts`.
