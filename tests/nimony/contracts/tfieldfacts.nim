@@ -90,6 +90,52 @@ proc storePart(s: var Counted; i: int) =
     s.a[i].thing = 1
     inc s.a[i].thing
 
+proc storeInLoop(s: var Counted) =        # ... also on the next iteration
+  if s.n > 0:
+    for j in 0..1:
+      s.a[s.n - 1] = Hit(thing: j)
+      s.a[s.n - 1].thing = j + 5
+
+# A `func` writes nothing but what it is handed: in a loop, the other fields of
+# the variable keep their facts.
+func setTo(x: var int; y: int) = x = y
+
+proc loopFuncArg(t: var Outer): int =
+  result = 0
+  if t.n >= 0 and t.n < 3:
+    for i in 0..1:
+      result = result + things[t.n]
+      setTo(t.inner.thing, i)
+
+# ... and a `proc` cannot write an owned variable it is not handed.
+proc bump(h: var Hit) = inc h.thing
+
+proc loopOwnedSeq(): int =
+  var hits = @[Hit(thing: 1), Hit(thing: 2)]
+  for i in 0 ..< hits.len: bump(hits[i])
+  result = 0
+  for h in hits: result = result + h.thing
+
+# A write to an element of a `seq` leaves its length alone.
+proc keepsLen(s: var seq[int]) =
+  for i in 1 ..< s.len:
+    swap s[i-1], s[i]
+    inc s[i]
+
+# An element passed by value is not written, also when a routine value is called.
+func total(s: seq[int]): int =
+  result = 0
+  for x in s: result = result + x
+
+proc viaCallback(cb: proc (x: int): int {.nimcall.}): int =
+  var s = @[1, 1]
+  result = 0
+  if s.len > 0 and total(s) >= 0 and total(s) < 3:
+    for i in 0..1:
+      result = result + things[total(s)] + cb(s[0])
+
+proc twice(x: int): int = x * 2
+
 let h = viaLocal(1.0)
 if h.thing != -1:
   echo use(h)
@@ -103,3 +149,11 @@ var counted = Counted(n: 3)
 storePart(counted, 2)
 storePart(counted, 3)
 echo counted.a[2].thing, " ", counted.a[3].thing
+storeInLoop(counted)
+echo counted.a[2].thing
+var looped = Outer(n: 1)
+echo loopFuncArg(looped), " ", loopOwnedSeq()
+var ints = @[5, 1, 2]
+keepsLen(ints)
+for x in ints: echo x
+echo viaCallback(twice)

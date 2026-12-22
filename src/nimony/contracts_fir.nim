@@ -181,6 +181,8 @@ type
                                        # before the traversal declares them
     borrowedParams: HashSet[SymId]     # its `var`, `out` and `lent`
                                        # parameters: shared
+    nodestroy: bool                    # a `.nodestroy` routine: no assignment
+                                       # and no scope exit in it runs a hook
     destroysAtExit: bool               # a local whose `=destroy` is a barrier
                                        # was declared: `return` runs it
     fins: seq[LoopWrites]              # what the `fin`s a `return` here
@@ -264,8 +266,8 @@ type
       ## take them back.
     prescanning: bool
       ## True while `scanLoopWrites` walks a loop body ahead of its traversal.
-      ## The body's own locals are not registered with the type cache yet, so
-      ## nothing may ask for a type during it.
+      ## The scan registers the body's own locals with the type cache as it
+      ## meets them: only what comes before may be asked for its type.
     declaredRange: Table[VarId, RangeBounds]
       ## The bounds a location's `range` type states. Unlike a flow fact this
       ## can never go stale — every write to the location owes the range in
@@ -591,8 +593,8 @@ proc writtenRoot(c: var FirContext; n: Cursor): SymId =
   ## locations derived from it — following `x.36` in `move(x.36)`, a temp for
   ## `x[j+1]`, would forget `x.len`. Behind a dereference there is no root, and
   ## the target of a call result is `varResultRoot`'s to find. Asks no type, so
-  ## it serves the loop pre-scan too, which runs before the body's locals are
-  ## declared.
+  ## it serves the loop pre-scan too, which knows the body's locals only once it
+  ## has met them.
   var r = n
   var guard = 0
   while not r.isSymbol and guard < 64:
@@ -1187,7 +1189,8 @@ proc valueBounds(c: var FirContext; n: Cursor; lo, hi: var xint; depth = 0;
 # a `func` in Nimony "does not access global or thread-local variables and does
 # not call any routine that has side effects" (doc/language.md), so its value is
 # a function of its argument alone, and the argument's root is what a write
-# invalidates.
+# invalidates. An argument that leads to other storage, through a `ref` say,
+# makes the call no location (`reachesPointer`).
 
 const
   FirstDerivedVarId = -2
@@ -1331,9 +1334,8 @@ proc invalidateDerivedFrom(c: var FirContext; root: SymId) =
       projectOut(c.facts, VarId(FirstDerivedVarId - i))
 
 func isElementWrite(n: Cursor): bool {.inline.} =
-  ## A write to one element of an array or of a pointer's target: it changes
-  ## that element and nothing else. No derived location is keyed through an
-  ## element, so none can be its target.
+  ## A write to one element of an array or of a pointer's target. No derived
+  ## location is keyed through an element, so none can be its target.
   n.exprKind in {ArratX, PatX, AtX}
 
 func keyUnder(derived, written: string): bool =
@@ -1466,7 +1468,34 @@ proc forgetShared(c: var FirContext; spared: openArray[SymId] = []) =
       projectOut(c.facts, v)
 
 proc destroyIsBarrier(c: var FirContext; kind: SymKind; typ: Cursor): bool {.inline.} =
-  kind in {VarY, LetY} and destroyHasSideEffect(c.lifter[], typ)
+  kind in {VarY, LetY} and not c.p.nodestroy and destroyHasSideEffect(c.lifter[], typ)
+
+proc storedRootOf(c: var FirContext; dest: Cursor): WrittenRoot =
+  ## `writtenRootOf` for an assignment to `dest`, which destroys the old value:
+  ## a `=destroy` that is no `func` can write any location, `dest` included.
+  if not c.p.nodestroy and
+      destroyHasSideEffect(c.lifter[], getType(c.typeCache, dest), exact = true):
+    result = WrittenRoot(sym: NoSymId, barrier: true)
+  else:
+    result = writtenRootOf(c.typeCache, dest, c.p.aliasInits)
+
+proc storesByHook(c: var FirContext; n: Cursor): bool =
+  ## Does the assignment, declaration, `return` or constructor `n` copy a value
+  ## it stores by a hook that is a barrier?
+  if c.p.nodestroy: return false
+  var value = default(Cursor)
+  case n.stmtKind
+  of AsgnS:
+    value = n.childCursor
+    skip value
+  of RetS:
+    value = n.childCursor
+  of VarS, LetS, ResultS, GvarS, GletS, TvarS, TletS:
+    value = asLocal(n).val
+  else:
+    if n.exprKind in {OconstrX, NewobjX, NewrefX, AconstrX, TupconstrX}: value = n
+  result = not cursorIsNil(value) and not value.isDotToken and
+    copyIsBarrier(c.typeCache, c.lifter[], value)
 
 proc killIsBarrier(c: var FirContext; kill: Cursor): bool =
   ## Does a local the `(kill …)` ends die by a `=destroy` that is a barrier?
@@ -1480,14 +1509,65 @@ proc killIsBarrier(c: var FirContext; kill: Cursor): bool =
         if destroyIsBarrier(c, li.kind, li.typ): result = true
       skip r
 
-proc isKeyableCall(fnSym: SymId): bool =
+proc reachesPointer(c: var FirContext; typ: Cursor; seen: var seq[SymId]): bool =
+  ## Does a value of type `typ` lead to storage that is not part of it, through
+  ## a `ref`, a pointer or a view? A `string` and a `seq` do not: they have value
+  ## semantics, so only what the elements lead to counts. No other type tells
+  ## whether it owns what its `ptr` points to.
+  ## Generous: `true` for whatever is not understood, which an imported object
+  ## is: its fields need not all be declared.
+  let t = skipModifier(typ)
+  if t.isSymbol:
+    if t.symId in seen or isStringType(t): return false
+    seen.add t.symId
+    var decl = default(Cursor)
+    if c.moduleTypes.hasKey(t.symId):
+      decl = c.moduleTypes.getOrQuit(t.symId)
+    else:
+      let d = tryLoadSym(t.symId)
+      if d.status != LacksNothing or d.decl.symKind != TypeY: return true
+      decl = d.decl
+    let td = asTypeDecl(decl)
+    if td.typevars.typeKind == InvokeT:
+      var head = sub(td.typevars)
+      if head.symId == pool.symId(SeqHeadName):
+        skip head
+        return reachesPointer(c, head, seen)
+    let imported = hasPragma(td.pragmas, ImportcP) or
+      hasPragma(td.pragmas, ImportcppP) or hasPragma(td.pragmas, ImportjsP)
+    return td.isGeneric or hasRtti(td.pragmas) or
+      (imported and td.body.typeKind == ObjectT) or
+      reachesPointer(c, td.body, seen)
+  case t.typeKind
+  of IntT, UIntT, FloatT, BoolT, CharT, EnumT, HoleyEnumT, AnumT, SetT, RangetypeT, VoidT:
+    result = false
+  of ArrayT, UarrayT, DistinctT:
+    result = reachesPointer(c, t.childCursor, seen)
+  of TupleT:
+    result = false
+    var f = sub(t)
+    while f.hasMore and not result:
+      result = reachesPointer(c, getTupleFieldType(f), seen)
+      skip f
+  of ObjectT:
+    var f = sub(t)
+    result = not f.isDotToken and reachesPointer(c, f, seen)
+    skip f
+    var iter = initObjFieldIter()
+    while not result and nextField(iter, f):
+      result = reachesPointer(c, takeLocal(f, SkipFinalParRi).typ, seen)
+  else:
+    result = true
+
+proc isKeyableCall(c: var FirContext; fnSym: SymId): bool =
   ## May a call to `fnSym` stand for a location of its own?
   ##
-  ## Two conditions. It must be side-effect free, which in Nimony means it
+  ## Three conditions. It must be side-effect free, which in Nimony means it
   ## "does not access global or thread-local variables and does not call any
   ## routine that has side effects" (doc/language.md) — that is what makes its
-  ## value a function of its argument alone, so that invalidating the argument's
-  ## root invalidates the call. And it must return an integer, which keeps this
+  ## value a function of its argument alone. The argument must not lead to
+  ## storage outside of it (`reachesPointer`), so that invalidating its root
+  ## invalidates the call. And it must return an integer, which keeps this
   ## escape hatch to the arithmetic facts it exists for (`len`) instead of
   ## quietly asserting that two calls returning fresh objects are the same
   ## object.
@@ -1498,8 +1578,11 @@ proc isKeyableCall(fnSym: SymId): bool =
   if cursorIsNil(r.pragmas) or cursorIsNil(r.retType): return false
   if r.retType.typeKind notin {IT, UT}: return false
   if hasPragma(r.pragmas, SideEffectP): return false
-  if hasPragma(r.pragmas, NoSideEffectP): return true
-  result = r.kind in {FuncY, ConverterY}
+  if not hasPragma(r.pragmas, NoSideEffectP) and r.kind notin {FuncY, ConverterY}: return false
+  var p = sub(r.params)
+  let typ = takeLocal(p, SkipFinalParRi).typ
+  var seen: seq[SymId] = @[]
+  result = not reachesPointer(c, typ, seen)
 
 proc bodyOfRequires*(s: SymId): SymId =
   ## The guard-free body of a routine split on its `.requires`. A fixed naming
@@ -1711,7 +1794,7 @@ proc locationKey(c: var FirContext; n: Cursor; subst: Table[SymId, Cursor];
       var inner = initTable[SymId, Cursor]()
       inner[acc.param] = callerArg(c, arg, subst, abuf)
       return locationKey(c, accessorValue(acc, vbuf), inner, root, key, steps, depth+1)
-    if not isKeyableCall(fnSym): return false
+    if not isKeyableCall(c, fnSym): return false
     if not locationKey(c, arg, subst, root, key, steps, depth+1): return false
     key = "c" & $uint32(fnSym) & "(" & key & ")"
     inc steps
@@ -1727,22 +1810,69 @@ proc locationKey(c: var FirContext; n: Cursor; subst: Table[SymId, Cursor];
   else:
     result = false
 
-proc invalidateWrittenPath(c: var FirContext; dest: Cursor; root: SymId) =
-  ## A write to the location `dest`, rooted at `root`: what lies under it goes
-  ## stale, its siblings do not — `a.trunc = true` says nothing about `a.nd`.
+proc staleAfter(c: var FirContext; dest: Cursor; root: SymId): seq[VarId] =
+  ## The derived locations a write to the location `dest`, rooted at `root`,
+  ## may change: what lies under it, not its siblings — `a.trunc = true` says
+  ## nothing about `a.nd`.
   var r = NoSymId
   var key = ""
   var steps = 0
   let noSubst = initTable[SymId, Cursor]()
-  if locationKey(c, storedLocation(c, dest), noSubst, r, key, steps, 0) and
-      r == root and steps > 0:
-    for i in 0 ..< c.derivedRoots.len:
-      if c.derivedRoots[i] == root and keyUnder(c.derivedKeys[i], key):
-        # projected, not dropped: `let L = s.len - 1; s.len = L` must still
-        # relate `L` to what `s.len` was
-        projectOut(c.facts, VarId(FirstDerivedVarId - i))
-  else:
-    invalidateDerivedFrom(c, root)
+  # A loop's pre-scan registers the body's locals as it meets them: the type of
+  # a path rooted at one it has not met cannot be asked for.
+  let precise = localInfoOf(c, root).kind != NoSym and
+    locationKey(c, storedLocation(c, dest), noSubst, r, key, steps, 0) and
+    r == root and steps > 0
+  result = @[]
+  for i in 0 ..< c.derivedRoots.len:
+    if c.derivedRoots[i] == root and (not precise or keyUnder(c.derivedKeys[i], key)):
+      result.add VarId(FirstDerivedVarId - i)
+
+proc staleThroughCalls(c: var FirContext; loc: Cursor): seq[VarId] =
+  ## The derived locations a write to `loc` may change in the variables a call
+  ## took `loc` from, mostly for an inline temp: `s[i]` of a `seq`, or
+  ## `toOpenArray(s.a)`. What is computed from the first argument goes stale.
+  ## Its own fields, `s.len` above all, do not, unless the callee takes it as
+  ## `var` and so may return one of them.
+  result = @[]
+  let noSubst = initTable[SymId, Cursor]()
+  var r = loc
+  var guard = 0
+  while guard < 64:
+    inc guard
+    if r.isSymbol and c.p.aliasInits.hasKey(r.symId):
+      r = c.p.aliasInits.getOrQuit(r.symId)
+    elif r.exprKind in {DotX, TupatX, ArratX, AtX, HaddrX, HderefX}:
+      r = r.childCursor
+    elif r.exprKind in ConvKinds:
+      r = r.childCursor
+      skip r # type
+    elif r.exprKind == BaseobjX:
+      r = r.childCursor
+      skip r # type
+      skip r # intlit
+    elif r.exprKind in CallKinds:
+      let keepsFields = resultOutsideFirstArg(c.typeCache, r)
+      r = r.childCursor
+      skip r # the callee
+      if not r.hasMore: return
+      var argRoot = NoSymId
+      var key = ""
+      var steps = 0
+      let isPath = locationKey(c, r, noSubst, argRoot, key, steps, 0)
+      key.add '.'
+      let root = writtenRoot(c, r)
+      if root != NoSymId:
+        for v in staleAfter(c, r, root):
+          let isField = c.derivedKeys[FirstDerivedVarId - int(v)].startsWith(key)
+          if not (keepsFields and isPath and isField): result.add v
+    else:
+      return
+
+proc invalidateWrittenPath(c: var FirContext; dest: Cursor; root: SymId) =
+  # projected, not dropped: `let L = s.len - 1; s.len = L` must still
+  # relate `L` to what `s.len` was
+  for v in staleAfter(c, dest, root): projectOut(c.facts, v)
 
 proc noteDeclaredRange(c: var FirContext; v: VarId; typ: Cursor) =
   if v == InvalidVarId or v == VarId(0) or c.declaredRange.hasKey(v): return
@@ -4525,6 +4655,9 @@ proc traverseExpr(c: var FirContext; pc: var Cursor; call: var CallContext) =
         traverseExpr c, pc, call
   else:
     inc pc  # ParRi/close (classic) or stray suffix (nifcore)
+  if not c.rereading and (storesByHook(c, start) or
+      start.exprKind == DupX and isBarrierHookCall(c.typeCache, c.lifter[], start)):
+    forgetShared(c)
   if c.p.lentTemps.len > 0: readTemps c, start
 
 type
@@ -4672,7 +4805,25 @@ proc checkMovedOut(c: var FirContext; value: Cursor; action: string;
     if not isTrivial(c.lifter[], typ): # a bitwise copy moves nothing
       checkBorrowConflict(c, value, value.info, action, temps, held)
 
-proc analyseCallArgs(c: var FirContext; n: var Cursor; call: var CallContext) =
+proc copiedByHook(c: var FirContext; param: Local; arg: Cursor): bool =
+  ## Is `arg` copied or moved into the `sink` parameter `param` by a barrier?
+  param.typ.typeKind == SinkT and not c.p.nodestroy and not c.rereading and
+    copyIsBarrier(c.typeCache, c.lifter[], arg)
+
+proc lastCopiedArg(c: var FirContext; args, params: Cursor): int =
+  ## The position of the last argument `copiedByHook`, -1 if there is none.
+  result = -1
+  var arg = args
+  var formal = params
+  var i = 0
+  while arg.hasMore and formal.hasMore:
+    if copiedByHook(c, takeLocal(formal, SkipFinalParRi), arg): result = i
+    skip arg
+    inc i
+
+proc analyseCallArgs(c: var FirContext; n: var Cursor; call: var CallContext;
+                     named: openArray[SymId]) =
+  ## `named`: the variables the call writes by name (`isBarrierCall`).
   let callCursor = n
   let tt = getType(c.typeCache, n)
   var fnType = skipProcTypeToParams(tt)
@@ -4701,8 +4852,15 @@ proc analyseCallArgs(c: var FirContext; n: var Cursor; call: var CallContext) =
   var mutatedRoots: seq[SymId] = @[]
   var viewRoots: seq[SymId] = @[]
   var mutatesUnknown = false
+  var mutatedArgs: seq[Cursor] = @[]
   var heldTemps: seq[SymId] = @[] # `lent` temps an earlier argument passes on
+  let lastCopied = lastCopiedArg(c, args, fnType)
+  var argPos = 0
   while n.hasMore:
+    # the copies for the `sink` parameters are made before the call reads the
+    # other arguments
+    if argPos < lastCopied: forgetShared(c)
+    inc argPos
     if not fnType.hasMore:
       # All formal params consumed but args remain (e.g. varargs that were
       # consumed without a matching VarargsT param, or similar edge cases).
@@ -4744,6 +4902,7 @@ proc analyseCallArgs(c: var FirContext; n: var Cursor; call: var CallContext) =
     # whatever was known about `s`. The formal parameter is right here, so
     # judge by it rather than by the shape of the argument.
     if pk in {MutT, OutT}:
+      mutatedArgs.add n
       let root = writtenRoot(c, n)
       let argSym = extractSymId(n)
       if argSym != NoSymId:
@@ -4791,7 +4950,9 @@ proc analyseCallArgs(c: var FirContext; n: var Cursor; call: var CallContext) =
     let syncRoot = if isSync and pk in {MutT, OutT, PtrT, PointerT}: sharedRootPos(c, n)
                    else: -1
     if syncRoot >= 0: c.syncArgs.incl syncRoot
+    let arg = n
     traverseExpr c, n, call
+    if copiedByHook(c, param, arg): forgetShared(c)
     if syncRoot >= 0: c.syncArgs.excl syncRoot
   if needsBorrowCheck and not c.features.contains(LenientAliasingFeature):
     borrowCheckForCall c, args, modes
@@ -4851,6 +5012,14 @@ proc analyseCallArgs(c: var FirContext; n: var Cursor; call: var CallContext) =
       invalidateDerivedFrom(c, root)
   if mutatesUnknown:
     invalidateAllDerived(c)
+  for arg in mutatedArgs:
+    for v in staleThroughCalls(c, arg): projectOut(c.facts, v)
+  # An argument that is an inline temp is a root of its own above, but the
+  # callee can write the rest of the shared variable it lies in, as in
+  # `scanLoopWrites`.
+  if not c.rereading and isBarrierCallee(c.typeCache, callCursor):
+    for s in named:
+      if s notin viewRoots and isShared(c, s): invalidateDerivedFrom(c, s)
   for root in viewRoots:
     invalidateViewElements(c, root)
   for root in viewRoots: call.views.add root
@@ -4875,7 +5044,8 @@ proc analyseCall(c: var FirContext; n: var Cursor; call: var CallContext) =
   # no exit, exactly as a `raise`/`return` would.
   var isNoReturn = false
   var named: seq[SymId] = @[]
-  let barrier = isBarrierCall(c.typeCache, n, c.p.aliasInits, named)
+  let barrier = isBarrierCall(c.typeCache, c.lifter[], n, c.p.aliasInits, named,
+                              copies = not c.p.nodestroy)
   n.into: # call instruction
     block:
       var pragmas = skipProcTypeToParams(getType(c.typeCache, n))
@@ -4883,7 +5053,7 @@ proc analyseCall(c: var FirContext; n: var Cursor; call: var CallContext) =
         skip pragmas # params
         skip pragmas # return type
         isNoReturn = hasPragma(pragmas, NoreturnP)
-    analyseCallArgs(c, n, call)
+    analyseCallArgs(c, n, call, named)
   if barrier and not c.rereading: forgetShared(c, named)
   if isNoReturn:
     c.p.tr.live = false
@@ -5209,17 +5379,16 @@ proc invalidateStoreTo(c: var FirContext; n: Cursor) =
       invalidateStoreTo(c, e)
       skip e
     return
+  for v in staleThroughCalls(c, n): projectOut(c.facts, v)
   let destRoot = writtenRoot(c, n)
   let viaResult = varResultRoot(c, n)
   if viaResult != NoSymId:
     invalidateFactsAbout(c.facts, getVarId(c, viaResult))
     invalidateDerivedFrom(c, viaResult)
-  elif isElementWrite(n):
-    discard
   elif destRoot != NoSymId:
     invalidateFactsAbout(c.facts, getVarId(c, destRoot))
     invalidateWrittenPath(c, n, destRoot)
-  else:
+  elif not isElementWrite(n):
     invalidateAllDerived(c)
 
 proc checkLetStore(c: var FirContext; symId: SymId; info: NifLineInfo) =
@@ -5268,7 +5437,7 @@ proc storeValue(c: var FirContext; n: var Cursor; valueStart, valueFacts, rhs: C
   checkEscapingBorrow(c, valueStart, locRootSym(c, n))
   # A write to a shared variable or through a pointer is a barrier, once the
   # destination itself is accounted for.
-  let written = writtenRootOf(c.typeCache, n, c.p.aliasInits)
+  let written = storedRootOf(c, n)
 
   # Now handle the destination (a Symbol; the NJVL `(v symId version)` form
   # is no longer produced, see the `VV` branch of `traverseStmt`)
@@ -5311,6 +5480,7 @@ proc storeValue(c: var FirContext; n: var Cursor; valueStart, valueFacts, rhs: C
     # Overwriting the variable invalidates every location derived from it:
     # after `s = other`, nothing is known about `s.len` any more.
     invalidateDerivedFrom(c, symId)
+    for v in staleThroughCalls(c, n): projectOut(c.facts, v)
 
     # Check for not-nil type match
     let expected = storeTargetType(c, n)
@@ -5620,8 +5790,8 @@ proc preservedByEnsures(c: var FirContext; call: Cursor): seq[VarId] =
   var fn = call
   fn = sub(fn)
   # A declared routine, read from its declaration: this runs as the loop is
-  # pre-scanned, before the locals of the body are known to the type cache, and
-  # only a declared routine carries an `.ensures` anyway.
+  # pre-scanned, when a local of the body may not be known to the type cache yet,
+  # and only a declared routine carries an `.ensures` anyway.
   var fnType = default(Cursor)
   let fnSym = extractSymId(fn)
   if fnSym != NoSymId:
@@ -5709,27 +5879,15 @@ proc noteWriteTo(c: var FirContext; w: var LoopWrites; dest: Cursor; value: Curs
       noteWriteTo(c, w, e, default(Cursor))
       skip e
     return
-  if isElementWrite(dest): return
+  for v in staleThroughCalls(c, dest):
+    if v notin w.preserved: noteWrite(w, v, ivUnknown)
   let root = writtenRoot(c, dest)
   if root == NoSymId:
-    w.opaque = true
+    if not isElementWrite(dest): w.opaque = true
     return
   let loc = plainLocationVarId(c, dest)
-  # The pre-scan runs before the body's locals are registered: the type of a
-  # path rooted at one of them cannot be asked for yet, so such a write stays
-  # coarse.
-  if loc != InvalidVarId and dest.exprKind == DotX and
-     getLocalInfo(c.typeCache, root).kind != NoSym and
-     storedLocation(c, dest) == dest:
-    # the `invalidateWrittenPath` rule: what lies under the field, not its siblings
-    let destKey = c.derivedKeys[FirstDerivedVarId - int(loc)]
-    for i in 0 ..< c.derivedRoots.len:
-      let v = VarId(FirstDerivedVarId - i)
-      if c.derivedRoots[i] == root and v != loc and v notin w.preserved and
-         keyUnder(c.derivedKeys[i], destKey):
-        noteWrite(w, v, ivUnknown)
-  else:
-    noteDerivedOf(c, w, root, loc)
+  for v in staleAfter(c, dest, root):
+    if v != loc and v notin w.preserved: noteWrite(w, v, ivUnknown)
   if loc == InvalidVarId:
     noteWrite(w, getVarId(c, root), ivUnknown)
     return
@@ -5751,7 +5909,7 @@ func noteBarrier(w: var LoopWrites; named: openArray[SymId]) =
       w.namedBy.mgetOrPut(s, 0) += 1
 
 proc noteStoreBarrier(c: var FirContext; w: var LoopWrites; dest: Cursor) =
-  let written = writtenRootOf(c.typeCache, dest, c.p.aliasInits)
+  let written = storedRootOf(c, dest)
   if written.barrier: noteBarrier(w, [written.sym])
 
 proc scanLoopWrites(c: var FirContext; n: var Cursor; w: var LoopWrites) =
@@ -5763,6 +5921,14 @@ proc scanLoopWrites(c: var FirContext; n: var Cursor; w: var LoopWrites) =
     skip n
     return
   if n.stmtKind == YldS: noteBarrier(w, []) # runs the caller's loop body
+  if isBarrierHookCall(c.typeCache, c.lifter[], n): noteBarrier(w, [])
+  if storesByHook(c, n): noteBarrier(w, [])
+  if isRoutine(n.symKind):
+    let r = asRoutine(n)
+    if r.kind in {TemplateY, MacroY} or r.isGeneric:
+      skip n # only an expansion or an instance runs, and it is scanned itself
+      return
+    c.typeCache.registerParams(r.name.symId, n, r.params)
   if n.stmtKind in {IncS, DecS}:
     # `inc x, y` writes `x = x + y`: a step whose direction the value tells
     let start = n
@@ -5817,9 +5983,10 @@ proc scanLoopWrites(c: var FirContext; n: var Cursor; w: var LoopWrites) =
     return
   if n.exprKind in CallKinds:
     w.preserved.setLen 0
-    block:
-      var named: seq[SymId] = @[]
-      if isBarrierCall(c.typeCache, n, c.p.aliasInits, named): noteBarrier(w, named)
+    var named: seq[SymId] = @[]
+    if isBarrierCall(c.typeCache, c.lifter[], n, c.p.aliasInits, named,
+                     copies = not c.p.nodestroy):
+      noteBarrier(w, named)
     var stepLoc = InvalidVarId
     var delta = createNaN()
     var mayWrap = false
@@ -5834,10 +6001,15 @@ proc scanLoopWrites(c: var FirContext; n: var Cursor; w: var LoopWrites) =
     fnOf = sub(fnOf)
     var params = default(Cursor)
     let fnSym = extractSymId(fnOf)
+    var isIter = false
     if fnSym != NoSymId:
       let routine = tryLoadSym(fnSym)
       if routine.status == LacksNothing and isRoutine(routine.decl.symKind):
         params = asRoutine(routine.decl).params
+        isIter = routine.decl.symKind == IteratorY
+    if cursorIsNil(params) and localInfoOf(c, locRootSym(c, fnOf)).kind != NoSym:
+      # a routine value: its type tells which arguments are `var`
+      params = skipProcTypeToParams(getType(c.typeCache, fnOf))
     # A `var`/`out` argument that is already a location takes no `(haddr …)`
     # and so gets no `(unknown …)` — see `analyseCallArgs`. Judged by the
     # formal parameter where the callee is known: a `var openArray` passed on
@@ -5870,13 +6042,25 @@ proc scanLoopWrites(c: var FirContext; n: var Cursor; w: var LoopWrites) =
         if not cursorIsNil(info.typ) and info.typ.typeKind in {MutT, OutT}:
           noteWrite(w, getVarId(c, sym), ivUnknown)
           noteDerivedOf(c, w, sym, InvalidVarId)
+      if isIter and r.exprKind == HaddrX:
+        # no `(unknown …)` follows the call of a `for`
+        noteWriteTo(c, w, r.childCursor, default(Cursor))
+      if writes:
+        for v in staleThroughCalls(c, r):
+          if v notin w.preserved: noteWrite(w, v, ivUnknown)
       skip r
+    # A callee that is a barrier can write the rest of a shared variable it is
+    # handed a part of, and the barrier spares the variable.
+    if isBarrierCallee(c.typeCache, fnOf):
+      for s in named:
+        if isShared(c, s): noteDerivedOf(c, w, s, InvalidVarId)
   elif isLocal(n.symKind):
     # A local declared inside the body is rebound every iteration.
     w.preserved.setLen 0
     let local = asLocal(n)
-    # Its `kill` is in the body too, but the scan does not know the local's
-    # type there: the declaration says whether it dies by a barrier.
+    c.typeCache.registerLocal(local.name.symId, n.symKind, local.typ)
+    # It may die by a jump out of its scope, which no `kill` shows: the
+    # declaration says whether that is a barrier.
     if destroyIsBarrier(c, n.symKind, local.typ): noteBarrier(w, [])
     if local.name.kind == SymbolDef:
       var lo = zero()
@@ -6046,7 +6230,9 @@ proc analyseLoopBody(c: var FirContext; n: var Cursor; iterBarrier = false;
       var w = initLoopWrites()
       var scan = n
       c.prescanning = true
+      c.typeCache.openScope() # for the locals the scan meets
       scanLoopWrites(c, scan, w)
+      c.typeCache.closeScope()
       c.prescanning = false
       for v in demoted:
         if w.kinds.hasKey(v): w.kinds[v] = ivUnknown
@@ -6169,7 +6355,8 @@ proc traverseFor(c: var FirContext; n: var Cursor) =
     if iter.isSymbol and c.p.aliasInits.hasKey(iter.symId):
       iter = c.p.aliasInits.getOrQuit(iter.symId)
     let iterBarrier = iter.exprKind notin CallKinds or
-      isBarrierCall(c.typeCache, iter, c.p.aliasInits, iterNamed)
+      isBarrierCall(c.typeCache, c.lifter[], iter, c.p.aliasInits, iterNamed,
+                    copies = not c.p.nodestroy)
     traverseExpr c, n, call
     var binders: seq[SymId] = @[]
     declareForVars c, n, firstArg, binders
@@ -6218,7 +6405,7 @@ proc traverseRet(c: var FirContext; n: var Cursor; call: var CallContext) =
   ## rewrote this to `result = value`), so it initializes `result` on this exit.
   let info = n.info
   # the locals still alive are destroyed on the way out, which no `kill` shows
-  if c.p.destroysAtExit: forgetShared(c)
+  if c.p.destroysAtExit or storesByHook(c, n): forgetShared(c)
   n.into:
     if n.isDotToken:
       verifyEnsuresPastFins c, (if c.p.resultSym != NoSymId: getVarId(c, c.p.resultSym) else: InvalidVarId), info, c.p.resultSym
@@ -6367,7 +6554,9 @@ proc scanWrites(c: var FirContext; n: Cursor; w: var LoopWrites) =
   var scan = n
   let wasPrescanning = c.prescanning
   c.prescanning = true
+  c.typeCache.openScope() # for the locals the scan meets
   scanLoopWrites(c, scan, w)
+  c.typeCache.closeScope()
   c.prescanning = wasPrescanning
   var written: seq[VarId] = @[]
   for v in w.kinds.keys: written.add v
@@ -6705,6 +6894,8 @@ proc traverseProc(c: var FirContext; n: var Cursor; nested: bool) =
       isExternProc = hasPragma(n, ImportcP) or hasPragma(n, ImportcppP) or
                      hasPragma(n, ImportjsP)
       isAsm = hasPragma(n, AssemblerP)
+      # an inline iterator's body gets the hooks of the routine it ends up in
+      c.p.nodestroy = decl.symKind != IteratorY and hasPragma(n, NodestroyP)
       isNoReturn = hasPragma(n, NoreturnP)
       ownContract = extractPragma(n, RequiresP)
       # An iterator's `.ensures` is about what it yields, not about an exit.
@@ -6968,11 +7159,15 @@ proc traverseStmt(c: var FirContext; n: var Cursor; call: var CallContext) =
           traverseExpr c, n, call
           while n.hasMore:
             traverseExpr c, n, call
+        if isBarrierHookCall(c.typeCache, c.lifter[], start): forgetShared(c)
       else:
         traverseExpr c, n, call
     else:
       # Unknown statement - skip it wholesale
       skip n
+  if start.stmtKind in {AsgnS, VarS, LetS, ResultS, GvarS, GletS, TvarS, TletS} and
+      storesByHook(c, start):
+    forgetShared(c)
   if c.p.lentTemps.len > 0: readTemps c, start
 
 proc traverseToplevel(c: var FirContext; n: var Cursor) =

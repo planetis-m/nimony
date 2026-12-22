@@ -80,7 +80,7 @@ proc r8borrowed(v: var int): int =  # R8: a write to a borrowed parameter
 type
   Holder = object
     a: array[4, Obj]
-    n: int
+    n, m: int
   Overlap {.union.} = object
     x, y: Holder
     t: tuple[h: Holder]
@@ -154,3 +154,206 @@ proc elemVarArg(): int =                  # the callee writes the sibling
     for i in 0..1:
       result = arr[h.n]
       clobberBoth(h.a[0].n, p)
+
+# In a loop, a `proc` handed a part of a shared variable may write the rest of
+# it, so a fact from before the loop does not reach the next iteration.
+proc loopVarField(): int =
+  var h = Holder(n: 1, m: 1)
+  let p = addr h
+  result = 0
+  if h.n >= 0 and h.n < 10:
+    for i in 0..1:
+      result = arr[h.n]
+      clobberBoth(h.m, p)
+
+proc clobberElem(x: var Obj; p: ptr Holder) =
+  x.n = 1
+  p.n = 1000000000
+
+proc loopVarElem(): int =
+  var h = Holder(n: 1)
+  let p = addr h
+  result = 0
+  if h.n >= 0 and h.n < 10:
+    for i in 0..1:
+      result = arr[h.n]
+      clobberElem(h.a[0], p)
+
+var objs = @[Obj(n: 1), Obj(n: 2)]
+proc dropObjs(x: var Obj) =
+  x.n = 1
+  objs = @[]
+
+proc loopSeqElem() =                      # the bound of a slice is read once
+  for i in 0 ..< objs.len: dropObjs(objs[i])
+
+proc seqElem(i: int): int =               # ... and outside of a loop
+  result = 0
+  if i >= 0 and i < objs.len:
+    dropObjs(objs[i])
+    result = objs[i].n
+
+# A store to a whole element is a write to the array as well.
+proc wholeElemOpaque(h: var Holder): int =
+  result = 0
+  if total(h) >= 0 and total(h) < 10:
+    h.a[0] = Obj(n: 1000000000)
+    result = arr[total(h)]
+
+proc wholeElemUnion(u: var Overlap): int =
+  result = 0
+  if u.y.n >= 0 and u.y.n < 10:
+    u.t.h.a[0] = Obj(n: 1000000000)
+    result = arr[u.y.n]
+
+proc wholeElemLoop(h: var Holder): int =
+  result = 0
+  if total(h) >= 0 and total(h) < 10:
+    for i in 0..1:
+      result = arr[total(h)]
+      h.a[0] = Obj(n: 1000000000)
+
+# An element of a `seq`, and an array passed as an `openArray`: a write to them
+# ends what is computed from the variable they are taken from.
+func sum(s: seq[int]): int =
+  result = 0
+  for x in s: result = result + x
+
+proc seqElemOpaque(s: var seq[int]): int =
+  result = 0
+  if s.len > 0 and sum(s) >= 0 and sum(s) < 10:
+    inc s[0], 1000000000
+    result = arr[sum(s)]
+
+proc seqElemLoop(s: var seq[int]): int =
+  result = 0
+  if s.len > 0 and sum(s) >= 0 and sum(s) < 10:
+    for i in 0..1:
+      result = arr[sum(s)]
+      swap s[0], result
+
+proc openArrayOpaque(h: var Holder): int =
+  result = 0
+  if total(h) >= 0 and total(h) < 10:
+    for x in mitems(h.a): x.n = 1000000000
+    result = arr[total(h)]
+
+type
+  Dist = distinct int
+  Sub = object of RootObj
+    n: int
+  Subsub = object of Sub
+
+func sumDist(s: seq[Dist]): int =
+  result = 0
+  for x in s: result = result + int(x)
+
+func sumSub(s: seq[Subsub]): int =
+  result = 0
+  for i in 0 ..< s.len: result = result + s[i].n
+
+func setSub(x: var Sub) = x.n = 1000000000
+
+proc seqElemConv(s: var seq[Dist]): int = # ... also handed over through a conversion
+  result = 0
+  if s.len > 0 and sumDist(s) >= 0 and sumDist(s) < 10:
+    inc int(s[0]), 1000000000
+    result = arr[sumDist(s)]
+
+proc seqElemBase(s: var seq[Subsub]): int =
+  result = 0
+  if s.len > 0 and sumSub(s) >= 0 and sumSub(s) < 10:
+    for i in 0..1:
+      result = arr[sumSub(s)]
+      setSub(s[0])
+
+iterator parts(h: var Holder): var int =
+  yield h.n
+  yield h.m
+
+proc loopVarIter(): int =                 # an iterator is handed the variable
+  var h = Holder(n: 1, m: 1)
+  result = 0
+  if h.n >= 0 and h.n < 10:
+    for i in 0..1:
+      result = arr[h.n]
+      for x in parts(h): x = 1000000000
+
+# What a `func` reads through a `ref` or a `ptr` is no fact about its argument.
+type
+  Cell = ref object
+    n: int
+  PtrBox = object
+    p: ptr int
+
+func readRef(r: Cell): int =
+  result = 0
+  result = r.n
+
+func readPtr(p: ptr int): int =
+  result = 0
+  result = p[]
+
+func readBox(b: PtrBox): int =
+  result = 0
+  result = b.p[]
+
+proc setCell(r: Cell) = r.n = 1000000000
+
+proc refCall(r: Cell): int =
+  result = 0
+  if readRef(r) >= 0 and readRef(r) < 10:
+    setCell(r)
+    result = arr[readRef(r)]
+
+proc ptrCall(a: int): int =               # the store names `x`, not `p`
+  var x = a
+  let p = addr x
+  result = 0
+  if readPtr(p) >= 0 and readPtr(p) < 10:
+    x = 1000000000
+    result = arr[readPtr(p)]
+
+proc ptrFieldCall(b: PtrBox): int =
+  result = 0
+  if readBox(b) >= 0 and readBox(b) < 10:
+    clobber()
+    result = arr[readBox(b)]
+
+type
+  Owner = object                          # nothing tells whether it owns `p`
+    p: nil ptr int
+  Imported {.importc: "div_t", header: "<stdlib.h>".} = object
+    quot: cint                            # C may have more fields
+
+proc `=destroy`(o: Owner) = discard
+proc `=wasMoved`(o: var Owner) = o.p = nil
+
+func readOwner(o: Owner): int =
+  result = 0
+  let p = o.p
+  if p != nil: result = p[]
+
+func readFirst(s: seq[Cell]): int =
+  result = 0
+  for c in items(s): result = c.n
+
+func readImported(x: Imported): cint {.importc.}
+
+proc ownerCall(o: Owner): int =
+  result = 0
+  if readOwner(o) >= 0 and readOwner(o) < 10:
+    clobber()
+    result = arr[readOwner(o)]
+
+proc nestedRefCall(s: seq[Cell]): int =
+  result = 0
+  if readFirst(s) >= 0 and readFirst(s) < 10:
+    clobber()
+    result = arr[readFirst(s)]
+
+proc importedCall(x: Imported): int =
+  result = 0
+  if readImported(x) >= 0 and readImported(x) < 10:
+    clobber()
+    result = arr[readImported(x)]
