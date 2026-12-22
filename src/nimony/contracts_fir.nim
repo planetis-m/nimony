@@ -1189,7 +1189,8 @@ proc valueBounds(c: var FirContext; n: Cursor; lo, hi: var xint; depth = 0;
 # a `func` in Nimony "does not access global or thread-local variables and does
 # not call any routine that has side effects" (doc/language.md), so its value is
 # a function of its argument alone, and the argument's root is what a write
-# invalidates.
+# invalidates. An argument that leads to other storage, through a `ref` say,
+# makes the call no location (`reachesPointer`).
 
 const
   FirstDerivedVarId = -2
@@ -1481,14 +1482,65 @@ proc killIsBarrier(c: var FirContext; kill: Cursor): bool =
         if destroyIsBarrier(c, li.kind, li.typ): result = true
       skip r
 
-proc isKeyableCall(fnSym: SymId): bool =
+proc reachesPointer(c: var FirContext; typ: Cursor; seen: var seq[SymId]): bool =
+  ## Does a value of type `typ` lead to storage that is not part of it, through
+  ## a `ref`, a pointer or a view? A `string` and a `seq` do not: they have value
+  ## semantics, so only what the elements lead to counts. No other type tells
+  ## whether it owns what its `ptr` points to.
+  ## Generous: `true` for whatever is not understood, which an imported object
+  ## is: its fields need not all be declared.
+  let t = skipModifier(typ)
+  if t.isSymbol:
+    if t.symId in seen or isStringType(t): return false
+    seen.add t.symId
+    var decl = default(Cursor)
+    if c.moduleTypes.hasKey(t.symId):
+      decl = c.moduleTypes.getOrQuit(t.symId)
+    else:
+      let d = tryLoadSym(t.symId)
+      if d.status != LacksNothing or d.decl.symKind != TypeY: return true
+      decl = d.decl
+    let td = asTypeDecl(decl)
+    if td.typevars.typeKind == InvokeT:
+      var head = sub(td.typevars)
+      if head.symId == pool.symId(SeqHeadName):
+        skip head
+        return reachesPointer(c, head, seen)
+    let imported = hasPragma(td.pragmas, ImportcP) or
+      hasPragma(td.pragmas, ImportcppP) or hasPragma(td.pragmas, ImportjsP)
+    return td.isGeneric or hasRtti(td.pragmas) or
+      (imported and td.body.typeKind == ObjectT) or
+      reachesPointer(c, td.body, seen)
+  case t.typeKind
+  of IntT, UIntT, FloatT, BoolT, CharT, EnumT, HoleyEnumT, AnumT, SetT, RangetypeT, VoidT:
+    result = false
+  of ArrayT, UarrayT, DistinctT:
+    result = reachesPointer(c, t.childCursor, seen)
+  of TupleT:
+    result = false
+    var f = sub(t)
+    while f.hasMore and not result:
+      result = reachesPointer(c, getTupleFieldType(f), seen)
+      skip f
+  of ObjectT:
+    var f = sub(t)
+    result = not f.isDotToken and reachesPointer(c, f, seen)
+    skip f
+    var iter = initObjFieldIter()
+    while not result and nextField(iter, f):
+      result = reachesPointer(c, takeLocal(f, SkipFinalParRi).typ, seen)
+  else:
+    result = true
+
+proc isKeyableCall(c: var FirContext; fnSym: SymId): bool =
   ## May a call to `fnSym` stand for a location of its own?
   ##
-  ## Two conditions. It must be side-effect free, which in Nimony means it
+  ## Three conditions. It must be side-effect free, which in Nimony means it
   ## "does not access global or thread-local variables and does not call any
   ## routine that has side effects" (doc/language.md) — that is what makes its
-  ## value a function of its argument alone, so that invalidating the argument's
-  ## root invalidates the call. And it must return an integer, which keeps this
+  ## value a function of its argument alone. The argument must not lead to
+  ## storage outside of it (`reachesPointer`), so that invalidating its root
+  ## invalidates the call. And it must return an integer, which keeps this
   ## escape hatch to the arithmetic facts it exists for (`len`) instead of
   ## quietly asserting that two calls returning fresh objects are the same
   ## object.
@@ -1499,8 +1551,11 @@ proc isKeyableCall(fnSym: SymId): bool =
   if cursorIsNil(r.pragmas) or cursorIsNil(r.retType): return false
   if r.retType.typeKind notin {IT, UT}: return false
   if hasPragma(r.pragmas, SideEffectP): return false
-  if hasPragma(r.pragmas, NoSideEffectP): return true
-  result = r.kind in {FuncY, ConverterY}
+  if not hasPragma(r.pragmas, NoSideEffectP) and r.kind notin {FuncY, ConverterY}: return false
+  var p = sub(r.params)
+  let typ = takeLocal(p, SkipFinalParRi).typ
+  var seen: seq[SymId] = @[]
+  result = not reachesPointer(c, typ, seen)
 
 proc bodyOfRequires*(s: SymId): SymId =
   ## The guard-free body of a routine split on its `.requires`. A fixed naming
@@ -1712,7 +1767,7 @@ proc locationKey(c: var FirContext; n: Cursor; subst: Table[SymId, Cursor];
       var inner = initTable[SymId, Cursor]()
       inner[acc.param] = callerArg(c, arg, subst, abuf)
       return locationKey(c, accessorValue(acc, vbuf), inner, root, key, steps, depth+1)
-    if not isKeyableCall(fnSym): return false
+    if not isKeyableCall(c, fnSym): return false
     if not locationKey(c, arg, subst, root, key, steps, depth+1): return false
     key = "c" & $uint32(fnSym) & "(" & key & ")"
     inc steps

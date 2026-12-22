@@ -278,3 +278,82 @@ proc loopVarIter(): int =                 # an iterator is handed the variable
     for i in 0..1:
       result = arr[h.n]
       for x in parts(h): x = 1000000000
+
+# What a `func` reads through a `ref` or a `ptr` is no fact about its argument.
+type
+  Cell = ref object
+    n: int
+  PtrBox = object
+    p: ptr int
+
+func readRef(r: Cell): int =
+  result = 0
+  result = r.n
+
+func readPtr(p: ptr int): int =
+  result = 0
+  result = p[]
+
+func readBox(b: PtrBox): int =
+  result = 0
+  result = b.p[]
+
+proc setCell(r: Cell) = r.n = 1000000000
+
+proc refCall(r: Cell): int =
+  result = 0
+  if readRef(r) >= 0 and readRef(r) < 10:
+    setCell(r)
+    result = arr[readRef(r)]
+
+proc ptrCall(a: int): int =               # the store names `x`, not `p`
+  var x = a
+  let p = addr x
+  result = 0
+  if readPtr(p) >= 0 and readPtr(p) < 10:
+    x = 1000000000
+    result = arr[readPtr(p)]
+
+proc ptrFieldCall(b: PtrBox): int =
+  result = 0
+  if readBox(b) >= 0 and readBox(b) < 10:
+    clobber()
+    result = arr[readBox(b)]
+
+type
+  Owner = object                          # nothing tells whether it owns `p`
+    p: nil ptr int
+  Imported {.importc: "div_t", header: "<stdlib.h>".} = object
+    quot: cint                            # C may have more fields
+
+proc `=destroy`(o: Owner) = discard
+proc `=wasMoved`(o: var Owner) = o.p = nil
+
+func readOwner(o: Owner): int =
+  result = 0
+  let p = o.p
+  if p != nil: result = p[]
+
+func readFirst(s: seq[Cell]): int =
+  result = 0
+  for c in items(s): result = c.n
+
+func readImported(x: Imported): cint {.importc.}
+
+proc ownerCall(o: Owner): int =
+  result = 0
+  if readOwner(o) >= 0 and readOwner(o) < 10:
+    clobber()
+    result = arr[readOwner(o)]
+
+proc nestedRefCall(s: seq[Cell]): int =
+  result = 0
+  if readFirst(s) >= 0 and readFirst(s) < 10:
+    clobber()
+    result = arr[readFirst(s)]
+
+proc importedCall(x: Imported): int =
+  result = 0
+  if readImported(x) >= 0 and readImported(x) < 10:
+    clobber()
+    result = arr[readImported(x)]
