@@ -153,6 +153,8 @@ type
                           ## to leave alone (`s.len == old(s.len)`); holds
                           ## for the `(unknown …)` that follows it too
     assumed: HashSet[VarId] ## stepped by a wrapping step taken as monotone
+    localTypes: Table[SymId, Cursor] ## of the locals the body declares, which
+                          ## the type cache does not know yet
     pendingStep: VarId    ## the `(unknown v)` a step call emits right after
                           ## itself is that call's own doing, not a second,
                           ## unclassified write
@@ -1743,6 +1745,47 @@ proc staleAfter(c: var FirContext; dest: Cursor; root: SymId): seq[VarId] =
   for i in 0 ..< c.derivedRoots.len:
     if c.derivedRoots[i] == root and (not precise or keyUnder(c.derivedKeys[i], key)):
       result.add VarId(FirstDerivedVarId - i)
+
+proc staleThroughCalls(c: var FirContext; loc: Cursor): seq[VarId] =
+  ## The derived locations a write to `loc` may change in the variables a call
+  ## took `loc` from, mostly for an inline temp: `s[i]` of a `seq`, or
+  ## `toOpenArray(s.a)`. What is computed from the first argument goes stale.
+  ## Its own fields, `s.len` above all, do not, unless the callee takes it as
+  ## `var` and so may return one of them.
+  result = @[]
+  let noSubst = initTable[SymId, Cursor]()
+  var r = loc
+  var guard = 0
+  while guard < 64:
+    inc guard
+    if r.isSymbol and c.p.aliasInits.hasKey(r.symId):
+      r = c.p.aliasInits.getOrQuit(r.symId)
+    elif r.exprKind in {DotX, TupatX, ArratX, AtX, HaddrX, HderefX}:
+      r = r.childCursor
+    elif r.exprKind in ConvKinds:
+      r = r.childCursor
+      skip r # type
+    elif r.exprKind == BaseobjX:
+      r = r.childCursor
+      skip r # type
+      skip r # intlit
+    elif r.exprKind in CallKinds:
+      let keepsFields = resultOutsideFirstArg(c.typeCache, r)
+      r = r.childCursor
+      skip r # the callee
+      if not r.hasMore: return
+      var argRoot = NoSymId
+      var key = ""
+      var steps = 0
+      let isPath = locationKey(c, r, noSubst, argRoot, key, steps, 0)
+      key.add '.'
+      let root = writtenRoot(c, r)
+      if root != NoSymId:
+        for v in staleAfter(c, r, root):
+          let isField = c.derivedKeys[FirstDerivedVarId - int(v)].startsWith(key)
+          if not (keepsFields and isPath and isField): result.add v
+    else:
+      return
 
 proc invalidateWrittenPath(c: var FirContext; dest: Cursor; root: SymId) =
   # projected, not dropped: `let L = s.len - 1; s.len = L` must still
@@ -4708,6 +4751,7 @@ proc analyseCallArgs(c: var FirContext; n: var Cursor; call: var CallContext;
   var mutatedRoots: seq[SymId] = @[]
   var viewRoots: seq[SymId] = @[]
   var mutatesUnknown = false
+  var mutatedArgs: seq[Cursor] = @[]
   var heldTemps: seq[SymId] = @[] # `lent` temps an earlier argument passes on
   while n.hasMore:
     if not fnType.hasMore:
@@ -4751,6 +4795,7 @@ proc analyseCallArgs(c: var FirContext; n: var Cursor; call: var CallContext;
     # whatever was known about `s`. The formal parameter is right here, so
     # judge by it rather than by the shape of the argument.
     if pk in {MutT, OutT}:
+      mutatedArgs.add n
       let root = writtenRoot(c, n)
       let argSym = extractSymId(n)
       if argSym != NoSymId:
@@ -4858,6 +4903,8 @@ proc analyseCallArgs(c: var FirContext; n: var Cursor; call: var CallContext;
       invalidateDerivedFrom(c, root)
   if mutatesUnknown:
     invalidateAllDerived(c)
+  for arg in mutatedArgs:
+    for v in staleThroughCalls(c, arg): projectOut(c.facts, v)
   # An argument that is an inline temp is a root of its own above, but the
   # callee can write the rest of the shared variable it lies in, as in
   # `scanLoopWrites`.
@@ -5222,6 +5269,7 @@ proc invalidateStoreTo(c: var FirContext; n: Cursor) =
       invalidateStoreTo(c, e)
       skip e
     return
+  for v in staleThroughCalls(c, n): projectOut(c.facts, v)
   let destRoot = writtenRoot(c, n)
   let viaResult = varResultRoot(c, n)
   if viaResult != NoSymId:
@@ -5322,6 +5370,7 @@ proc storeValue(c: var FirContext; n: var Cursor; valueStart, valueFacts, rhs: C
     # Overwriting the variable invalidates every location derived from it:
     # after `s = other`, nothing is known about `s.len` any more.
     invalidateDerivedFrom(c, symId)
+    for v in staleThroughCalls(c, n): projectOut(c.facts, v)
 
     # Check for not-nil type match
     let expected = storeTargetType(c, n)
@@ -5570,6 +5619,7 @@ proc traverseIte(c: var FirContext; n: var Cursor) =
 func initLoopWrites(): LoopWrites =
   LoopWrites(kinds: initTable[VarId, IvKind](), nonNeg: initHashSet[VarId](),
              namedBy: initTable[SymId, int](), assumed: initHashSet[VarId](),
+             localTypes: initTable[SymId, Cursor](),
              pendingStep: InvalidVarId)
 
 func joinIv(a, b: IvKind): IvKind =
@@ -5720,6 +5770,8 @@ proc noteWriteTo(c: var FirContext; w: var LoopWrites; dest: Cursor; value: Curs
       noteWriteTo(c, w, e, default(Cursor))
       skip e
     return
+  for v in staleThroughCalls(c, dest):
+    if v notin w.preserved: noteWrite(w, v, ivUnknown)
   let root = writtenRoot(c, dest)
   if root == NoSymId:
     if not isElementWrite(dest): w.opaque = true
@@ -5834,6 +5886,12 @@ proc scanLoopWrites(c: var FirContext; n: var Cursor; w: var LoopWrites) =
       let routine = tryLoadSym(fnSym)
       if routine.status == LacksNothing and isRoutine(routine.decl.symKind):
         params = asRoutine(routine.decl).params
+    if cursorIsNil(params):
+      # a routine value: its type tells which arguments are `var`
+      if w.localTypes.hasKey(fnSym):
+        params = skipProcTypeToParams(w.localTypes.getOrQuit(fnSym))
+      elif localInfoOf(c, locRootSym(c, fnOf)).kind != NoSym:
+        params = skipProcTypeToParams(getType(c.typeCache, fnOf))
     # A `var`/`out` argument that is already a location takes no `(haddr …)`
     # and so gets no `(unknown …)` — see `analyseCallArgs`. Judged by the
     # formal parameter where the callee is known: a `var openArray` passed on
@@ -5866,6 +5924,9 @@ proc scanLoopWrites(c: var FirContext; n: var Cursor; w: var LoopWrites) =
         if not cursorIsNil(info.typ) and info.typ.typeKind in {MutT, OutT}:
           noteWrite(w, getVarId(c, sym), ivUnknown)
           noteDerivedOf(c, w, sym, InvalidVarId)
+      if writes:
+        for v in staleThroughCalls(c, r):
+          if v notin w.preserved: noteWrite(w, v, ivUnknown)
       skip r
     # A callee that is a barrier can write the rest of a shared variable it is
     # handed a part of, and the barrier spares the variable.
@@ -5880,6 +5941,7 @@ proc scanLoopWrites(c: var FirContext; n: var Cursor; w: var LoopWrites) =
     # type there: the declaration says whether it dies by a barrier.
     if destroyIsBarrier(c, n.symKind, local.typ): noteBarrier(w, [])
     if local.name.kind == SymbolDef:
+      w.localTypes[local.name.symId] = local.typ
       var lo = zero()
       var hi = zero()
       if staticRangeBounds(local.typ, lo, hi) and lo >= zero():

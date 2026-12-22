@@ -212,3 +212,57 @@ proc wholeElemLoop(h: var Holder): int =
     for i in 0..1:
       result = arr[total(h)]
       h.a[0] = Obj(n: 1000000000)
+
+# An element of a `seq`, and an array passed as an `openArray`: a write to them
+# ends what is computed from the variable they are taken from.
+func sum(s: seq[int]): int =
+  result = 0
+  for x in s: result = result + x
+
+proc seqElemOpaque(s: var seq[int]): int =
+  result = 0
+  if s.len > 0 and sum(s) >= 0 and sum(s) < 10:
+    inc s[0], 1000000000
+    result = arr[sum(s)]
+
+proc seqElemLoop(s: var seq[int]): int =
+  result = 0
+  if s.len > 0 and sum(s) >= 0 and sum(s) < 10:
+    for i in 0..1:
+      result = arr[sum(s)]
+      swap s[0], result
+
+proc openArrayOpaque(h: var Holder): int =
+  result = 0
+  if total(h) >= 0 and total(h) < 10:
+    for x in mitems(h.a): x.n = 1000000000
+    result = arr[total(h)]
+
+type
+  Dist = distinct int
+  Sub = object of RootObj
+    n: int
+  Subsub = object of Sub
+
+func sumDist(s: seq[Dist]): int =
+  result = 0
+  for x in s: result = result + int(x)
+
+func sumSub(s: seq[Subsub]): int =
+  result = 0
+  for i in 0 ..< s.len: result = result + s[i].n
+
+func setSub(x: var Sub) = x.n = 1000000000
+
+proc seqElemConv(s: var seq[Dist]): int = # ... also handed over through a conversion
+  result = 0
+  if s.len > 0 and sumDist(s) >= 0 and sumDist(s) < 10:
+    inc int(s[0]), 1000000000
+    result = arr[sumDist(s)]
+
+proc seqElemBase(s: var seq[Subsub]): int =
+  result = 0
+  if s.len > 0 and sumSub(s) >= 0 and sumSub(s) < 10:
+    for i in 0..1:
+      result = arr[sumSub(s)]
+      setSub(s[0])
