@@ -29,6 +29,13 @@ proc addScaledPtr(dst, src: ptr UncheckedArray[float64]; n: int;
   for i in 0 ..< n:
     dst[i] = dst[i] + factor * src[i]
 
+# The sum reads the element after the store: it must see the new value.
+proc addAndSum[T, S](a: var openArray[T]; k: T): S {.untyped, noinline.} =
+  result = default(S)
+  for i in 0 ..< a.len:
+    a[i] = a[i] + k
+    result = result + S(a[i])
+
 # More vectors than one loop leaves registers for: four streams, their products,
 # and scalar floats that are live across the loop.
 proc dot4(a, b, c, d: seq[float32]; n: int): float32 {.noinline.} =
@@ -87,3 +94,6 @@ proc main =
 
 main()
 pressure()
+var f = [1.0'f64, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+var i = [1'i64, 1, 1, 1, 1, 1, 1, 1]
+echo addAndSum[float64, float64](f, 2.0), " ", addAndSum[int64, int64](i, 2'i64)
