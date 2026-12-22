@@ -22,7 +22,9 @@
 ## - a write through a `ptr`, a `ref` or a view;
 ## - a write to a global or a `var` parameter, which may be another name
 ##   of a different shared variable;
-## - the destruction of a local whose `=destroy` is not a `func`;
+## - the destruction of a value whose `=destroy` is not a `func`: when its
+##   local dies, when it is assigned to, or in a `func` that is handed it as
+##   `var`, `out` or `sink`, or by an explicit call of the hook;
 ## - a `yield`, where the caller's loop body runs.
 ##
 ## A barrier keeps what is known about the variables it writes by name: the
@@ -33,6 +35,7 @@ include ".." / lib / nifprelude
 include ".." / lib / compat2
 import ".." / lib / symparser
 import nimony_model, decls, programs, typenav, typeprops
+import ".." / hexer / lifter
 
 type
   WrittenRoot* = object
@@ -172,10 +175,46 @@ func isRvalueBase(loc: Cursor): bool =
     else:
       return true
 
-proc isBarrierCall*(tc: var TypeCache; call: Cursor; inits: Table[SymId, Cursor];
-                    named: var seq[SymId]): bool =
+proc explicitHook(n: Cursor; arg: var Cursor): set[AttachedOp] =
+  ## The hook that the source text calls by `n`, if it does, and its first
+  ## argument: a hook that the compiler generates has an expression kind, one
+  ## that is written, such as `seq`'s, is a routine.
+  arg = n.childCursor
+  result = case n.exprKind
+    of DestroyX: {attachedDestroy}
+    of WasmovedX: {attachedWasMoved}
+    of DupX: {attachedDup}
+    of CopyX: {attachedCopy}
+    of SinkhX: {attachedSink}
+    else: {}
+  if n.exprKind in CallKinds and arg.isSymbol:
+    case pool.symBasename(arg.symId)
+    of "=destroy": result = {attachedDestroy}
+    of "=wasMoved": result = {attachedWasMoved}
+    of "=dup": result = {attachedDup}
+    of "=copy": result = {attachedCopy}
+    of "=sink": result = {attachedSink}
+    else: discard
+    skip arg # fn
+  if not arg.hasMore: result = {}
+  elif arg.exprKind == HaddrX: inc arg
+
+proc isBarrierHookCall*(tc: var TypeCache; lifter: var LiftingCtx; n: Cursor): bool =
+  ## Is `n` the explicit call of a hook, and is that a barrier? The old value of
+  ## a `=copy` or `=sink` is destroyed too.
+  var arg = default(Cursor)
+  let ops = explicitHook(n, arg)
+  result = ops * {attachedDestroy, attachedCopy, attachedSink} != {} and
+    destroyHasSideEffect(lifter, skipModifier(getType(tc, arg)),
+                         exact = attachedDestroy notin ops)
+
+proc isBarrierCall*(tc: var TypeCache; lifter: var LiftingCtx; call: Cursor;
+                    inits: Table[SymId, Cursor]; named: var seq[SymId]): bool =
   ## Is the call `call` a barrier, by its callee or by what it is handed as
-  ## `var`? `named` receives the variables it writes by name.
+  ## `var`? `named` receives the variables it writes by name. A `func` may
+  ## destroy what it is handed as `var` or `sink`: a `=destroy` that is no
+  ## `func` then writes what is not named.
+  var runsHook = isBarrierHookCall(tc, lifter, call)
   var n = call
   inc n
   var tt = default(Cursor)
@@ -193,6 +232,9 @@ proc isBarrierCall*(tc: var TypeCache; call: Cursor; inits: Table[SymId, Cursor]
     if known and params.hasMore:
       let prev = params
       let t = takeLocal(params, SkipFinalParRi).typ
+      if t.typeKind in {MutT, OutT, SinkT} and destroyHasSideEffect(lifter, t.childCursor, exact = true) or
+          t.typeKind in {MutT, OutT} and viewedDestroyHasSideEffect(lifter, t.childCursor):
+        runsHook = true
       if t.typeKind in {MutT, OutT}: isVar = true
       elif t.typeKind == VarargsT: params = prev
     if isVar and not isRvalueBase(n):
@@ -200,6 +242,9 @@ proc isBarrierCall*(tc: var TypeCache; call: Cursor; inits: Table[SymId, Cursor]
       if w.barrier: result = true
       if w.sym != NoSymId: named.add w.sym
     skip n
+  if runsHook:
+    result = true
+    named.setLen 0
 
 # --- The variables whose address is taken or that a nested routine names ---
 

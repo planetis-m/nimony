@@ -1672,86 +1672,114 @@ proc genMissingHooks*(c: var LiftingCtx; dest: var TokenBuf) =
   if c.dest.len > 0:
     dest.add c.dest
 
-proc destroyWrites(c: var LiftingCtx; typ: TypeCursor; seen: var seq[SymId]): bool
+type
+  PtrReach = enum ## which of the locations behind a `ptr` the hook reaches
+    ptrNone       ## none: a `ptr` is not owned
+    ptrOnce       ## the elements of a view
+    ptrAll        ## any: a type's written hook, such as `seq`'s, frees them
+  HookWalk = object
+    exact: bool      ## an object that is a value is of no derived type
+    reach: PtrReach
+    seen: seq[(SymId, PtrReach)] ## the types walked, with their `reach`
 
-proc destroyWritesFields(c: var LiftingCtx; body: Cursor; seen: var seq[SymId]): bool =
+proc destroyWrites(c: var LiftingCtx; typ: TypeCursor; w: var HookWalk): bool
+
+proc isInheritable(typ: TypeCursor): bool =
+  typ.isSymbol and hasRtti(typ.symId)
+
+proc destroyWritesFields(c: var LiftingCtx; body: Cursor; w: var HookWalk): bool =
   var n = body
   n = sub(n) # skip `(object` token; bound the walk, `n` is a copy
   result = false
-  if n.kind != DotToken and destroyWrites(c, n, seen): result = true
+  if n.kind != DotToken and destroyWrites(c, n, w): result = true
   skip n # basetype
   if not result and n.hasMore and n.kind != DotToken:
     var iter = initObjFieldIter()
     while nextField(iter, n):
       let field = takeLocal(n, SkipFinalParRi)
       if field.kind in {FldY, GfldY}:
-        if not hasPragma(field.pragmas, CursorP) and destroyWrites(c, field.typ, seen):
+        if not hasPragma(field.pragmas, CursorP) and destroyWrites(c, field.typ, w):
           return true
       else:
         skip n
 
-proc destroyWrites(c: var LiftingCtx; typ: TypeCursor; seen: var seq[SymId]): bool =
+proc destroyWrites(c: var LiftingCtx; typ: TypeCursor; w: var HookWalk): bool =
   if typ.kind == Symbol:
     let s = typ.symId
-    if s in seen: return false
-    seen.add s
+    let hook = lookupHookSym(c, attachedDestroy, s)
+    # a lifted hook is a `proc` whatever it does: the fields below tell
+    let written = isWrittenHook(hook)
+    let outer = w.reach
+    if written: w.reach = ptrAll
+    if (s, w.reach) in w.seen:
+      w.reach = outer
+      return false
+    w.seen.add (s, w.reach)
     let res = tryLoadSym(s)
     if res.status != LacksNothing: return true
-    let saved = c.op
-    c.op = attachedDestroy
-    let hook = loadHook(c, attachedDestroy, s)
-    c.op = saved
-    if hook != SymId(0):
+    if written:
       let h = tryLoadSym(hook)
-      if h.status != LacksNothing: return true
       let r = asRoutine(h.decl)
       if whichEffect(h.decl.stmtKind, r.pragmas) == HasSideEffect: return true
     let r = asTypeDecl(res.decl)
     if r.isGeneric: return true
     case r.body.typeKind
     of ObjectT:
-      result = hasRtti(r.pragmas) or destroyWritesFields(c, r.body, seen)
-    of RefT, PtrT:
-      var b = r.body
-      inc b
-      if b.typeKind == ObjectT:
-        result = hasRtti(r.pragmas) or destroyWritesFields(c, b, seen)
-      else:
-        result = destroyWrites(c, b, seen)
-    of ProctypeT:
-      result = isClosureProcType(r.body)
+      result = (not w.exact and hasRtti(r.pragmas)) or destroyWritesFields(c, r.body, w)
+    of RefT:
+      result = hasRtti(r.pragmas) or destroyWrites(c, r.body, w)
+    of PtrT:
+      result = (hasRtti(r.pragmas) and w.reach != ptrNone) or destroyWrites(c, r.body, w)
     else:
-      result = destroyWrites(c, r.body, seen)
+      result = destroyWrites(c, r.body, w)
+    w.reach = outer
   else:
     case typ.typeKind
-    of RefT, PtrT, UarrayT, SinkT, ArrayT, OwnedT, DistinctT, LentT, MutT, OutT:
-      result = destroyWrites(c, typ.childCursor, seen)
+    of PtrT:
+      let outer = w.reach
+      if outer != ptrAll: w.reach = ptrNone
+      result = outer != ptrNone and
+        (isInheritable(typ.childCursor) or destroyWrites(c, typ.childCursor, w))
+      w.reach = outer
+    of RefT:
+      result = isInheritable(typ.childCursor) or destroyWrites(c, typ.childCursor, w)
+    of UarrayT, SinkT, ArrayT, OwnedT, DistinctT:
+      result = destroyWrites(c, typ.childCursor, w)
     of ObjectT:
-      result = destroyWritesFields(c, typ, seen)
+      result = destroyWritesFields(c, typ, w)
     of TupleT, ClosureTupleT:
       var tup = typ
       tup = sub(tup)
       result = false
       while tup.hasMore:
-        if destroyWrites(c, getTupleFieldType(tup), seen): return true
+        if destroyWrites(c, getTupleFieldType(tup), w): return true
         skip tup
     of RoutineTypes:
-      result = isClosureProcType(typ)
+      # not `isClosureProcType`: the type of a `var f = proc …` is still the
+      # literal's declaration here, which below lambdalifting is a bare function
+      result = procHasPragma(typ, ClosureP)
     of IntT, UIntT, FloatT, BoolT, CharT, SetT, EnumT, HoleyEnumT, AnumT, VoidT,
-       CstringT, PointerT, RangetypeT, NiltT:
+       CstringT, PointerT, RangetypeT, NiltT, LentT, MutT, OutT, VarargsT, TypedescT:
       result = false
     else:
       result = true
 
-proc destroyHasSideEffect*(c: var LiftingCtx; typ: TypeCursor): bool =
+proc destroyHasSideEffect*(c: var LiftingCtx; typ: TypeCursor; exact = false): bool =
   ## Can the `=destroy` of a `typ` write a location that is not part of the
   ## value destroyed? It can when a `=destroy` that runs for it is no `func`
-  ## (doc/language.md, "Func"): one of `typ` itself, of a field, or of what a
-  ## pointer in it leads to, which a container's own hook destroys. A method
-  ## and a closure's environment are not known here and count as well.
+  ## (doc/language.md, "Func"): one of `typ` itself, of a field, of what a
+  ## `ref` leads to, or of what a `ptr` leads to in a type with its own hook.
+  ## A method and a closure's environment are not known here and count as well;
+  ## with `exact` the value itself is known to be of no derived type.
   ## Generous: `true` for whatever is not understood.
-  var seen: seq[SymId] = @[]
-  result = hasDestroyHook(c, typ) and destroyWrites(c, typ, seen)
+  var w = HookWalk(exact: exact, reach: ptrNone, seen: @[])
+  result = destroyWrites(c, typ, w)
+
+proc viewedDestroyHasSideEffect*(c: var LiftingCtx; typ: TypeCursor): bool =
+  ## `destroyHasSideEffect` for the elements behind a view such as `openArray`.
+  ## The view has no `=destroy`, but a store to an element through it runs one.
+  var w = HookWalk(exact: true, reach: ptrOnce, seen: @[])
+  result = isViewType(typ) and destroyWrites(c, typ, w)
 
 proc createLiftingCtx*(thisModuleSuffix: string, bits: int; frontendHooks: ref Table[SymId, HooksPerType] = nil;
                        cycles = false): ref LiftingCtx =

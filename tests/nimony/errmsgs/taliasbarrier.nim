@@ -78,3 +78,99 @@ var g = 3
 for x in viaYield(g): discard x
 for x in yieldInLoop(g): discard x
 for x in ownedAcrossYield(g): discard x
+
+# A `=destroy` that is a `proc` may write any shared variable, the assigned
+# one included.
+type
+  Handle = object
+    x: int
+  Slot = object
+    h: Handle
+    n: int
+var gSlot = Slot(n: 3)
+proc `=wasMoved`(h: var Handle) = h.x = 0
+proc `=destroy`(h: Handle) = gSlot.n = 1000
+func consume(h: sink Handle) = discard
+func reset(h: var Handle) = h = Handle(x: 2)
+
+proc viaStore(): int =
+  result = 0
+  if gSlot.n >= 0 and gSlot.n < 10:
+    gSlot.h = Handle(x: 1)  # a barrier: destroys the old value
+    result = use(gSlot.n)
+
+proc viaStoreInLoop(): int =
+  result = 0
+  if gSlot.n >= 0 and gSlot.n < 10:
+    for i in 0 ..< 3:
+      result = result + use(gSlot.n)
+      gSlot.h = Handle(x: 1)
+
+proc viaSink(): int =
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    consume(Handle(x: 1))   # a barrier: the `func` destroys its parameter
+    result = use(gLen)
+
+proc viaFuncVar(): int =
+  var h = Handle(x: 1)
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    reset(h)                # a barrier: the `func` may destroy what `h` held
+    result = use(gLen)
+
+func resetAll(hs: var openArray[Handle]) = hs[0] = Handle(x: 2)
+
+proc viaView(): int =
+  var hs = [Handle(x: 1), Handle(x: 2)]
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    resetAll(hs)            # a barrier: ... or what is behind a view
+    result = use(gLen)
+
+proc viaClosure(): int =
+  let h = Handle(x: 1)
+  var f = proc (): int {.closure.} = h.x
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    f = proc (): int {.closure.} = 0  # a barrier: the environment holds `h`
+    result = use(gLen)
+  result = result + f()
+
+type Boxed = object
+  h: Handle
+  s: string
+
+proc viaExplicit(): int {.nodestroy.} =
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    block:
+      let b = Boxed(h: Handle(x: 1), s: "a")
+      `=destroy`(b)         # a barrier, although the compiler generates it
+    result = use(gLen)
+
+proc viaExplicitInLoop(): int {.nodestroy.} =
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    for i in 0 ..< 2:
+      result = use(gLen)
+      let b = Boxed(h: Handle(x: 1), s: "a")
+      `=destroy`(b)
+
+proc viaExplicitSink(): int =
+  var b = Boxed(h: Handle(x: 1), s: "a")
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    `=sink`(b, Boxed(h: Handle(x: 2), s: "b"))
+    result = use(gLen)
+
+proc viaExplicitSeq(): int {.nodestroy.} =
+  let hs = @[Handle(x: 1)]
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    `=destroy`(hs)          # `seq` has a `func`, its elements do not
+    result = use(gLen)
+
+discard viaStore() + viaStoreInLoop() + viaSink() + viaFuncVar() + viaView() +
+  viaClosure() + viaExplicit() + viaExplicitInLoop() + viaExplicitSink() +
+  viaExplicitSeq()
