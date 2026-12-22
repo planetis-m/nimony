@@ -50,8 +50,11 @@ type
     mods: Table[string, ForeignModule]   ## module suffix -> lazily-opened module
     scheme: SplittedModulePath
 
+  LocalInfo* = object
+    typ*, pragmas*: Cursor  ## `pragmas` is nil where the caller has none
+
   TypeScope* {.acyclic.} = ref object
-    locals*: Table[SymId, Cursor]
+    locals*: Table[SymId, LocalInfo]
     parent*: TypeScope
 
   MainModule* = object
@@ -202,11 +205,23 @@ proc getExtern*(c: var MainModule; s: SymId): StrId =
 
 # ---- scopes ---------------------------------------------------------------
 
-proc registerLocal*(c: var MainModule; s: SymId; typ: Cursor) =
-  c.current.locals[s] = typ
+proc registerLocal*(c: var MainModule; s: SymId; typ: Cursor;
+                    pragmas = default(Cursor)) =
+  c.current.locals[s] = LocalInfo(typ: typ, pragmas: pragmas)
+
+proc isAliased*(c: MainModule; s: SymId): bool =
+  ## Was the local or param `s` registered with `(aliased)` among its pragmas:
+  ## may a pointer to it exist?
+  var it {.cursor.} = c.current
+  while it != nil:
+    if it.locals.hasKey(s):
+      let p = it.locals.getOrDefault(s).pragmas
+      return not cursorIsNil(p) and hasPragma(p, AliasedP)
+    it = it.parent
+  result = false
 
 func openScope*(c: var MainModule) =
-  c.current = TypeScope(locals: initTable[SymId, Cursor](), parent: c.current)
+  c.current = TypeScope(locals: initTable[SymId, LocalInfo](), parent: c.current)
 
 func closeScope*(c: var MainModule) =
   c.current = c.current.parent
@@ -361,7 +376,7 @@ proc load*(filename: string; pool: Pool = nil; tags: TagPool = nil): MainModule 
   # `config` is a not-nil ref, so it has no default value and the constructor
   # owes it one: `codegen.generateCode` overwrites it with the driver's config
   # (`m.config = s.config`) before anything reads a field off it.
-  result = MainModule(current: TypeScope(locals: initTable[SymId, Cursor]()),
+  result = MainModule(current: TypeScope(locals: initTable[SymId, LocalInfo]()),
                       filename: filename,
                       config: ConfigRef(),
                       prog: NifProgram(scheme: splitModulePath(filename)))

@@ -65,7 +65,7 @@ import ".." / lib / symparser
 import ".." / lib / foreignmodules
 import ".." / lengc / [leng_model]
 import ".." / lib / [lengaa, intrinsics]
-from ".." / models / tags import IteTagId, LoopTagId
+from ".." / models / tags import IteTagId, LoopTagId, PragmasTagId, AliasedTagId
 
 type
   InlineInfo* = object
@@ -620,11 +620,21 @@ proc analyzeModule(buf: var TokenBuf): ModuleAnalysis =
     if info.inlinable:
       result.inlineInfo[sym] = info
 
-proc collectParams(params: Cursor; outSyms: var seq[SymId];
+proc hasAliasedPragma(pragmas: Cursor): bool =
+  ## `(pragmas … (aliased) …)`: the routine takes the location's address.
+  result = false
+  if pragmas.isTagLit:
+    var pr = pragmas
+    pr.into:
+      while pr.hasMore:
+        if pr.isTagLit and pr.pragmaKind == AliasedP: result = true
+        skip pr
 
-                   outTypes: var seq[Cursor]) =
+proc collectParams(params: Cursor; outSyms: var seq[SymId];
+                   outTypes: var seq[Cursor]; outAliased: var seq[bool]) =
   outSyms.setLen 0
   outTypes.setLen 0
+  outAliased.setLen 0
   if not params.isTagLit: return
   var p = params
   p.into:
@@ -637,6 +647,7 @@ proc collectParams(params: Cursor; outSyms: var seq[SymId];
           continue
         outSyms.add inner.symId
         inc inner                      # past symdef
+        outAliased.add hasAliasedPragma(inner)
         skip inner                     # pragmas
         outTypes.add inner             # NIFC (param :name <pragmas> <type>)
       skip p
@@ -1421,6 +1432,7 @@ type
     pd: ProcDecl
     pSyms: seq[SymId]
     pTypes: seq[Cursor]
+    pAliased: seq[bool]
     argCursors: seq[Cursor]
 
 proc prepareSplice(c: var InlinerCtx; call: Cursor; site: var SpliceSite): bool =
@@ -1443,7 +1455,8 @@ proc prepareSplice(c: var InlinerCtx; call: Cursor; site: var SpliceSite): bool 
   site.pd = takeProcDecl(pcur)
   site.pSyms = @[]
   site.pTypes = @[]
-  collectParams(site.pd.params, site.pSyms, site.pTypes)
+  site.pAliased = @[]
+  collectParams(site.pd.params, site.pSyms, site.pTypes, site.pAliased)
 
   # Arity check. `into` bounds the walk to the call's own subtree (its closing
   # `)` is virtual under virtualParRi).
@@ -1517,7 +1530,13 @@ proc emitSplice(c: var InlinerCtx; dest: var TokenBuf; site: SpliceSite;
     if bnd.subst.hasKey(site.pSyms[i]): continue
     dest.addParLe TagId(VarS), info
     dest.addSymDef rename.getOrQuit(site.pSyms[i]), info
-    dest.addDotToken()                     # pragmas
+    if site.pAliased[i]:                   # the body takes its address
+      dest.addParLe TagId(PragmasTagId), info
+      dest.addParLe TagId(AliasedTagId), info
+      dest.addParRi()
+      dest.addParRi()
+    else:
+      dest.addDotToken()                   # pragmas
     var t = site.pTypes[i]
     dest.takeTree t                        # parameter type
     dest.addSubtree site.argCursors[i]     # initializer

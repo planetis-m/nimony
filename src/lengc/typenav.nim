@@ -142,7 +142,7 @@ proc registerParams*(c: var MainModule; params: Cursor) =
     if p.substructureKind == ParamU:
       let d = takeParamDecl(p)
       if d.name.kind == SymbolDef:
-        registerLocal(c, d.name.symId, d.typ)
+        registerLocal(c, d.name.symId, d.typ, d.pragmas)
     else:
       skip p
 
@@ -267,7 +267,7 @@ proc getTypeImpl(c: var MainModule; n: Cursor): Cursor =
   of Symbol:
     var it {.cursor.} = c.current
     while it != nil:
-      let res = it.locals.getOrDefault(n.symId, default(Cursor))
+      let res = it.locals.getOrDefault(n.symId).typ
       if not cursorIsNil(res):
         return res
       it = it.parent

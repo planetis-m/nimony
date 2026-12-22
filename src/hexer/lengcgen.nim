@@ -938,9 +938,9 @@ proc parsePragmas(c: var EContext; dest: var TokenBuf; n: var Cursor): Collected
               result.extern = n.strId
               result.flags.incl pk
               inc n
-          of AssemblerP, NakedP, StackP:
-            # `(assembler)`/`(naked)` on a proc, `(stack)` on a local: bare
-            # markers, forwarded as-is.
+          of AssemblerP, NakedP, StackP, AliasedP:
+            # `(assembler)`/`(naked)` on a proc, `(stack)`/`(aliased)` on a
+            # local: bare markers, forwarded as-is.
             result.flags.incl pk
             skip n
           of RegisterP:
@@ -2065,6 +2065,8 @@ proc trLocal(c: var EContext; dest: var TokenBuf; n: var Cursor; tag: SymKind; m
       dest.addKeyVal genPragmas, "register", prag.register, pinfo
     if StackP in prag.flags:
       dest.addKey genPragmas, "stack", pinfo
+    if AliasedP in prag.flags:
+      dest.addKey genPragmas, "aliased", pinfo
     if constRef:
       dest.addKey genPragmas, "constref", pinfo
     closeGenPragmas dest, genPragmas

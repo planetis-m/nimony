@@ -519,11 +519,13 @@ proc lowerAndProve(c: var SemContext; dest: var TokenBuf) =
   when true: #defined(enableContracts):
     let hooks = c.typeHooks
     assert hooks != nil # `semdata` is a `lenientnils` module
+    var escaped = initHashSet[SymId]()
     var moreErrors = analyzeFinalIr(fir, c.thisModuleSuffix, c.features,
-                                    c.g.config.bits, hooks, c.g.config.verbose)
+                                    c.g.config.bits, hooks, escaped,
+                                    c.g.config.verbose)
     if reporters.reportErrors(moreErrors) > 0:
       quit 1
-  dest = stripAnalysisFacts(ensureMove fir)
+  dest = stripAnalysisFacts(ensureMove fir, escaped)
 
 proc runPhases(c: var SemContext; dest: var TokenBuf; n0: Cursor) =
   ## The three sem phases. Each phase's buffer is consumed by the next one and

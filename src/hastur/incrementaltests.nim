@@ -455,6 +455,38 @@ proc incrementalTests*() =
     writeFile(pluginData, originalPluginData)
     writeFile(slurpData, originalSlurpData)
 
+  # Phase: an imported proc that is not inline starts keeping the address of
+  # its `var` parameter. Its body changed, and so did its interface: the
+  # parameter is now `(aliased)`, which is how the importer learns that the
+  # argument it passes escapes (`aliasing.collectAliasedToplevel`). The importer must
+  # be semchecked again, or its stale view lets the induction-variable
+  # rewrite hoist an address a call in the loop rebinds.
+  let escSrc = "tests/incremental/escapeuser.nim"
+  let escDep = "tests/incremental/escapedep.nim"
+  let escCache = "nimcache" / "incremental-escape"
+  if fileExists(escSrc) and fileExists(escDep):
+    inc phases
+    let originalEsc = readFile(escDep)
+    removeDir escCache
+    let escCmd = nimony.quoteShell & " c -r -d:release --silentMake --nimcache:" &
+                 escCache.quoteShell & " " & escSrc.quoteShell
+    proc runEsc(label: string): string =
+      let (output, ec) = execCmdEx(escCmd)
+      if ec != 0:
+        stdout.write output
+        writeFile(escDep, originalEsc)
+        restoreSources()
+        quit "incremental: '" & label & "' compile failed"
+      output
+    block:
+      expect runEsc("escape-cold").contains("777777 000000"),
+             "escape-cold: expected `777777 000000`"
+      writeFile(escDep, originalEsc.replace("h.p = nil", "h.p = addr b"))
+      expect runEsc("escape-dep").contains("770000 007777"),
+             "escape-dep: the importer kept a stale view of `keep`'s parameter; " &
+             "expected `770000 007777`"
+    writeFile(escDep, originalEsc)
+
   # Phase 12: compile-time evaluation from a cold nimcache. Its program links
   # against `std/writenif`, which once was no node of the program's graph and
   # had to be brought up to date beside it: one left behind by an older

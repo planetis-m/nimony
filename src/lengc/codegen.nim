@@ -306,8 +306,8 @@ proc parseProcPragmas(c: var GeneratedCode; n: var Cursor): PragmaInfo =
         # Static-import library annotation for the native backend (arkham);
         # meaningless for C output — the linker resolves the symbol.
         skip n
-      of ConstrefP:
-        # A parameter pragma; never legal on a proc.
+      of ConstrefP, AliasedP:
+        # Parameter and local pragmas; never legal on a proc.
         error c.m, "invalid proc pragma: ", n
       of ImportjsP:
         # The JS back end's extern: the argument is a JS splice template only
@@ -422,9 +422,10 @@ proc genParamPragmas(c: var GeneratedCode; n: var Cursor) =
           while n.hasMore: skip n
       of WasP:
         genWasPragma c, n
-      of ConstrefP:
-        # Provenance only (see `doc/tags.md`): the pointer stands for a
-        # by-value source parameter. Nothing to emit — it exists for
+      of ConstrefP, AliasedP:
+        # Provenance only (see `doc/tags.md`): `constref` says the pointer
+        # stands for a by-value source parameter, `aliased` that the routine
+        # may keep the parameter's address. Nothing to emit — they exist for
         # `funcsummary`/the optimizer.
         skip n
       else:
@@ -476,6 +477,8 @@ proc genVarPragmas(c: var GeneratedCode; n: var Cursor): set[LengPragma] =
       of StaticP, ImportcP, ImportcppP, ExportcP, NodeclP:
         result.incl pk
         skip n
+      of AliasedP:
+        skip n                      # for the optimizer: the address is taken
       else:
         error c.m, "invalid pragma: ", n
   else:
@@ -569,14 +572,6 @@ proc genVarInitValue(c: var GeneratedCode; n: var Cursor) =
     c.add AsgnOpr
     genx c, n
     c.add Semicolon
-
-func hasPragma(n: Cursor; p: LengPragma): bool =
-  result = false
-  if n.substructureKind == PragmasU:
-    var n = n
-    n.loopInto:
-      if n.pragmaKind == p: result = true
-      skip n
 
 proc genVarDecl(c: var GeneratedCode; n: var Cursor; vk: VarKind; toExtern = false; useStatic = false) =
   genCLineDir(c, info(n))
