@@ -36,6 +36,18 @@ proc addAndSum[T, S](a: var openArray[T]; k: T): S {.untyped, noinline.} =
     a[i] = a[i] + k
     result = result + S(a[i])
 
+# An inlined getter loads into a local of its own.
+proc get(p: ptr UncheckedArray[int64]; i: int): int64 {.inline.} = p[i]
+
+proc copyByGetter(dst, src: ptr UncheckedArray[int64]; n: int) {.noinline.} =
+  for i in 0 ..< n:
+    dst[i] = get(src, i)
+
+proc sumByGetter(a: ptr UncheckedArray[int64]; n: int): int64 {.noinline.} =
+  result = 0
+  for i in 0 ..< n:
+    result = result + get(a, i)
+
 # More vectors than one loop leaves registers for: four streams, their products,
 # and scalar floats that are live across the loop.
 proc dot4(a, b, c, d: seq[float32]; n: int): float32 {.noinline.} =
@@ -97,3 +109,6 @@ pressure()
 var f = [1.0'f64, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
 var i = [1'i64, 1, 1, 1, 1, 1, 1, 1]
 echo addAndSum[float64, float64](f, 2.0), " ", addAndSum[int64, int64](i, 2'i64)
+var j = [0'i64, 0, 0, 0, 0, 0, 0, 0]
+copyByGetter(cast[ptr UncheckedArray[int64]](addr j[0]), cast[ptr UncheckedArray[int64]](addr i[0]), 7)
+echo j[0], " ", j[6], " ", j[7], " ", sumByGetter(cast[ptr UncheckedArray[int64]](addr j[0]), 7)

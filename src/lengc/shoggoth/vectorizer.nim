@@ -119,7 +119,6 @@ type
   VecValue = object
     sym: SymId              ## the scalar value local
     rhsCur: Cursor          ## its pure defining tree
-    patKey: int             ## the load access's node key when it defines it
     isInt: bool             ## integer lanes
     afterStore: bool        ## computed after the loop's store
 
@@ -585,7 +584,7 @@ proc matchValueVar(m: var Matcher; nm: SymId; initC: Cursor; bits: int;
   if unifyElem(m.plan, bits, tk) and
      (not initC.hasMore or initC.kind == DotToken or
       (isIntBroadcastOk(m, initC, bits) and pureLaneTree(m, initC))):
-    m.plan.values.add VecValue(sym: nm, rhsCur: initC, patKey: -1, isInt: true,
+    m.plan.values.add VecValue(sym: nm, rhsCur: initC, isInt: true,
                                  afterStore: m.sawStore)
     m.locals[nm] = LocalInfo(kind: lkValue, bits: bits)
     result = true
@@ -648,7 +647,7 @@ proc matchVarStmt(m: var Matcher; n: Cursor): bool =
            (m.plan.elemBits == 0 or bits == m.plan.elemBits) and
            m.plan.elemKind == ekFloat:
           m.plan.elemBits = bits
-          m.plan.values.add VecValue(sym: nm, rhsCur: d, patKey: -1,
+          m.plan.values.add VecValue(sym: nm, rhsCur: d,
                                        afterStore: m.sawStore)
           m.locals[nm] = LocalInfo(kind: lkValue, bits: bits)
           result = true
@@ -707,21 +706,19 @@ proc matchStore(m: var Matcher; a0: Cursor): bool =
 
 proc matchLoad(m: var Matcher; a: var Cursor): bool =
   ## `(asgn V (pat BASE I))` where V is a value local with no definition yet:
-  ## the load that defines it. Recorded like a pointer-bound access, with the
-  ## value remembering which one.
+  ## the load that defines it. The access is the value's tree.
   result = false
   let v = symId(a)
   var vi = -1
   for i in 0 ..< m.plan.values.len:
     if m.plan.values[i].sym == v: vi = i
-  if vi >= 0 and m.plan.values[vi].patKey < 0 and
-     m.plan.values[vi].rhsCur.kind == DotToken:
+  if vi >= 0 and m.plan.values[vi].rhsCur.kind == DotToken:
     skip a
-    var acc = VecAccess(ptrSym: SymId(0))
+    var acc = VecAccess(kind: akDirectPat)
     if matchPatLval(m, a, acc):
       acc.patKey = toUniqueId(a)
       m.plan.accesses.add acc
-      m.plan.values[vi].patKey = acc.patKey
+      m.plan.values[vi].rhsCur = a
       m.plan.values[vi].afterStore = m.sawStore
       result = true
 
@@ -1394,13 +1391,10 @@ proc vecEval(e: var Emitter; n: Cursor; fresh: var bool): string =
     raiseAssert "vectorizer: unexpected lane leaf"
 
 proc emitValue(e: var Emitter; v: VecValue) =
-  if v.patKey >= 0:
-    e.valueVec[v.sym] = e.ptrs[e.patPtr.getOrQuit(v.patKey)].vecName
-  else:
-    var fresh = false
-    e.intLanes = v.isInt
-    let nm = vecEval(e, v.rhsCur, fresh)
-    e.valueVec[v.sym] = nm
+  var fresh = false
+  e.intLanes = v.isInt
+  let nm = vecEval(e, v.rhsCur, fresh)
+  e.valueVec[v.sym] = nm
 
 proc emitReduction(e: var Emitter; ri, slot: int) =
   ## The accumulator update: each slot owns its own partial-sum local, so the
@@ -1801,7 +1795,7 @@ proc emitReplacement(c: var Context; plan0: LoopPlan; d: DetectedLoop;
   for v in plan.values: e.valueSet.incl v.sym
   for v in plan.values:
     e.intLanes = v.isInt
-    if v.patKey < 0: collectBroadcasts(e, v.rhsCur)
+    collectBroadcasts(e, v.rhsCur)
   e.intLanes = plan.store.isInt
   if plan.hasStore: collectBroadcasts(e, plan.storeSrc)
   for r in plan.reductions:
@@ -2127,6 +2121,7 @@ when isMainModule:
     # a[i] = a[i] + s * b[i] — the mmIkj inner-loop shape, distilled
     var buf = parse("""
 (stmts
+ (var :a.0 . (ptr (object . (fld :data.0 . (aptr (f 64))))) .)
  (ite (lt i.0 n.0) (stmts (loop
   (stmts
    (var :p.0 . (ptr (f 64)) .)
@@ -2163,6 +2158,7 @@ when isMainModule:
     # slot 1 at +32, a real fused `vfmlay`, and `vzeroupper` closing the region
     var buf = parse("""
 (stmts
+ (var :a.0 . (ptr (object . (fld :data.0 . (aptr (f 64))))) .)
  (ite (lt i.0 n.0) (stmts (loop
   (stmts
    (var :p.0 . (ptr (f 64)) .)
@@ -2197,6 +2193,7 @@ when isMainModule:
     # into the accessors, so no index locals — `(add (i 64) k.0 i.0)` inline
     var buf = parse("""
 (stmts
+ (var :a.0 . (ptr (object . (fld :data.0 . (aptr (f 64))))) .)
  (ite (lt i.0 n.0) (stmts (loop
   (stmts
    (var :p.0 . (ptr (f 64)) .)
@@ -2217,6 +2214,7 @@ when isMainModule:
     # the zeroing loop: c[i] = 0.0
     var buf = parse("""
 (stmts
+ (var :c.0 . (ptr (object . (fld :data.0 . (aptr (f 64))))) .)
  (ite (lt i.0 n.0) (stmts (loop
   (stmts
    (var :ix.0 . (i 64) i.0)
@@ -2265,6 +2263,7 @@ when isMainModule:
     # `(c 8)` value local through a `(pat …)`, the reduction widens it to i64
     var buf = parse("""
 (stmts
+ (var :c.2 . (ptr (object . (fld :data.0 . (aptr (c 8))))) .)
  (var :s.0 . (i 64) 0)
  (ite (lt i.0 n.0) (stmts (loop
   (stmts
@@ -2342,6 +2341,8 @@ when isMainModule:
     # child supplies the lane width
     var buf = parse("""
 (stmts
+ (var :a.0 . (aptr (f 64)) .)
+ (var :b.0 . (aptr (f 64)) .)
  (ite (lt i.0 n.0) (stmts (loop
   (stmts
    (asgn (pat a.0 i.0)
@@ -2359,6 +2360,7 @@ when isMainModule:
     # not from a literal leaf
     var buf = parse("""
 (stmts
+ (var :a.0 . (aptr (f 64)) .)
  (var :v.0 . (f 64) 1.0)
  (ite (lt i.0 n.0) (stmts (loop
   (stmts
@@ -2370,11 +2372,31 @@ when isMainModule:
     doAssert s.contains("(instr vdup.vec.M"), s
     doAssert s.contains("(instr fstrq.vec.M"), s
     doAssert not s.contains("fldrq"), "no loads expected: " & s
+  block getter_sum:
+    # s += get(a, i): the inlined getter loads into a local that is the whole
+    # tree of the sum
+    var buf = parse("""
+(stmts
+ (var :a.0 . (aptr (i 64)) .)
+ (var :s.0 . (i 64) 0)
+ (ite (lt i.0 n.0) (stmts (loop
+  (stmts
+   (var :v.0 . (i 64) .)
+   (asgn v.0 (pat a.0 i.0))
+   (asgn s.0 (add (i 64) s.0 v.0))
+   (asgn i.0 (add (i 64) i.0 1))
+   (continue (lt i.0 n.0))))) .))""")
+    doAssert runSelfTest(buf)
+    let s = toString(buf)
+    doAssert s.contains("(instr fldrq.vec.M"), s
+    doAssert s.contains("(instr vhadd64.vec.M"), s
+
   block sum64_reduction:
     # s += a[i] + k, the shape the cleaned-up seq sum leaves: an inlined
     # `(pat …)` load, 64-bit integer lanes, an invariant scalar
     var buf = parse("""
 (stmts
+ (var :a.0 . (object . (fld :data.0 . (aptr (i 64)))) .)
  (var :s.0 . (i 64) 0)
  (ite (lt i.0 n.0) (stmts (loop
   (stmts
