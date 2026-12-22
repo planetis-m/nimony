@@ -1,0 +1,12 @@
+(.nif27)
+(.index)
+(stmts
+ (proc :test_paddd_gpr.0
+  (params)
+  (result)
+  (clobber)
+  (stmts
+   (paddd
+    (xmm0)
+    (rax))
+   (ret))))(.index)

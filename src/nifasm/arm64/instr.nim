@@ -1863,13 +1863,18 @@ proc genInstA64(n: var Cursor; ctx: var GenContext) =
     let rn = parseFloatOperandA64(n, ctx)
     arm64.emitVAddvU32(ctx.buf.data, rd, rn)
 
-  of Vadd64A64:
-    # (vadd64 D A B) — 64-bit integer lane add.
+  of Vadd8A64, Vadd16A64, Vadd32A64, Vadd64A64:
+    # (vadd8 D A B) … (vadd64 D A B) — integer lane add.
+    let size = case instTag
+               of Vadd8A64: 0'u32
+               of Vadd16A64: 1'u32
+               of Vadd32A64: 2'u32
+               else: 3'u32
     inc n
     let rd = parseFloatOperandA64(n, ctx)
     let ra = parseFloatOperandA64(n, ctx)
     let rb = parseFloatOperandA64(n, ctx)
-    arm64.emitVAdd64(ctx.buf.data, rd, ra, rb)
+    arm64.emitVAddInt(ctx.buf.data, rd, ra, rb, size)
 
   of Vhadd64A64:
     # (vhadd64 D S) — horizontal 64-bit add of S's two lanes into the scalar D.
