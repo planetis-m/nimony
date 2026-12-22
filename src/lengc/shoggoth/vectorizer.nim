@@ -326,16 +326,16 @@ type
     sawStore: bool
     types: ptr MainModule  ## typenav context
     patBits: int      ## element width of the direct `(pat …)` accesses
-    int64Rows: bool   ## the target has `vadd64`/`vdupi`: integer lanes compute at
-                      ## 64 bits only, other integer trees can only be copied
+    intFill: bool     ## the target has `vdupi`
+    int64Rows: bool   ## the target has `vadd64`: integer lanes compute at 64 bits
+                      ## only, other integer trees can only be filled or copied
 
 func roleOf(m: Matcher; s: SymId): LocalKind =
   getOrDefault(m.locals, s).kind              # absent → lkNone
 
-proc isIntBroadcastOk(m: Matcher; n: Cursor; bits: int): bool =
+proc isIntBroadcastOk(m: Matcher; n: Cursor): bool =
   ## An integer lane tree that is only an invariant scalar needs `vdupi`.
-  n.kind != Symbol or m.roleOf(symId(n)) == lkValue or
-    (m.int64Rows and bits == 64)
+  n.kind != Symbol or m.roleOf(symId(n)) == lkValue or m.intFill
 
 proc matchIndexExpr(m: Matcher; e0: Cursor; ix: var VecIndex): bool =
   ## `iv` | `(add T inv iv)` | `(add T iv inv)` — inv an invariant symbol or
@@ -583,7 +583,7 @@ proc matchValueVar(m: var Matcher; nm: SymId; initC: Cursor; bits: int;
   result = false
   if unifyElem(m.plan, bits, tk) and
      (not initC.hasMore or initC.kind == DotToken or
-      (isIntBroadcastOk(m, initC, bits) and pureLaneTree(m, initC))):
+      (isIntBroadcastOk(m, initC) and pureLaneTree(m, initC))):
     m.plan.values.add VecValue(sym: nm, rhsCur: initC, isInt: true,
                                  afterStore: m.sawStore)
     m.locals[nm] = LocalInfo(kind: lkValue, bits: bits)
@@ -677,10 +677,8 @@ proc matchStore(m: var Matcher; a0: Cursor): bool =
   var a = a0
   var acc = VecAccess(kind: akDirectPat)
   var matchedLval = false
-  var bits = 0
   if a.kind == TagLit and a.exprKind == PatC:
     matchedLval = matchDirectPat(m, a, acc)
-    bits = m.patBits
   elif a.kind == TagLit and a.exprKind == DerefC:
     var dc = sub(a)
     if dc.hasMore and dc.kind == Symbol:
@@ -692,12 +690,11 @@ proc matchStore(m: var Matcher; a0: Cursor): bool =
              m.plan.accesses[i].ptrSym == p:
             acc = m.plan.accesses[i]
             acc.isInt = m.locals.getOrQuit(p).tk != FT
-            bits = m.locals.getOrQuit(p).bits
             matchedLval = true
             break
   if matchedLval:
     skip a                                    # past the lvalue
-    if a.hasMore and (not acc.isInt or isIntBroadcastOk(m, a, bits)) and
+    if a.hasMore and (not acc.isInt or isIntBroadcastOk(m, a)) and
        pureLaneTree(m, a):
       m.plan.store = acc
       m.plan.storeSrc = a
@@ -864,7 +861,8 @@ proc matchLoop(c: var Context; d: DetectedLoop; plan: var LoopPlan): bool =
   ## vectorizes.
   when defined(vecDbg): echo "vectorizer: trying a loop"
   result = false
-  var m = Matcher(types: c.m, int64Rows: not (c.wide or c.twoAddress))
+  var m = Matcher(types: c.m, intFill: not c.wide,
+                  int64Rows: not (c.wide or c.twoAddress))
   if d.kind == CountUpExclusive and d.isUnitStep and isI64(d.typ) and
      isBoundExpr(d.stop):
     m.plan.ivSym = d.counterSym
@@ -1182,7 +1180,23 @@ proc addBroadcastDecl(e: var Emitter; leaf: Cursor): string =
   e.b.openTag tid(InstrTagId)
   if e.intLanes:
     e.b.addSymUse e.iVdupi                   # a GPR source
-    e.b.addSubtree leaf
+    if e.bits == 64:
+      e.b.addSubtree leaf
+    else:
+      # `u64(leaf's bits) * 0x…0101`: the lane repeated through the register
+      e.b.openTag tid(MulTagId)
+      e.b.addInt(tid(UTagId), 64)
+      e.b.openTag tid(ConvTagId)
+      e.b.addInt(tid(UTagId), 64)
+      e.b.openTag tid(CastTagId)
+      e.b.addInt(tid(UTagId), e.bits)
+      e.b.addSubtree leaf
+      e.b.closeTag()
+      e.b.closeTag()
+      e.b.addUIntLit(if e.bits == 8: 0x0101010101010101'u64
+                     elif e.bits == 16: 0x0001000100010001'u64
+                     else: 0x0000000100000001'u64)
+      e.b.closeTag()
   else:
     e.b.addSymUse e.iVdup
     e.b.addSubtree leaf
@@ -1996,7 +2010,7 @@ const VecIntrinsics* = [
   ("vadd64", 2), ("vhadd64", 1), ("vdupi", 1)]
 
 func hasWideRow(base: string): bool =
-  ## The integer sums exist on A64 only, so they have no 256-bit twin.
+  ## The integer rows have no 256-bit twin.
   base notin ["vpair8", "vpadal16", "vaddv32", "vzero", "vadd64", "vhadd64", "vdupi"]
 
 proc addVecIntrinsicDecls*(dest: var TokenBuf; vecSuffix: string; wide = false) =
@@ -2109,13 +2123,13 @@ when isMainModule:
   proc parse(src: string): TokenBuf =
     parseFromBuffer(src, "M", 100, sharedTags = createLengTagPool())
 
-  proc runSelfTest(buf: var TokenBuf; wide = false): bool =
+  proc runSelfTest(buf: var TokenBuf; wide = false; twoAddress = false): bool =
     ## A standalone test has only the body buffer: give it an empty type
     ## context in the same pools; `tr` registers the body locals as usual.
     var m = MainModule(pool: buf.pool, tags: buf.tags,
                        builtinTypes: initTable[string, Cursor](),
                        current: TypeScope(locals: initTable[SymId, Cursor]()))
-    result = runVectorizer(buf, "vec.M", m, wide = wide)
+    result = runVectorizer(buf, "vec.M", m, twoAddress = twoAddress, wide = wide)
 
   block simple_axpy:
     # a[i] = a[i] + s * b[i] — the mmIkj inner-loop shape, distilled
@@ -2390,6 +2404,26 @@ when isMainModule:
     let s = toString(buf)
     doAssert s.contains("(instr fldrq.vec.M"), s
     doAssert s.contains("(instr vhadd64.vec.M"), s
+
+  block int_fill:
+    # an integer fill broadcasts a register, at every lane width
+    const src = """
+(stmts
+ (var :a.0 . (aptr (i 16)) .)
+ (ite (lt i.0 n.0) (stmts (loop
+  (stmts
+   (var :p.0 . (ptr (i 16)) .)
+   (asgn p.0 (haddr (pat a.0 i.0)))
+   (asgn (deref p.0) k.0)
+   (asgn i.0 (add (i 64) i.0 1))
+   (continue (lt i.0 n.0))))) .))"""
+    var buf = parse(src)
+    doAssert runSelfTest(buf, twoAddress = true)
+    let s = toString(buf)
+    doAssert s.contains("(instr vdupi.vec.M"), s
+    doAssert s.contains("(instr fstrq.vec.M"), s
+    var buf256 = parse(src)
+    doAssert not runSelfTest(buf256, wide = true)   # no 256-bit row
 
   block sum64_reduction:
     # s += a[i] + k, the shape the cleaned-up seq sum leaves: an inlined

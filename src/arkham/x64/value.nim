@@ -4949,7 +4949,7 @@ when declared(FldrqOp):
   # have.
   # MODEL: proofs/vector_rows.tla — each row over every placement of its operands.
   const VecOps = {FldrqOp, FstrqOp, VfaddOp, VfsubOp, VfmulOp, VfmlaOp, VdupOp,
-                  VaddvOp,
+                  VaddvOp, VdupiOp,
                   FldryOp, FstryOp, VfaddyOp, VfsubyOp, VfmulyOp, VfmlayOp,
                   VdupyOp, VaddvyOp, VzeroupperOp}
 
@@ -5011,8 +5011,8 @@ when declared(FldrqOp):
       g.emFReg d
       g.ab.intLit imm
 
-  proc vecAddrReg(g: var CodeGen; p: Cursor; pd: var Location): Reg =
-    ## The base register of a vector load/store. The vectorizer's pointer
+  proc vecIntReg(g: var CodeGen; p: Cursor; pd: var Location): Reg =
+    ## The base register of a vector load/store, or an integer to broadcast. The vectorizer's pointer
     ## operand is a local walked through the loop; when it lives in a register
     ## that register IS the address, so address through it directly instead
     ## of copying it into a scratch first (`pd` then stays unclaimed).
@@ -5061,7 +5061,7 @@ when declared(FldrqOp):
     var t = NoFReg
     let vf = g.vecReg(g.vecHome(argCurs[2]), bits, t)
     var pd = dontCare
-    let base = g.vecAddrReg(argCurs[0], pd)
+    let base = g.vecIntReg(argCurs[0], pd)
     g.ab.tree fmovInst(bits):
       g.ab.tree MemX:
         g.emReg base
@@ -5073,7 +5073,7 @@ when declared(FldrqOp):
   proc vecLoad(g: var CodeGen; argCurs: seq[Cursor]; dest: FReg; bits: int) =
     let off = g.vecByteOff(argCurs[1])
     var pd = dontCare
-    let base = g.vecAddrReg(argCurs[0], pd)
+    let base = g.vecIntReg(argCurs[0], pd)
     g.ab.tree fmovInst(bits):
       g.emFReg dest
       g.ab.tree MemX:
@@ -5130,6 +5130,13 @@ when declared(FldrqOp):
       g.fmovF(dest.f, srcF, bits)
       if bits == 64: g.vecOp(PunpcklqdqX64, dest.f, dest.f)
       else: g.vecShuf(dest.f, 0)
+    of VdupiOp:
+      # A GPR into the low half, then into both.
+      var src = dontCare
+      let r = g.vecIntReg(argCurs[0], src)
+      g.ab.tree MovfqX64: (g.emFReg dest.f; g.emReg r)
+      g.freeVal(src)
+      g.vecOp(PunpcklqdqX64, dest.f, dest.f)
     of VaddvOp:
       # Horizontal add — the reduction epilogue. The result is an ORDINARY scalar
       # float, so it composes with the surrounding scalar expression tree.

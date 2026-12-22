@@ -1061,7 +1061,7 @@ const
     IntrinsicRow(cls: icPinned, targets: {tgA64}, arity: 1,                 # vhadd64
                  params: VecUn, roles: AllIn, ret: ptUIntW,
                  widths: {64'u8}, tie: -1, effects: {efPure}, uses: {}, defs: {}),
-    IntrinsicRow(cls: icPinned, targets: {tgA64}, arity: 1,                 # vdupi
+    IntrinsicRow(cls: icPinned, targets: {tgA64, tgX64}, arity: 1,          # vdupi
                  params: Un, roles: AllIn, ret: ptVec128,
                  widths: {}, tie: -1, effects: {efPure}, uses: {}, defs: {}),
 

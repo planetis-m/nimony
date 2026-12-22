@@ -1681,7 +1681,7 @@ proc isVectorRow(b: Builder; n: Cursor): bool =
   if n.exprKind != InstrC: return false
   var c = n
   c.into:
-    result = instrTargetOf(b.prog[], c.symId).op notin {VdupOp, VdupyOp}
+    result = instrTargetOf(b.prog[], c.symId).op notin {VdupOp, VdupyOp, VdupiOp}
     while c.hasMore: skip c
 
 proc isFloatValue(b: Builder; c: Cursor): bool =
