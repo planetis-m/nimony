@@ -1491,6 +1491,7 @@ when defined(linux) and defined(amd64):
   # The packed-SSE vocabulary for the axpy vectorization plan: movupd/movups
   # loads+stores, mulpd/addpd on 2 f64 lanes, mulps/addps on 4 f32 lanes,
   # punpcklqdq f64 broadcast and shufps f32 broadcast; checks both lane sums.
+  # Then paddb/paddw/paddd/paddq, on operands whose sum differs at every lane width.
   execRun "tests/native/packed_sse"
   execRun "tests/native/x64_float_sig"
   execRun "tests/native/pointer_field_at"
@@ -1523,6 +1524,8 @@ execExpectFailure("nim c -r src/nifasm/nifasm tests/native/x64_float_sig_missing
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/x64_cvtsi2sd_mem.nif", "cvtsi2sd/cvtsi2ss source must be a register")
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/x64_cvttsd2si_mem.nif", "cvttsd2si/cvttss2si destination must be a register")
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/x64_movfq_mem_load.nif", "movfq/movfd source must be a register")
+# A packed add takes xmm registers only.
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/x64_paddd_gpr.nif", "expected xmm register or float variable")
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/x64_movfq_mem_store.nif", "movfq/movfd destination must be a register")
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/x64_prefetch_reg.nif", "prefetch operand must be a memory operand")
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/x64_clflush_reg.nif", "clflush operand must be a memory operand")

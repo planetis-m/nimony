@@ -326,16 +326,20 @@ type
     sawStore: bool
     types: ptr MainModule  ## typenav context
     patBits: int      ## element width of the direct `(pat …)` accesses
-    intFill: bool     ## the target has `vdupi`
-    int64Rows: bool   ## the target has `vadd64`: integer lanes compute at 64 bits
-                      ## only, other integer trees can only be filled or copied
+    intRows: bool     ## the target has the integer `vadd…` rows and `vdupi`;
+                      ## without them integer elements can only be copied
 
 func roleOf(m: Matcher; s: SymId): LocalKind =
   getOrDefault(m.locals, s).kind              # absent → lkNone
 
+func isLaneWidth(bits: int): bool =
+  ## A lane width the SIMD rows exist at. Written as comparisons: Nimony's
+  ## sets have no 64-bit ordinal base, and `int` is 64-bit on the targets.
+  bits == 8 or bits == 16 or bits == 32 or bits == 64
+
 proc isIntBroadcastOk(m: Matcher; n: Cursor): bool =
   ## An integer lane tree that is only an invariant scalar needs `vdupi`.
-  n.kind != Symbol or m.roleOf(symId(n)) == lkValue or m.intFill
+  n.kind != Symbol or m.roleOf(symId(n)) == lkValue or m.intRows
 
 proc matchIndexExpr(m: Matcher; e0: Cursor; ix: var VecIndex): bool =
   ## `iv` | `(add T inv iv)` | `(add T iv inv)` — inv an invariant symbol or
@@ -522,7 +526,7 @@ proc pureLaneTree(m: var Matcher; n: Cursor): bool =
         let bits = scalarBitsOfType(c, tk)
         skipOptType c
         var arity = 0
-        result = tk == FT or (m.int64Rows and bits == 64 and n.exprKind == AddC)
+        result = tk == FT or (m.intRows and n.exprKind == AddC and isLaneWidth(bits))
         while c.hasMore:
           inc arity
           if not pureLaneTree(m, c): result = false
@@ -554,11 +558,6 @@ proc scanLitBits(m: ptr MainModule; n: Cursor; bits: var int;
     while cc.hasMore:
       scanLitBits(m, cc, bits, conflict)
       skip cc
-
-func isLaneWidth(bits: int): bool =
-  ## A lane width the SIMD rows exist at. Written as comparisons: Nimony's
-  ## sets have no 64-bit ordinal base, and `int` is 64-bit on the targets.
-  bits == 8 or bits == 16 or bits == 32 or bits == 64
 
 proc unifyElem(plan: var LoopPlan; bits: int; tk: LengType): bool =
   ## Record an element width/type. The integer kinds (i/u/c) of one width are
@@ -861,8 +860,7 @@ proc matchLoop(c: var Context; d: DetectedLoop; plan: var LoopPlan): bool =
   ## vectorizes.
   when defined(vecDbg): echo "vectorizer: trying a loop"
   result = false
-  var m = Matcher(types: c.m, intFill: not c.wide,
-                  int64Rows: not (c.wide or c.twoAddress))
+  var m = Matcher(types: c.m, intRows: not c.wide)
   if d.kind == CountUpExclusive and d.isUnitStep and isI64(d.typ) and
      isBoundExpr(d.stop):
     m.plan.ivSym = d.counterSym
@@ -1113,7 +1111,7 @@ type
     iFldrq, iFstrq, iVfadd, iVfsub, iVfmul, iVfmla, iVdup, iVaddv: string
     iVpair, iVpadal, iVaddv32, iVzero: string
     iVadd, iVhadd, iVdupi: string
-    intLanes: bool          ## the current lane tree is integer (64-bit, add-only)
+    intLanes: bool          ## the current lane tree is integer (add-only)
     ptrs: seq[UniquePtr]    ## unique access points (loads + store)
     ptrOfAccess: Table[SymId, int]  ## ptr temp → ptrs index
     patPtr: Table[int, int] ## direct (pat …) load node key → ptrs index
@@ -1681,7 +1679,7 @@ proc emitReplacement(c: var Context; plan0: LoopPlan; d: DetectedLoop;
                   iVdup: row("vdup"), iVaddv: row("vaddv"),
                   iVpair: row("vpair8"), iVpadal: row("vpadal16"),
                   iVaddv32: row("vaddv32"), iVzero: row("vzero"),
-                  iVadd: row("vadd64"), iVhadd: row("vhadd64"),
+                  iVadd: row("vadd" & $plan.elemBits), iVhadd: row("vhadd64"),
                   iVdupi: row("vdupi"),
                   storePtr: -1,
                   ptrOfAccess: initTable[SymId, int](),
@@ -1838,8 +1836,8 @@ proc emitReplacement(c: var Context; plan0: LoopPlan; d: DetectedLoop;
     swap(e.b, scratch)                        # scratch (and its decls) discarded
 
   # a partial-sum local is loop-live like a broadcast, one per slot in use
-  # a widened integer partial sum has no lane-merge op yet (its lanes are
-  # u32 and only `vadd64` exists); same-width integer sums merge with `vadd64`
+  # a widened integer partial sum is not merged yet: its lanes are u32,
+  # not the loop's own (`iVadd`); same-width integer sums merge with `vadd64`
   var anyWidened = false
   for r in plan.reductions: anyWidened = anyWidened or (r.intSum and r.widened)
   e.unrolled = 2 * perSlot + e.bcSyms.len + e.bcLits.len +
@@ -2007,11 +2005,13 @@ const VecIntrinsics* = [
   # integer sums (A64): pairwise widen, widen-accumulate, horizontal u32 add,
   # and an all-zero lane start
   ("vpair8", 1), ("vpadal16", 2), ("vaddv32", 1), ("vzero", 0),
-  ("vadd64", 2), ("vhadd64", 1), ("vdupi", 1)]
+  ("vadd8", 2), ("vadd16", 2), ("vadd32", 2), ("vadd64", 2),
+  ("vhadd64", 1), ("vdupi", 1)]
 
 func hasWideRow(base: string): bool =
   ## The integer rows have no 256-bit twin.
-  base notin ["vpair8", "vpadal16", "vaddv32", "vzero", "vadd64", "vhadd64", "vdupi"]
+  base notin ["vpair8", "vpadal16", "vaddv32", "vzero", "vadd8", "vadd16",
+              "vadd32", "vadd64", "vhadd64", "vdupi"]
 
 proc addVecIntrinsicDecls*(dest: var TokenBuf; vecSuffix: string; wide = false) =
   ## The `{.instruction.}` declarations the emitted `(instr …)` applications
@@ -2048,7 +2048,7 @@ proc addVecIntrinsicDecls*(dest: var TokenBuf; vecSuffix: string; wide = false) 
       elif (base in ["vfadd", "vfsub", "vfmul"] and i < 2) or
            (base == "vfmla" and i < 3) or (base == "vaddv" and i == 0) or
            (base in ["vpair8", "vaddv32", "vhadd64"] and i == 0) or
-           (base in ["vpadal16", "vadd64"] and i < 2):
+           (base in ["vpadal16", "vadd8", "vadd16", "vadd32", "vadd64"] and i < 2):
         dest.openTag tid(FTagId)
         dest.addIntLit vbits
         dest.closeTag()
@@ -2424,6 +2424,25 @@ when isMainModule:
     doAssert s.contains("(instr fstrq.vec.M"), s
     var buf256 = parse(src)
     doAssert not runSelfTest(buf256, wide = true)   # no 256-bit row
+
+  block int_add:
+    # r[i] = a[i] + k on the row of the lane width
+    var buf = parse("""
+(stmts
+ (var :a.0 . (aptr (i 32)) .)
+ (var :r.0 . (aptr (i 32)) .)
+ (ite (lt i.0 n.0) (stmts (loop
+  (stmts
+   (var :p.0 . (ptr (i 32)) .)
+   (asgn p.0 (haddr (pat r.0 i.0)))
+   (asgn (deref p.0) (add (i 32) (pat a.0 i.0) k.0))
+   (asgn i.0 (add (i 64) i.0 1))
+   (continue (lt i.0 n.0))))) .))""")
+    doAssert runSelfTest(buf, twoAddress = true)
+    let s = toString(buf)
+    doAssert s.contains("(instr vadd32.vec.M"), s
+    doAssert s.contains("(instr vdupi.vec.M"), s
+    doAssert not s.contains("vfadd"), s
 
   block sum64_reduction:
     # s += a[i] + k, the shape the cleaned-up seq sum leaves: an inlined

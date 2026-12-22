@@ -4569,7 +4569,7 @@ when declared(FldrqOp):
     when declared(VpairOp): {VpairOp, VpadalOp, Vaddv32Op, VzeroOp}
     else: {}
   const Sum64Ops: set[IntrinsicOp] =
-    when declared(Vadd64Op): {Vadd64Op, Vhadd64Op, VdupiOp}
+    when declared(Vadd64Op): {Vadd8Op, Vadd16Op, Vadd32Op, Vadd64Op, Vhadd64Op, VdupiOp}
     else: {}
   const VecOps = FloatVecOps + IntSumOps + Sum64Ops
 
@@ -4762,8 +4762,8 @@ when declared(FldrqOp):
         else:
           when declared(Vadd64Op):
             case op
-              of Vadd64Op:
-                # 64-bit integer lane add
+              of Vadd8Op, Vadd16Op, Vadd32Op, Vadd64Op:
+                # integer lane add
                 let aF = g.vecHomeF(argCurs[0])
                 let bF = g.vecHomeF(argCurs[1])
                 if dest.kind != InFReg:
@@ -4771,7 +4771,12 @@ when declared(FldrqOp):
                   if dest.kind == NamedStack:
                     lengError c, "out of SIMD registers for a 128-bit vector value"
                 if dest.isTemp and not g.rb.isBoundFTmp(dest.f): g.bindFTmp(dest.f, 128)
-                g.ab.tree Vadd64A64:
+                let tag = case op
+                          of Vadd8Op: Vadd8A64
+                          of Vadd16Op: Vadd16A64
+                          of Vadd32Op: Vadd32A64
+                          else: Vadd64A64
+                g.ab.tree tag:
                   g.emFReg(dest.f, 64)
                   g.emFReg(aF, 64)
                   g.emFReg(bF, 64)

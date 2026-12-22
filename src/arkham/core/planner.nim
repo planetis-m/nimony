@@ -1668,7 +1668,8 @@ proc instrFloatRegs(b: Builder; n: Cursor; dest: FReg): int =
     result = 1 + (if narrow: 1 else: spilled(0))
   of VfmlaOp: result = 2 + spilled(2)
   of VfmlayOp: result = 1 + spilled(1) + spilled(2)
-  of VfaddOp, VfsubOp, VfmulOp, VfaddyOp, VfsubyOp, VfmulyOp:
+  of VfaddOp, VfsubOp, VfmulOp, VfaddyOp, VfsubyOp, VfmulyOp,
+     Vadd8Op, Vadd16Op, Vadd32Op, Vadd64Op:
     let destIsB = dest != NoFReg and b.floatHome(args[1]) == dest
     result = 1 + (if destIsB: max(spilled(0), ord(op == VfsubOp)) else: spilled(1))
   else:

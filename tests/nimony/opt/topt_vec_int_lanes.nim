@@ -39,16 +39,28 @@ proc sum(a: openArray[int32]): int32 {.noinline.} =
 
 # Every start and length: no element is missed, none past the end is written.
 
-proc inRange[T](old, k: T) {.untyped.} =
+proc inRange[T](old, x, k: T) {.untyped.} =
   var bad = 0
   for start in 0 .. 3:
     for n in 0 .. 35:
       var r = default(array[41, T])
-      for i in 0 ..< 41: r[i] = old
+      var s = default(array[41, T])
+      var a = default(array[41, T])
+      for i in 0 ..< 41:
+        r[i] = old
+        s[i] = old
+        a[i] = x
       fill(toOpenArray(r, start, start + n - 1), k)
       for i in 0 ..< 41:
         let want = if i >= start and i < start + n: k else: old
         if r[i] != want: inc bad
+      for i in 0 ..< 41: r[i] = old
+      addScalar(toOpenArray(r, start, start + n - 1), a, k)
+      addAll(toOpenArray(s, start, start + n - 1), a, toOpenArray(r, start, start + n - 1))
+      for i in 0 ..< 41:
+        let within = i >= start and i < start + n
+        if r[i] != (if within: x + k else: old): inc bad
+        if s[i] != (if within: x + x + k else: old): inc bad
   echo "wrong: ", bad
 
 # A store next to a sum of another type.
@@ -79,10 +91,10 @@ proc main =
   elementwise(1_000_000_000'i32, 7'i32, -5'i32)
   elementwise(4_000_000_000'u32, 1'u32, 300_000_000'u32)
   elementwise(-1'i64, 1'i64, -5'i64)
-  inRange(1'i8, -100'i8)
-  inRange(1'u16, 40_000'u16)
-  inRange(1'i32, low(int32))
-  inRange(1'i64, -2'i64)
+  inRange(1'i8, 100'i8, 100'i8)
+  inRange(1'u16, 65_000'u16, 40_000'u16)
+  inRange(1'i32, -7'i32, low(int32))
+  inRange(1'i64, high(int64), -2'i64)
 
   var a32 = default(array[16, int32])
   var a16 = default(array[16, int16])

@@ -4949,7 +4949,7 @@ when declared(FldrqOp):
   # have.
   # MODEL: proofs/vector_rows.tla — each row over every placement of its operands.
   const VecOps = {FldrqOp, FstrqOp, VfaddOp, VfsubOp, VfmulOp, VfmlaOp, VdupOp,
-                  VaddvOp, VdupiOp,
+                  VaddvOp, Vadd8Op, Vadd16Op, Vadd32Op, Vadd64Op, VdupiOp,
                   FldryOp, FstryOp, VfaddyOp, VfsubyOp, VfmulyOp, VfmlayOp,
                   VdupyOp, VaddvyOp, VzeroupperOp}
 
@@ -5160,13 +5160,17 @@ when declared(FldrqOp):
       g.vecInto(dest.f, acc, 128)
       g.vecOp((if bits == 32: AddpsX64 else: AddpdX64), dest.f, prod)
       g.dropVecTmp prod
-    of VfaddOp, VfsubOp, VfmulOp:
-      let bits = g.vecLaneBits(argCurs[2])
+    of VfaddOp, VfsubOp, VfmulOp, Vadd8Op, Vadd16Op, Vadd32Op, Vadd64Op:
+      let bits = if op in {VfaddOp, VfsubOp, VfmulOp}: g.vecLaneBits(argCurs[2]) else: 0
       let a = g.vecHome(argCurs[0])
       let b = g.vecHome(argCurs[1])
       let tag = case op
                 of VfaddOp: (if bits == 32: AddpsX64 else: AddpdX64)
                 of VfsubOp: (if bits == 32: SubpsX64 else: SubpdX64)
+                of Vadd8Op: PaddbX64
+                of Vadd16Op: PaddwX64
+                of Vadd32Op: PadddX64
+                of Vadd64Op: PaddqX64
                 else: (if bits == 32: MulpsX64 else: MulpdX64)
       let destIsA = a.kind == InFReg and a.f == dest.f
       let destIsB = b.kind == InFReg and b.f == dest.f
