@@ -1678,35 +1678,38 @@ type
     ptrOnce       ## the elements of a view
     ptrAll        ## any: a type's written hook, such as `seq`'s, frees them
   HookWalk = object
+    op: AttachedOp   ## any but `attachedTrace`
     exact: bool      ## an object that is a value is of no derived type
     reach: PtrReach
     seen: seq[(SymId, PtrReach)] ## the types walked, with their `reach`
 
-proc destroyWrites(c: var LiftingCtx; typ: TypeCursor; w: var HookWalk): bool
+proc hookWrites(c: var LiftingCtx; typ: TypeCursor; w: var HookWalk): bool
 
 proc isInheritable(typ: TypeCursor): bool =
   typ.isSymbol and hasRtti(typ.symId)
 
-proc destroyWritesFields(c: var LiftingCtx; body: Cursor; w: var HookWalk): bool =
+proc hookWritesFields(c: var LiftingCtx; body: Cursor; w: var HookWalk): bool =
   var n = body
   n = sub(n) # skip `(object` token; bound the walk, `n` is a copy
   result = false
-  if n.kind != DotToken and destroyWrites(c, n, w): result = true
+  if n.kind != DotToken and hookWrites(c, n, w): result = true
   skip n # basetype
   if not result and n.hasMore and n.kind != DotToken:
     var iter = initObjFieldIter()
     while nextField(iter, n):
       let field = takeLocal(n, SkipFinalParRi)
       if field.kind in {FldY, GfldY}:
-        if not hasPragma(field.pragmas, CursorP) and destroyWrites(c, field.typ, w):
+        if not hasPragma(field.pragmas, CursorP) and hookWrites(c, field.typ, w):
           return true
       else:
         skip n
 
-proc destroyWrites(c: var LiftingCtx; typ: TypeCursor; w: var HookWalk): bool =
+proc hookWrites(c: var LiftingCtx; typ: TypeCursor; w: var HookWalk): bool =
   if typ.kind == Symbol:
     let s = typ.symId
-    let hook = lookupHookSym(c, attachedDestroy, s)
+    var hook = lookupHookSym(c, w.op, s)
+    # a written `=copy` without a `=dup`: the derived `=dup` calls it
+    if w.op == attachedDup and not isWrittenHook(hook): hook = lookupHookSym(c, attachedCopy, s)
     # a lifted hook is a `proc` whatever it does: the fields below tell
     let written = isWrittenHook(hook)
     let outer = w.reach
@@ -1720,18 +1723,23 @@ proc destroyWrites(c: var LiftingCtx; typ: TypeCursor; w: var HookWalk): bool =
     if written:
       let h = tryLoadSym(hook)
       let r = asRoutine(h.decl)
+      # what an `.error` hook forbids to copy is only ever moved
+      if w.op in {attachedDup, attachedCopy} and hasPragma(r.pragmas, ErrorP):
+        w.reach = outer
+        return false
       if whichEffect(h.decl.stmtKind, r.pragmas) == HasSideEffect: return true
     let r = asTypeDecl(res.decl)
     if r.isGeneric: return true
     case r.body.typeKind
     of ObjectT:
-      result = (not w.exact and hasRtti(r.pragmas)) or destroyWritesFields(c, r.body, w)
+      result = (w.op == attachedDestroy and not w.exact and hasRtti(r.pragmas)) or
+        hookWritesFields(c, r.body, w)
     of RefT:
-      result = hasRtti(r.pragmas) or destroyWrites(c, r.body, w)
+      result = (w.op == attachedDestroy and hasRtti(r.pragmas)) or hookWrites(c, r.body, w)
     of PtrT:
-      result = (hasRtti(r.pragmas) and w.reach != ptrNone) or destroyWrites(c, r.body, w)
+      result = (w.op == attachedDestroy and hasRtti(r.pragmas) and w.reach != ptrNone) or hookWrites(c, r.body, w)
     else:
-      result = destroyWrites(c, r.body, w)
+      result = hookWrites(c, r.body, w)
     w.reach = outer
   else:
     case typ.typeKind
@@ -1739,25 +1747,27 @@ proc destroyWrites(c: var LiftingCtx; typ: TypeCursor; w: var HookWalk): bool =
       let outer = w.reach
       if outer != ptrAll: w.reach = ptrNone
       result = outer != ptrNone and
-        (isInheritable(typ.childCursor) or destroyWrites(c, typ.childCursor, w))
+        ((w.op == attachedDestroy and isInheritable(typ.childCursor)) or
+         hookWrites(c, typ.childCursor, w))
       w.reach = outer
     of RefT:
-      result = isInheritable(typ.childCursor) or destroyWrites(c, typ.childCursor, w)
+      result = w.op == attachedDestroy and
+        (isInheritable(typ.childCursor) or hookWrites(c, typ.childCursor, w))
     of UarrayT, SinkT, ArrayT, OwnedT, DistinctT:
-      result = destroyWrites(c, typ.childCursor, w)
+      result = hookWrites(c, typ.childCursor, w)
     of ObjectT:
-      result = destroyWritesFields(c, typ, w)
+      result = hookWritesFields(c, typ, w)
     of TupleT, ClosureTupleT:
       var tup = typ
       tup = sub(tup)
       result = false
       while tup.hasMore:
-        if destroyWrites(c, getTupleFieldType(tup), w): return true
+        if hookWrites(c, getTupleFieldType(tup), w): return true
         skip tup
     of RoutineTypes:
       # not `isClosureProcType`: the type of a `var f = proc …` is still the
       # literal's declaration here, which below lambdalifting is a bare function
-      result = procHasPragma(typ, ClosureP)
+      result = w.op == attachedDestroy and procHasPragma(typ, ClosureP)
     of IntT, UIntT, FloatT, BoolT, CharT, SetT, EnumT, HoleyEnumT, AnumT, VoidT,
        CstringT, PointerT, RangetypeT, NiltT, LentT, MutT, OutT, VarargsT, TypedescT:
       result = false
@@ -1772,14 +1782,21 @@ proc destroyHasSideEffect*(c: var LiftingCtx; typ: TypeCursor; exact = false): b
   ## A method and a closure's environment are not known here and count as well;
   ## with `exact` the value itself is known to be of no derived type.
   ## Generous: `true` for whatever is not understood.
-  var w = HookWalk(exact: exact, reach: ptrNone, seen: @[])
-  result = destroyWrites(c, typ, w)
+  var w = HookWalk(op: attachedDestroy, exact: exact, reach: ptrNone, seen: @[])
+  result = hookWrites(c, typ, w)
 
 proc viewedDestroyHasSideEffect*(c: var LiftingCtx; typ: TypeCursor): bool =
   ## `destroyHasSideEffect` for the elements behind a view such as `openArray`.
   ## The view has no `=destroy`, but a store to an element through it runs one.
-  var w = HookWalk(exact: true, reach: ptrOnce, seen: @[])
-  result = isViewType(typ) and destroyWrites(c, typ, w)
+  var w = HookWalk(op: attachedDestroy, exact: true, reach: ptrOnce, seen: @[])
+  result = isViewType(typ) and hookWrites(c, typ, w)
+
+proc hooksHaveSideEffect*(c: var LiftingCtx; ops: set[AttachedOp]; typ: TypeCursor): bool =
+  ## `destroyHasSideEffect` for the hooks `ops` of a `typ`.
+  result = false
+  for op in ops:
+    var w = HookWalk(op: op, exact: true, reach: ptrNone, seen: @[])
+    if hookWrites(c, typ, w): result = true
 
 proc createLiftingCtx*(thisModuleSuffix: string, bits: int; frontendHooks: ref Table[SymId, HooksPerType] = nil;
                        cycles = false): ref LiftingCtx =

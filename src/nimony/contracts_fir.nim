@@ -1479,6 +1479,24 @@ proc storedRootOf(c: var FirContext; dest: Cursor): WrittenRoot =
   else:
     result = writtenRootOf(c.typeCache, dest, c.p.aliasInits)
 
+proc storesByHook(c: var FirContext; n: Cursor): bool =
+  ## Does the assignment, declaration, `return` or constructor `n` copy a value
+  ## it stores by a hook that is a barrier?
+  if c.p.nodestroy: return false
+  var value = default(Cursor)
+  case n.stmtKind
+  of AsgnS:
+    value = n.childCursor
+    skip value
+  of RetS:
+    value = n.childCursor
+  of VarS, LetS, ResultS, GvarS, GletS, TvarS, TletS:
+    value = asLocal(n).val
+  else:
+    if n.exprKind in {OconstrX, NewobjX, NewrefX, AconstrX, TupconstrX}: value = n
+  result = not cursorIsNil(value) and not value.isDotToken and
+    copyIsBarrier(c.typeCache, c.lifter[], value)
+
 proc killIsBarrier(c: var FirContext; kill: Cursor): bool =
   ## Does a local the `(kill …)` ends die by a `=destroy` that is a barrier?
   result = false
@@ -4637,6 +4655,9 @@ proc traverseExpr(c: var FirContext; pc: var Cursor; call: var CallContext) =
         traverseExpr c, pc, call
   else:
     inc pc  # ParRi/close (classic) or stray suffix (nifcore)
+  if not c.rereading and (storesByHook(c, start) or
+      start.exprKind == DupX and isBarrierHookCall(c.typeCache, c.lifter[], start)):
+    forgetShared(c)
   if c.p.lentTemps.len > 0: readTemps c, start
 
 type
@@ -4784,6 +4805,22 @@ proc checkMovedOut(c: var FirContext; value: Cursor; action: string;
     if not isTrivial(c.lifter[], typ): # a bitwise copy moves nothing
       checkBorrowConflict(c, value, value.info, action, temps, held)
 
+proc copiedByHook(c: var FirContext; param: Local; arg: Cursor): bool =
+  ## Is `arg` copied or moved into the `sink` parameter `param` by a barrier?
+  param.typ.typeKind == SinkT and not c.p.nodestroy and not c.rereading and
+    copyIsBarrier(c.typeCache, c.lifter[], arg)
+
+proc lastCopiedArg(c: var FirContext; args, params: Cursor): int =
+  ## The position of the last argument `copiedByHook`, -1 if there is none.
+  result = -1
+  var arg = args
+  var formal = params
+  var i = 0
+  while arg.hasMore and formal.hasMore:
+    if copiedByHook(c, takeLocal(formal, SkipFinalParRi), arg): result = i
+    skip arg
+    inc i
+
 proc analyseCallArgs(c: var FirContext; n: var Cursor; call: var CallContext;
                      named: openArray[SymId]) =
   ## `named`: the variables the call writes by name (`isBarrierCall`).
@@ -4817,7 +4854,13 @@ proc analyseCallArgs(c: var FirContext; n: var Cursor; call: var CallContext;
   var mutatesUnknown = false
   var mutatedArgs: seq[Cursor] = @[]
   var heldTemps: seq[SymId] = @[] # `lent` temps an earlier argument passes on
+  let lastCopied = lastCopiedArg(c, args, fnType)
+  var argPos = 0
   while n.hasMore:
+    # the copies for the `sink` parameters are made before the call reads the
+    # other arguments
+    if argPos < lastCopied: forgetShared(c)
+    inc argPos
     if not fnType.hasMore:
       # All formal params consumed but args remain (e.g. varargs that were
       # consumed without a matching VarargsT param, or similar edge cases).
@@ -4907,7 +4950,9 @@ proc analyseCallArgs(c: var FirContext; n: var Cursor; call: var CallContext;
     let syncRoot = if isSync and pk in {MutT, OutT, PtrT, PointerT}: sharedRootPos(c, n)
                    else: -1
     if syncRoot >= 0: c.syncArgs.incl syncRoot
+    let arg = n
     traverseExpr c, n, call
+    if copiedByHook(c, param, arg): forgetShared(c)
     if syncRoot >= 0: c.syncArgs.excl syncRoot
   if needsBorrowCheck and not c.features.contains(LenientAliasingFeature):
     borrowCheckForCall c, args, modes
@@ -4999,7 +5044,8 @@ proc analyseCall(c: var FirContext; n: var Cursor; call: var CallContext) =
   # no exit, exactly as a `raise`/`return` would.
   var isNoReturn = false
   var named: seq[SymId] = @[]
-  let barrier = isBarrierCall(c.typeCache, c.lifter[], n, c.p.aliasInits, named)
+  let barrier = isBarrierCall(c.typeCache, c.lifter[], n, c.p.aliasInits, named,
+                              copies = not c.p.nodestroy)
   n.into: # call instruction
     block:
       var pragmas = skipProcTypeToParams(getType(c.typeCache, n))
@@ -5876,6 +5922,7 @@ proc scanLoopWrites(c: var FirContext; n: var Cursor; w: var LoopWrites) =
     return
   if n.stmtKind == YldS: noteBarrier(w, []) # runs the caller's loop body
   if isBarrierHookCall(c.typeCache, c.lifter[], n): noteBarrier(w, [])
+  if storesByHook(c, n): noteBarrier(w, [])
   if isRoutine(n.symKind):
     let r = asRoutine(n)
     if r.kind in {TemplateY, MacroY} or r.isGeneric:
@@ -5937,7 +5984,9 @@ proc scanLoopWrites(c: var FirContext; n: var Cursor; w: var LoopWrites) =
   if n.exprKind in CallKinds:
     w.preserved.setLen 0
     var named: seq[SymId] = @[]
-    if isBarrierCall(c.typeCache, c.lifter[], n, c.p.aliasInits, named): noteBarrier(w, named)
+    if isBarrierCall(c.typeCache, c.lifter[], n, c.p.aliasInits, named,
+                     copies = not c.p.nodestroy):
+      noteBarrier(w, named)
     var stepLoc = InvalidVarId
     var delta = createNaN()
     var mayWrap = false
@@ -6306,7 +6355,8 @@ proc traverseFor(c: var FirContext; n: var Cursor) =
     if iter.isSymbol and c.p.aliasInits.hasKey(iter.symId):
       iter = c.p.aliasInits.getOrQuit(iter.symId)
     let iterBarrier = iter.exprKind notin CallKinds or
-      isBarrierCall(c.typeCache, c.lifter[], iter, c.p.aliasInits, iterNamed)
+      isBarrierCall(c.typeCache, c.lifter[], iter, c.p.aliasInits, iterNamed,
+                    copies = not c.p.nodestroy)
     traverseExpr c, n, call
     var binders: seq[SymId] = @[]
     declareForVars c, n, firstArg, binders
@@ -6355,7 +6405,7 @@ proc traverseRet(c: var FirContext; n: var Cursor; call: var CallContext) =
   ## rewrote this to `result = value`), so it initializes `result` on this exit.
   let info = n.info
   # the locals still alive are destroyed on the way out, which no `kill` shows
-  if c.p.destroysAtExit: forgetShared(c)
+  if c.p.destroysAtExit or storesByHook(c, n): forgetShared(c)
   n.into:
     if n.isDotToken:
       verifyEnsuresPastFins c, (if c.p.resultSym != NoSymId: getVarId(c, c.p.resultSym) else: InvalidVarId), info, c.p.resultSym
@@ -7115,6 +7165,9 @@ proc traverseStmt(c: var FirContext; n: var Cursor; call: var CallContext) =
     else:
       # Unknown statement - skip it wholesale
       skip n
+  if start.stmtKind in {AsgnS, VarS, LetS, ResultS, GvarS, GletS, TvarS, TletS} and
+      storesByHook(c, start):
+    forgetShared(c)
   if c.p.lentTemps.len > 0: readTemps c, start
 
 proc traverseToplevel(c: var FirContext; n: var Cursor) =

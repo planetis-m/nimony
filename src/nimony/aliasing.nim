@@ -25,6 +25,8 @@
 ## - the destruction of a value whose `=destroy` is not a `func`: when its
 ##   local dies, when it is assigned to, or in a `func` that is handed it as
 ##   `var`, `out` or `sink`, or by an explicit call of the hook;
+## - a copy whose `=dup` or `=copy` is not a `func`, or a move whose
+##   `=wasMoved` is not;
 ## - a `yield`, where the caller's loop body runs.
 ##
 ## A barrier keeps what is known about the variables it writes by name: the
@@ -35,7 +37,7 @@ include ".." / lib / nifprelude
 include ".." / lib / compat2
 import ".." / lib / symparser
 import nimony_model, decls, programs, typenav, typeprops
-import ".." / hexer / lifter
+import ".." / hexer / [lifter, duplifier]
 
 type
   WrittenRoot* = object
@@ -201,19 +203,49 @@ proc explicitHook(n: Cursor; arg: var Cursor): set[AttachedOp] =
 
 proc isBarrierHookCall*(tc: var TypeCache; lifter: var LiftingCtx; n: Cursor): bool =
   ## Is `n` the explicit call of a hook, and is that a barrier? The old value of
-  ## a `=copy` or `=sink` is destroyed too.
+  ## a `=copy` or `=sink` is destroyed too, and a generated `=copy` may be a
+  ## `=dup` into the emptied destination.
   var arg = default(Cursor)
-  let ops = explicitHook(n, arg)
-  result = ops * {attachedDestroy, attachedCopy, attachedSink} != {} and
-    destroyHasSideEffect(lifter, skipModifier(getType(tc, arg)),
-                         exact = attachedDestroy notin ops)
+  var ops = explicitHook(n, arg)
+  if ops == {}: return false
+  let typ = skipModifier(getType(tc, arg))
+  if attachedDestroy in ops: return destroyHasSideEffect(lifter, typ)
+  if attachedCopy in ops: ops.incl {attachedDup, attachedWasMoved}
+  if ops * {attachedCopy, attachedSink} != {}: ops.incl attachedDestroy
+  result = hooksHaveSideEffect(lifter, ops, typ)
+
+proc copyIsBarrier*(tc: var TypeCache; lifter: var LiftingCtx; value: Cursor): bool =
+  ## Does storing `value` run a hook that is no `func`? A location is copied by
+  ## its `=dup` or `=copy`, or moved and then emptied by its `=wasMoved`: which
+  ## of them is not known here. A constructor stores each of its elements.
+  var v = value
+  while v.exprKind in ConvKinds:
+    inc v
+    skip v
+  result = false
+  if v.exprKind in {OconstrX, NewobjX, NewrefX, AconstrX, TupconstrX}:
+    v = sub(v)
+    skip v # type
+    while v.hasMore and not result:
+      var e = v
+      if e.substructureKind == KvU:
+        inc e
+        skip e # field name
+      result = copyIsBarrier(tc, lifter, e)
+      skip v
+  elif not constructsValue(v, derefConstructs = false):
+    let typ = getType(tc, v)
+    result = typ.typeKind != NiltT and
+      hooksHaveSideEffect(lifter, {attachedDup, attachedWasMoved}, typ)
 
 proc isBarrierCall*(tc: var TypeCache; lifter: var LiftingCtx; call: Cursor;
-                    inits: Table[SymId, Cursor]; named: var seq[SymId]): bool =
+                    inits: Table[SymId, Cursor]; named: var seq[SymId];
+                    copies = true): bool =
   ## Is the call `call` a barrier, by its callee or by what it is handed as
   ## `var`? `named` receives the variables it writes by name. A `func` may
   ## destroy what it is handed as `var` or `sink`: a `=destroy` that is no
-  ## `func` then writes what is not named.
+  ## `func` then writes what is not named. So does the copy a `sink` gets,
+  ## unless the caller is `.nodestroy` and so not `copies`.
   var runsHook = isBarrierHookCall(tc, lifter, call)
   var n = call
   inc n
@@ -233,7 +265,8 @@ proc isBarrierCall*(tc: var TypeCache; lifter: var LiftingCtx; call: Cursor;
       let prev = params
       let t = takeLocal(params, SkipFinalParRi).typ
       if t.typeKind in {MutT, OutT, SinkT} and destroyHasSideEffect(lifter, t.childCursor, exact = true) or
-          t.typeKind in {MutT, OutT} and viewedDestroyHasSideEffect(lifter, t.childCursor):
+          t.typeKind in {MutT, OutT} and viewedDestroyHasSideEffect(lifter, t.childCursor) or
+          copies and t.typeKind == SinkT and copyIsBarrier(tc, lifter, n):
         runsHook = true
       if t.typeKind in {MutT, OutT}: isVar = true
       elif t.typeKind == VarargsT: params = prev
