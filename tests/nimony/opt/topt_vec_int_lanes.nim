@@ -63,6 +63,31 @@ proc inRange[T](old, x, k: T) {.untyped.} =
         if s[i] != (if within: x + x + k else: old): inc bad
   echo "wrong: ", bad
 
+# Literals, and an element updated in place, through raw pointers only.
+
+proc literals(r, a: ptr UncheckedArray[int8]; n: int) {.noinline.} =
+  for i in 0 ..< n: r[i] = -3'i8
+  for i in 0 ..< n - 1: r[i] = a[i] + 100'i8
+
+proc literals(r, a: ptr UncheckedArray[int64]; n: int) {.noinline.} =
+  for i in 0 ..< n: r[i] = -3
+  for i in 0 ..< n - 1: r[i] = a[i] + 0x7000_0000_0000_0000
+
+proc increment[T](r, a: ptr UncheckedArray[T]; n: int; k: T) {.untyped, noinline.} =
+  for i in 0 ..< n: r[i] += a[i]
+  for i in 0 ..< n: r[i] += k
+
+proc rawPointers[T](x, k: T) {.untyped.} =
+  var r = default(array[19, T])
+  var a = default(array[19, T])
+  for i in 0 ..< 19: a[i] = x
+  let pr = cast[ptr UncheckedArray[T]](addr r[0])
+  let pa = cast[ptr UncheckedArray[T]](addr a[0])
+  increment(pr, pa, 18, k)
+  # overlapping ranges: each element adds the one just written
+  increment(cast[ptr UncheckedArray[T]](addr a[1]), pa, 18, T(0))
+  echo r[0], " ", r[16], " ", r[17], " ", r[18], " ", a[1], " ", a[18]
+
 # A store next to a sum of another type.
 
 proc addAndSum(r, a: ptr UncheckedArray[int32]; f: ptr UncheckedArray[float32];
@@ -95,6 +120,22 @@ proc main =
   inRange(1'u16, 65_000'u16, 40_000'u16)
   inRange(1'i32, -7'i32, low(int32))
   inRange(1'i64, high(int64), -2'i64)
+
+  rawPointers(100'i8, 1'i8)
+  rawPointers(65_000'u16, 40_000'u16)
+  rawPointers(high(int32), -5'i32)
+  rawPointers(-101'i64, high(int64))
+  var r8 = default(array[19, int8])
+  var a8 = default(array[19, int8])
+  var r64 = default(array[19, int64])
+  var a64 = default(array[19, int64])
+  for i in 0 ..< 19:
+    a8[i] = 100'i8
+    a64[i] = high(int64)
+  literals(cast[ptr UncheckedArray[int8]](addr r8[0]), cast[ptr UncheckedArray[int8]](addr a8[0]), 18)
+  literals(cast[ptr UncheckedArray[int64]](addr r64[0]), cast[ptr UncheckedArray[int64]](addr a64[0]), 18)
+  echo r8[0], " ", r8[16], " ", r8[17], " ", r8[18]
+  echo r64[0], " ", r64[16], " ", r64[17], " ", r64[18]
 
   var a32 = default(array[16, int32])
   var a16 = default(array[16, int16])
