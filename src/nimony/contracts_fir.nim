@@ -5882,10 +5882,12 @@ proc scanLoopWrites(c: var FirContext; n: var Cursor; w: var LoopWrites) =
     fnOf = sub(fnOf)
     var params = default(Cursor)
     let fnSym = extractSymId(fnOf)
+    var isIter = false
     if fnSym != NoSymId:
       let routine = tryLoadSym(fnSym)
       if routine.status == LacksNothing and isRoutine(routine.decl.symKind):
         params = asRoutine(routine.decl).params
+        isIter = routine.decl.symKind == IteratorY
     if cursorIsNil(params):
       # a routine value: its type tells which arguments are `var`
       if w.localTypes.hasKey(fnSym):
@@ -5924,6 +5926,9 @@ proc scanLoopWrites(c: var FirContext; n: var Cursor; w: var LoopWrites) =
         if not cursorIsNil(info.typ) and info.typ.typeKind in {MutT, OutT}:
           noteWrite(w, getVarId(c, sym), ivUnknown)
           noteDerivedOf(c, w, sym, InvalidVarId)
+      if isIter and r.exprKind == HaddrX:
+        # no `(unknown …)` follows the call of a `for`
+        noteWriteTo(c, w, r.childCursor, default(Cursor))
       if writes:
         for v in staleThroughCalls(c, r):
           if v notin w.preserved: noteWrite(w, v, ivUnknown)
