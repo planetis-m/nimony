@@ -604,13 +604,15 @@ proc processSingleImport(c: var DepContext; it: var Cursor; current: Node) =
       if not whenMarkerHolds(c, x):
         return
       skip x, SkipCond  # step past conditional marker, same as processImport
-    filenameVal(x, files, hasError, allowAs = true)
+    importedFilename(x, files, hasError)
     while x.hasMore: skip x  # (the rest of the children are the included/excluded names; processed elsewhere)
   if hasError:
     discard "ignore wrong `from` statement"
   else:
     for f in files:
-      if f.plugin.len == 0:
+      if f.isCyclic:
+        importCyclicModule c, f.path, info, current
+      elif f.plugin.len == 0:
         importSingleFile c, f.path, info, current, false
       else:
         processPluginImport c, f, info, current
