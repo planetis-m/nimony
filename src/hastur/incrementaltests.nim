@@ -1098,6 +1098,26 @@ proc incrementalTests*() =
     sleep 1100
     runInit("lose", midCode, "leaf\nmain 3 true 6", false)
 
+  # A C header is an input of the objects whose `.c` includes it, one found
+  # through `-isystem` as well: its edit runs the C compiler for them and the
+  # link, and the build after that has nothing to do.
+  block:
+    inc phases
+    let root = absolutePath("nimcache" / "incremental-header")
+    removeDir root
+    createDir root
+    writeFile root / "app.nim",
+      "import std/syncio\nproc hx(): cint {.importc: \"HX\", header: \"x.h\".}\necho hx()\n"
+    let cmd = nimony.quoteShell & " c -r --silentMake --report --nimcache:" & (root / "cache").quoteShell &
+              " " & quoteShell("--passC:-isystem" & root) & " " & quoteShell(root / "app.nim")
+    for (label, value, compiled) in [("header-cold", 7, -1), ("header-edit", 8, 1), ("header-settle", 8, 0)]:
+      if label != "header-settle": writeFile root / "x.h", "#define HX() " & $value & "\n"
+      let r = run(label, cmd)
+      expect lastOutput.contains("\n" & $value & "\n"), label & ": expected " & $value & ", got: " & lastOutput
+      if r.len == 2 and compiled >= 0:
+        expect reportField(r[1], "cc") == compiled,
+               label & ": cc ran " & $reportField(r[1], "cc") & " times (expected " & $compiled & ")"
+
   # Phase 22: a `=wasMoved` that an imported module gains or loses changes
   # which modules have startup code, without an edit of theirs (#3555).
   # `model` gets the hook for the type of a field and loses it again. The
