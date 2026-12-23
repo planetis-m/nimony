@@ -219,6 +219,12 @@ proc getSize(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; n: Cursor
     if cacheKey != NoSymId: cache[cacheKey] = c2
     combine c, c2
 
+  of UarrayT:
+    # takes no space of its own, but is aligned like its element
+    var elem = createSizeofValue(c.strict)
+    getSize(elem, cache, n.childCursor, ptrSize)
+    update c, 0, max(elem.maxAlign, 1)
+    c.overflow = c.overflow or elem.overflow
   of ArrayT:
     var elem = createSizeofValue(c.strict)
     getSize(elem, cache, n.childCursor, ptrSize)
@@ -263,7 +269,7 @@ proc getSize(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; n: Cursor
   of RangetypeT:
     getSize c, cache, n.childCursor, ptrSize
   of NoType, ErrT, VoidT, VarargsT, OrT, AndT, NotT,
-     ConceptT, StaticT, InvokeT, UarrayT,
+     ConceptT, StaticT, InvokeT,
      AutoT, SymkindT, TypekindT, TypedescT, UntypedT, TypedT, OrdinalT,
      PluginCallT:
     c.overflow = true
