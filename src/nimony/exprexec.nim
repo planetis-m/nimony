@@ -621,10 +621,7 @@ proc entryPoint(c: var SynthesizeSerializerCtx; orig: TypeCursor; arg: Cursor) =
     primitiveCall(c, "writeNifStr", arg)
     return
   elif orig.typeKind == CstringT:
-    genStringCall(c, "writeNifParLe", "conv")
-    genTypeCall(c, orig)
-    primitiveCall(c, "writeNifStr", arg)
-    genParRiCall c
+    primitiveCall(c, "writeNifCstr", arg)
     return
 
   let typ = toTypeImpl orig
