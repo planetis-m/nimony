@@ -68,7 +68,7 @@ proc parseTypePragmas(n: Cursor): TypePragmas =
     n.into PragmasU:
       while n.hasMore:
         case n.pragmaKind:
-        of {PackedP, UnionP, InheritableP, IncompleteStructP}:
+        of {PackedP, UnionP, InheritableP, PureP, IncompleteStructP}:
           result.pragmas.incl n.pragmaKind
           skip n
         else:
@@ -202,8 +202,8 @@ proc getSize(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; n: Cursor
     var c2 = createSizeofValue(c.strict, PackedP in pragmas.pragmas)
     if not n.isDotToken:  # base type
       getSize(c2, cache, n, ptrSize)
-    elif InheritableP in pragmas.pragmas:
-      # No explicit base, but inheritable: account for the RTTI pointer in
+    elif InheritableP in pragmas.pragmas and PureP notin pragmas.pragmas:
+      # No explicit base, but inheritable and not pure: account for the RTTI pointer in
       # `c2` so the *cached* size matches the actual size. Updating `c`
       # directly works for the immediate caller but stores size=0 for an
       # inheritable empty-base object in the cache, poisoning every later
