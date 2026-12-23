@@ -168,12 +168,8 @@ const
     "tests/nimony/times/ttimeslocal",
     # arkham: "aggregate sym store rhs baseobj".
     "tests/nimony/methods/tmof",
-    # arkham: "aggregate call-arg of non-nominal type".
-    "tests/nimony/const/tconstcstring",
     # arkham: "malformed type".
     "tests/nimony/cps/tclosure_iter_bare_yield",
-    # nifasm: "Operation 'cmp' requires a comparable type, got void".
-    "tests/nimony/opt/topt_cstring_literal_index",
     # `dlopen`/`iconv` through `dynlib`: a static native executable has no
     # dynamic loader. Not a gap to close in this backend's static mode.
     "tests/nimony/stdlib/tdynlib",
@@ -228,6 +224,9 @@ const
     # Two ref types whose payload symbols concatenate alike (`Foo.Obj.0.m`,
     # `FooObj.0.m`) shared one type key; arkham asserted on a missing field.
     "tests/nimony/object/trefobj_name_key",
+    # Object slicing into a global, field, element, pointee or register-homed
+    # parameter: arkham copies the base part itself, C reads the base member.
+    "tests/nimony/object/tslice_store",
     # Portable intrinsics: `(instr …)` lowers to the target's own instruction —
     # x86-64 `bsf`, AArch64 `rbit`+`clz` — so this is the one test whose point is
     # that the C and native backends agree on results they reach by different
@@ -264,6 +263,9 @@ const
     # `low(T) div -1` / `low(T) mod -1` at every signed width: x64 `idiv` traps
     # there, and the A64 `sdiv` quotient of a narrow type left its range.
     "tests/nimony/basicarith/tdivmod_min",
+    # Conversions and casts to a narrower type: arkham narrows them in a register,
+    # where the C compiler does it under `nimony c`.
+    "tests/nimony/typeconversions/tnarrowcasts",
     # shoggoth's `(memset …)`/`(memcpy …)` nodes (#2350): arkham lowers them
     # with the inline `mem*` loops, whose operands are no longer leaves — the
     # address of `p[i]` stages its index through a scratch register.

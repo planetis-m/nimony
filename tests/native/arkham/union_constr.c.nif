@@ -1,0 +1,47 @@
+(.nif27)
+(stmts
+ (type :Arr9.0 .
+  (array
+   (u 8)9))
+ (type :U.0 .
+  (union
+   (fld :x.0 .
+    (i 64))
+   (fld :y.0 . Arr9.0)))
+ (proc :exit.0
+  (params
+   (param :code.0 .
+    (i 32))).
+  (pragmas
+   (importc "exit"))
+  (stmts .))
+ (proc :main.0
+  (params)
+  (i 32)
+  (pragmas
+   (exportc "main"))
+  (stmts
+   (var :u.0 . U.0
+    (oconstr U.0
+     (kv x.0 5)))
+   (var :r.0 .
+    (i 64)
+    (dot u.0 x.0 0))
+   (asgn
+    (at
+     (dot u.0 y.0 0)8)200)
+   (asgn u.0
+    (oconstr U.0
+     (kv x.0 37)))
+   (call exit.0
+    (conv
+     (i 32)
+     (add
+      (i 64)
+      (add
+       (i 64)r.0
+       (dot u.0 x.0 0))
+      (conv
+       (i 64)
+       (at
+        (dot u.0 y.0 0)8))))))))

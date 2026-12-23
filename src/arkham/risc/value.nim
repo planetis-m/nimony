@@ -149,6 +149,7 @@ proc prematLval*(g: var CodeGen; c: Cursor)
 proc genConstr*(g: var CodeGen; c: Cursor; dst: Location)
 proc genAconstr*(g: var CodeGen; c: Cursor; dst: Location)
 proc genAggrInPlace*(g: var CodeGen; c: Cursor; p: Reg)
+proc genZeroFill*(g: var CodeGen; p: Reg; total: int)
 
 # ── fused value core (step 3): decide-and-emit overloads ─────────────────────
 # The destination is a threaded parameter (constraint in, resolved location
@@ -1351,12 +1352,6 @@ proc constrFieldStores*(g: var CodeGen; c: Cursor; base: Location) =
   ## same destination, since nifasm flattens inherited fields); or a leading BARE
   ## value (the inherited base's positional initializer — the RTTI/vtable header at
   ## offset 0; `aggrLayout` lists base fields first). Mirrors the leng C backend.
-  var base = base
-  var loaded = NoReg
-  if base.kind == StackPtr:
-    loaded = g.takeBridge()
-    g.emScalarLoad(loaded, base.ptrName)
-    base = regLoc(loaded, ScalarSlot)
   var tc = c; inc tc                                    # the constructed type symbol
   let typeSym = tc.symId
   # A UNION constructor is the one that is NOT total — the x64 twin
@@ -1369,26 +1364,28 @@ proc constrFieldStores*(g: var CodeGen; c: Cursor; base: Location) =
   #
   # `&u` is taken as `&u.<first member>`: a union's members all sit at offset 0,
   # so that IS the union's address, and `emFieldAddr` already handles every base
-  # form this side has.
+  # form this side has. The zeroing precedes the `StackPtr` load below, which
+  # holds a bridge: `genZeroFill` needs both that RV32 has.
   if typeSymIsUnion(g.prog, typeSym):
     let un = aggrByteSize(g.prog, typeSym)
-    let ulay = aggrLayout(g.prog, typeSym)
-    if un > 0 and ulay.len > 0:
-      let m0 = ulay[0].name
+    if un > 0:
+      let m0 = aggrLayout(g.prog, typeSym)[0].name
       let mSlot = g.fieldSlotByName(typeSym, m0)
-      let udst =
-        case base.kind
-        of NamedStack: fieldLoc(typeSym, m0, base.name, mSlot)
-        of InReg:      fieldLocReg(typeSym, m0, base.r, mSlot)
-        of Mem:        fieldLocLval(typeSym, m0, base.cur, mSlot)
-        else: raiseAssert "arkham a64n: bad union oconstr base " & $base.kind
-      let up = g.takeBridge(ScalarSlot)
-      g.emFieldAddr(udst, up)
-      let uz = g.takeBridge(ScalarSlot, avoid = up)
-      g.movImm(uz, 0)
-      g.emZeroBytesThroughPtr(up, uz, un)
-      g.dropBridge uz
-      g.dropBridge up
+      let up = g.takeFillReg("a union constructor base")
+      case base.kind
+      of StackPtr:   g.emScalarLoad(up, base.ptrName)
+      of NamedStack: g.emFieldAddr(fieldLoc(typeSym, m0, base.name, mSlot), up)
+      of InReg:      g.emFieldAddr(fieldLocReg(typeSym, m0, base.r, mSlot), up)
+      of Mem:        g.emFieldAddr(fieldLocLval(typeSym, m0, base.cur, mSlot), up)
+      else: raiseAssert "arkham a64n: bad union oconstr base " & $base.kind
+      g.genZeroFill(up, un)
+      g.dropFillReg up
+  var base = base
+  var loaded = NoReg
+  if base.kind == StackPtr:
+    loaded = g.takeBridge()
+    g.emScalarLoad(loaded, base.ptrName)
+    base = regLoc(loaded, ScalarSlot)
   var cc = c
   cc.into:
     skip cc                                             # the constructed type
@@ -1620,35 +1617,6 @@ proc genAggrInPlace*(g: var CodeGen; c: Cursor; p: Reg) =
   else:
     raiseAssert "arkham " & g.md.targetName & ": in-place aggregate build of " & $x.exprKind
 
-proc genBaseobj*(g: var CodeGen; c: Cursor; dst: Location) =
-  ## `(baseobj BaseType depth value)` — an object→base up-conversion (slicing). The base
-  ## sub-object is laid out FIRST (offset 0), so the base view is the value's prefix: build
-  ## the (derived) `value` into a synthetic temp, then copy the BaseType fields into the
-  ## aggregate destination `dst`. Mirror of the x64 path (a64 copies field-by-field).
-  assert dst.kind == NamedStack, "arkham a64n: baseobj into " & $dst.kind
-  var cc = c
-  cc.into:
-    let baseTy = cc; skip cc                              # base type (a Symbol)
-    skip cc                                               # depth — ignored
-    let valC = cc
-    let pos = g.posOf(valC)
-    let derivedTy = g.getType(valC)
-    let dtmp = g.lengSym(synth("botmp") & $pos & ".0")
-    g.emTypedStackVar(dtmp, derivedTy)
-    g.varType[dtmp] = derivedTy.symId
-    g.genStore(valC, namedStackLoc(dtmp, g.exprSlot(valC)))   # build derived
-    # The base view is the derived value's PREFIX (base fields first, offset 0), so a
-    # flat copy of `sizeof(BaseType)` bytes is exact — and unlike a per-field copy it
-    # stays correct when a base field is itself an aggregate.
-    g.withBridges(bdTwoInRegs, "a `baseobj` prefix copy"):
-      let dptr = g.takeBridge()
-      g.ab.tree LeaA64: (g.emReg dptr; g.ab.sym dst.name)
-      let tmp = g.takeBridge(avoid = dptr)
-      g.flatCopyToPtr(dtmp, aggrByteSize(g.prog, baseTy.symId), dptr, tmp)
-      g.dropBridge tmp
-      g.dropBridge dptr
-    while cc.hasMore: skip cc
-
 proc aggrAddrLoc*(g: var CodeGen; loc: Location; dest: Reg) =
   ## Address of an aggregate DESTINATION location into the (bound) `dest` — the dst twin
   ## of `aggrAddrInto`.
@@ -1778,6 +1746,28 @@ proc genAggrCopyStore*(g: var CodeGen; rhs: Cursor; dst: Location; size: int;
   g.unbindTemp(a1); g.unbindTemp(a0)
   g.freeVal(h1); g.freeVal(h0)
 
+proc genBaseobj(g: var CodeGen; c: Cursor; dst: Location; size: int) =
+  ## `(baseobj BaseType depth value)` — an object→base up-conversion (slicing). The base
+  ## sub-object is laid out FIRST (offset 0), so the base view is the value's prefix: build
+  ## the (derived) `value` into a synthetic temp, then copy the `size` bytes of BaseType
+  ## into `dst`. Mirror of the x64 path.
+  var valC = sub(c)
+  skip valC                                             # the base type
+  skip valC                                             # depth
+  if isAggrCopySrc(valC) and
+     (valC.kind != Symbol or g.plan.homeOfSym(valC.symId).kind != InRegPair):
+    # Already in memory: copy its prefix from there (it may be too big for a slot).
+    # The source is `c`, not `valC`: a register-pair `dst` takes its word count from
+    # the source's type. A register-pair source has no address, so it needs the temp.
+    g.genAggrCopyStore(c, dst, size)
+    return
+  let dtmp = g.lengSym(synth("botmp") & $g.posOf(valC) & ".0")
+  let derivedTy = g.getType(valC)
+  g.emTypedStackVar(dtmp, derivedTy)
+  g.varType[dtmp] = derivedTy.symId
+  g.genStore(valC, namedStackLoc(dtmp, g.exprSlot(valC)))   # build derived
+  g.genAggrCopyStore(c, dst, size, srcSlot = dtmp)
+
 proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
   ## The general destination-passing store: emit `rhs` so its value lands at `dst`. An
   ## aggregate COPY goes through the ONE `genAggrCopyStore`; constructors/calls/baseobj
@@ -1802,6 +1792,9 @@ proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
   let (dstAggr, aggrSize) = g.dstAggrInfo(dst)
   if dstAggr and isAggrCopySrc(rhs):                         # the ONE whole-aggregate copy path
     g.genAggrCopyStore(rhs, dst, aggrSize)
+    return
+  if dstAggr and rhs.kind == TagLit and rhs.exprKind == BaseobjC:
+    g.genBaseobj(rhs, dst, aggrSize)                     # object→base slice
     return
   if dstAggr and rhs.kind == TagLit and rhs.exprKind in {OconstrC, AconstrC} and
      constrReadsDst(rhs, dst, ordered = constrIsOrdered(g.prog, rhs)):
@@ -1845,8 +1838,6 @@ proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
         var d = dontCare
         g.emitCall(rhs, d)                               # ≤16B result in x0:x1
         g.regsToStruct(dstVar, tn, 0)
-    elif rhs.kind == TagLit and rhs.exprKind == BaseobjC:
-      g.genBaseobj(rhs, dst)                               # object→base slice
     else: raiseAssert "arkham a64n: aggregate store rhs " & $rhs.exprKind
   elif dst.kind in {Glob, Tvar} and dst.typ.kind == AMem:
     # Aggregate store into a GLOBAL or a THREADVAR: address it into a pointer scratch
@@ -2189,10 +2180,7 @@ proc emitValueImpl(g: var CodeGen; c: Cursor; dest: var Location) =
     g.forceRegDest(dest)
     if dest.kind == NamedStack and dest.spillTemp:
       g.produceIntoMem(c, dest); return
-    let nm = g.lengSym("msg." & $g.rodata.len & "." & g.prog.thisModuleSuffix)
-    # NUL-terminated: a literal's address alone does not say whether the callee reads
-    # it as a `cstring` or as a length-carrying `string` payload. See the x86-64 twin.
-    g.rodata.add (nm, strVal(c) & '\0')
+    let nm = g.strLitBlob(strVal(c))
     if dest.isTemp and not g.rb.isBoundTemp(dest.r): g.bindTemp(dest.r, dest.typ)
     g.emAdr(dest.r, nm)
   of TagLit:
@@ -3416,8 +3404,10 @@ proc emitCast*(g: var CodeGen; c: Cursor; dest: var Location) =
     g.emitFValue(inner, fv)
     assert fv.kind == InFReg, "arkham a64n: float→int operand " & $fv.kind
     if res.isTemp and not g.rb.isBoundTemp(res.r): g.bindTemp(res.r, res.typ)
-    if isCast:
+    if isCast:                                  # the low bits, as wide as the target
+      let tslot = slotOf(g.prog, tc)
       g.fmovToGpr(res.r, fv.f, fbits)
+      g.extendTo(res.r, tslot.size * 8, signed = tslot.kind == AInt)
     elif toBool:                                # the bits but the sign
       g.fmovToGpr(res.r, fv.f, fbits)
       g.binImm(LslA64, res.r, wordBits() + 1 - fbits)

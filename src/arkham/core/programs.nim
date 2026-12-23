@@ -212,6 +212,8 @@ type
                                             ## owner), so no separate buffer must be stored.
     voidPtr*: Cursor                        ## a synthesized `(ptr (void))` — the structural
                                             ## type of a `nil` literal (a generic pointer).
+    strLitType*: Cursor                     ## synthesized `(aptr (c 8))` — type of a bare
+                                            ## StrLit, the type hexer gives a `cstring`
     nilLit*: Cursor                         ## a synthesized Leng `(nil)` — the slot `typ` of
                                             ## a nil value, so its register binds to the asm
                                             ## `(nil)` type (not `(i 64)`) and emits `(nil)`.
@@ -973,6 +975,8 @@ proc collect*(buf: var TokenBuf; inputPath: string; tags: TagPool;
     result.procPtr = beginRead(ptBuf)
     var npBuf = parseFromBuffer("(ptr (void))", "", sharedTags = tags)
     result.voidPtr = beginRead(npBuf)
+    var slBuf = parseFromBuffer("(aptr (c 8))", "", sharedTags = tags)
+    result.strLitType = beginRead(slBuf)
     var nilBuf = parseFromBuffer("(nil)", "", sharedTags = tags)
     result.nilLit = beginRead(nilBuf)
     # The synthesized types a LITERAL gets. Target-width, not a fixed 64: an
@@ -1443,7 +1447,7 @@ proc unionBranchBody*(c: Cursor): Cursor =
 
 proc typeSizeAlign*(p: var Program; c: Cursor): (int, int)
 
-proc unionSizeAlign(p: var Program; unionc: Cursor): (int, int) =
+proc unionSizeAlign(p: var Program; unionc: Cursor; packed = false): (int, int) =
   ## A union's branches OVERLAP: size = max(branch size), align = max(branch align).
   ## A `{.union.}`'s children are `(object …)` / `(fld …)` nodes directly; an object
   ## VARIANT's are `(of RANGES BODY)` / `(else BODY)` branches whose body is the
@@ -1469,7 +1473,7 @@ proc unionSizeAlign(p: var Program; unionc: Cursor): (int, int) =
         else:
           (bsz, bal) = typeSizeAlign(p, bodyc)  # an (object …) branch
         if bsz > maxSz: maxSz = bsz
-        if bal > maxAl: maxAl = bal
+        if not packed and bal > maxAl: maxAl = bal
       skip uc
   result = (align(maxSz, maxAl), maxAl)
 
@@ -1550,25 +1554,29 @@ proc objSizeAlign(p: var Program; bodyc: Cursor; packed = false): (int, int) =
   # padding — `align(off, 1)` is `off`, so the same expression serves both.
   result = (align(off, maxAl), maxAl)
 
+proc typeSymSizeAlign*(p: var Program; s: SymId): (int, int) =
+  ## Size and alignment of the named type `s`. Only here is `{.packed.}` in sight:
+  ## a body reached through `resolveType` has lost it, so size a type by its name.
+  var d = lookupType(p, s)
+  d.into:
+    inc d                                   # name
+    let packed = pragmasArePacked(d); skip d
+    # The pragma is on the declaration and the body is what gets walked, so
+    # an object body is dispatched here rather than falling into the generic
+    # `of ObjectT` arm below (which has no declaration in sight and so no way
+    # to know). Same for a `{.union, packed.}`.
+    if d.kind == TagLit and d.typeKind == ObjectT:
+      result = objSizeAlign(p, d, packed)
+    elif d.kind == TagLit and d.typeKind == UnionT:
+      result = unionSizeAlign(p, d, packed)
+    else:
+      result = typeSizeAlign(p, d)
+    skip d
+
 proc typeSizeAlign*(p: var Program; c: Cursor): (int, int) =
   ## Size and alignment (bytes) of a Leng type, mirroring nifasm's layout.
   case c.kind
-  of Symbol:
-    var d = lookupType(p, c.symId)
-    d.into:
-      inc d                                   # name
-      let packed = pragmasArePacked(d); skip d
-      # The pragma is on the declaration and the body is what gets walked, so
-      # an object body is dispatched here rather than falling into the generic
-      # `of ObjectT` arm below (which has no declaration in sight and so no way
-      # to know). Same for a `{.union, packed.}`.
-      if d.kind == TagLit and d.typeKind == ObjectT:
-        result = objSizeAlign(p, d, packed)
-      elif d.kind == TagLit and d.typeKind == UnionT:
-        result = unionSizeAlign(p, d)
-      else:
-        result = typeSizeAlign(p, d)
-      skip d
+  of Symbol: result = typeSymSizeAlign(p, c.symId)
   of TagLit:
     case c.typeKind
     of IT, UT, FT, CT:
@@ -1639,7 +1647,7 @@ proc slotOf*(p: var Program; c: Cursor): AsmSlot =
       while t.hasMore: skip t                  # efld members
     result = slotOf(p, base)                   # base may itself be a named type
   of ObjectT, UnionT, ArrayT:
-    let (sz, al) = typeSizeAlign(p, r)
+    let (sz, al) = typeSizeAlign(p, c)       # not `r`: it lost `{.packed.}`
     result = AsmSlot(cls: AMem, size: sz, align: al, typ: r)  # carry the type, like every other path
   else:
     result = typeToSlot(r)                      # scalars, ptr, void, …
@@ -1909,11 +1917,7 @@ proc memRowArgs*(instr: Cursor; op: IntrinsicOp; lits: var TokenBuf): seq[Cursor
   result.add args[memLocOperands(op)]
 
 proc aggrByteSize*(p: var Program; typeSym: SymId): int =
-  var d = lookupType(p, typeSym)
-  d.into:
-    inc d; skip d                             # name, type-pragmas
-    let r = typeSizeAlign(p, d); skip d
-    result = r[0]
+  typeSymSizeAlign(p, typeSym)[0]
 
 # ── structural type navigation (the pieces arkham's `getType` walks) ────────
 
@@ -2090,7 +2094,8 @@ proc layoutObjBody(p: var Program; bodyc: Cursor; base: int;
   var off = base
   oc.into:
     if oc.kind == Symbol:                     # inherited base: its fields come
-      layoutObjBody(p, resolveType(p, oc), base, res)   # first, at their base
+      layoutObjBody(p, resolveType(p, oc), base, res,        # first, at their base
+                    typeSymIsPacked(p, oc.symId))
       off = base + aggrByteSize(p, oc.symId)  # offsets (base sits at offset 0)
     skip oc                                   # base / inheritance slot
     while oc.hasMore:
@@ -2144,6 +2149,7 @@ proc aggrLayout*(p: var Program; typeSym: SymId): seq[FieldInfo] =
   ## each branch's fields at the SAME offset, so the result can hold two entries
   ## for one offset — `fieldAtOffset` answers with the first, which is why
   ## `canHomeInRegPair` refuses variants rather than picking between them.
+  ## Every member of a `{.union.}` type sits at offset 0.
   result = @[]
   var d = lookupType(p, typeSym)
   var body: Cursor
@@ -2156,6 +2162,15 @@ proc aggrLayout*(p: var Program; typeSym: SymId): seq[FieldInfo] =
     # which already resolves via `typeSizeAlign`). Handles chains of distincts. The
     # underlying type is named by a `Symbol` token, which already carries its id.
     return aggrLayout(p, body.symId)
+  if body.kind == TagLit and body.typeKind == UnionT:
+    body.into:
+      while body.hasMore:
+        body.into:                            # (fld :name pragmas type)
+          let fn = body.symId; inc body
+          skip body                           # field-pragmas
+          result.add (name: fn, off: 0, size: typeSizeAlign(p, body)[0])
+          skip body
+    return
   assert body.kind == TagLit and body.typeKind == ObjectT,
     "arkham: aggregate ABI requires an object type: " & symString(p.pool, typeSym)
   layoutObjBody(p, body, 0, result, typeSymIsPacked(p, typeSym))
