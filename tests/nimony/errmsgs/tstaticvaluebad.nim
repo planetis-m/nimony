@@ -1,0 +1,39 @@
+# The value of a `static` argument has to belong to the element type, whether
+# it is a literal, a `const` or arrives through a generic body, and only
+# built-in operations fold.
+type
+  Digit = range[0..9]
+  Meters = distinct int
+  Feet = distinct int
+  Color = enum red, green
+  Fruit = enum apple, pear
+  D[N: static[Digit]] = object
+  U[N: static[uint8]] = object
+  M[N: static[Meters]] = object
+  C[N: static[Color]] = object
+  B[N: static int] = object
+  Outer[N: static int] = object
+    u: U[N]
+
+const
+  big = 42
+  wide = 256'u32
+  feet = Feet(4)
+  fruit = pear
+
+func sq(x: int): int = x * x
+
+var a1 {.used.}: D[10]
+var a2 {.used.}: D[big]
+var b1 {.used.}: U[300]
+var b2 {.used.}: U[wide]
+var b3 {.used.}: Outer[300]
+var c1 {.used.}: M[4]
+var c2 {.used.}: M[feet]
+var d1 {.used.}: C[pear]
+var d2 {.used.}: C[fruit]
+var e1 {.used.}: B[sq(3)]
+
+type A[X: static[array[2, int]]] = object
+proc one[N: static int](a: A[[N, 1]]) = discard
+one(A[[5, 2]]())
