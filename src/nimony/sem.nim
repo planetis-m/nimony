@@ -2705,8 +2705,21 @@ proc semStmtBranch(c: var SemContext; dest: var TokenBuf; it: var Item; isNewSco
   it.n = orig
   skip it.n
 
+proc voidWithoutElse(c: var SemContext; n: Cursor; typ: var TypeCursor) =
+  ## `n` is an `if` or a string `case`, `typ` its expected type. Without an
+  ## `else` there may be no branch to give it a value, so it is a statement. In
+  ## `typeof` it keeps the type of its branches, as a loop does (`semFor`).
+  var branch = sub(n)
+  var hasElse = false
+  while branch.hasMore:
+    hasElse = branch.substructureKind == ElseU
+    skip branch
+  if not hasElse and c.routine.inTypeof == 0:
+    typ = c.types.voidType
+
 proc semIf(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let info = it.n.info
+  voidWithoutElse c, it.n, it.typ
   takeInto dest, it.n:
     if it.n.hasMore and it.n.substructureKind == ElifU:
       while it.n.hasMore and it.n.substructureKind == ElifU:
@@ -3795,6 +3808,8 @@ proc semCaseImpl(c: var SemContext; dest: var TokenBuf; it: var Item; mode: Case
 
   let isString = if isSumType: false else: isSomeStringType(selectorType)
   let isFloat = not isSumType and selectorType.typeKind == FloatT
+  if isString: # the one selector that needs neither all cases nor an `else`
+    voidWithoutElse c, caseStart, it.typ
   var seen: seq[(xint, xint)] = @[]
   var seenStr = initHashSet[StrId]()
   var seenFloat: seq[float] = @[]
