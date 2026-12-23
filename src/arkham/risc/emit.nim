@@ -1035,7 +1035,7 @@ proc genTypeBody*(g: var CodeGen; c: var Cursor; packed = false) =
               # size). The asm-NIF union is UNTAGGED, so emit only the bodies — the
               # discriminant is the `fld` preceding the union. A body-less branch
               # (`of x: nil`) contributes no member.
-              g.genUnionBody(c, packed)
+              g.genUnionBody(c)
             else:
               g.genFldDef(c)                # (fld :name pragmas type)
     of UnionT:

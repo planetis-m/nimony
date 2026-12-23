@@ -9,3 +9,6 @@ stride5: 9 0 7 0
 copy:    2 56 3 56
 param:   a5q
 base:    a12
+variant: c5t 6u 7v
+locals:  8w 1x 6z
+cstring: c5str 6two e7let 8loc
