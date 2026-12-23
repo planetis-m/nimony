@@ -1145,6 +1145,82 @@ proc incrementalTests*() =
         else:
           failures.add label & ": missing index: " & index
 
+  # Phase 23: a `{.cyclic.}` group is one nimsem node, and its importers depend
+  # on the index of its first member alone, so that index has to cover the other
+  # members. `app` reaches `first` before `second`, whose edit it used to miss.
+  block:
+    inc phases
+    let root = absolutePath("nimcache" / "incremental-cyclic")
+    let first = "import second {.cyclic.}\nexport second.value, second.check\n" &
+      "type Outer* = object\n  inner*: Inner\nproc start*(): int = 1\n"
+    let second = "import first {.cyclic.}\nimport plain\nexport plain.extra\n" &
+      "type Inner* = object\n  x*: int\nproc value*(): int = start() + 1\n" &
+      "func check*[T](x: T): bool {.inline.} = putIt(x)\n"
+    let plain = "{.feature: \"staticContracts\".}\n" &
+      "func needPositive(x: int): bool {.inline, requires: x > 0.} =\n  result = x > 1\n" &
+      "func putIt*[T](x: T): bool {.inline.} =\n  discard x\n  needPositive(3)\n" &
+      "proc extra*(): int = 7\n"
+    let cmd = absolutePath(nimony).quoteShell & " c -r --silentMake --report --nimcache:cache app.nim"
+    var output = ""
+    proc runCyc(label: string; fails = false): int =
+      ## Returns how often nimsem ran.
+      let (o, ec) = execCmdEx(cmd, workingDir = root)
+      output = o.strip
+      if (ec != 0) != fails:
+        failures.add label & (if fails: ": expected an error, got: " else: ": compile failed: ") & output
+      let r = parseNifmakeReports(o)
+      result = if r.len > 0: reportField(r[0], "nimsem") else: 0
+    proc start(label, app, expected: string) =
+      removeDir root
+      createDir root
+      writeFile root / "first.nim", first
+      writeFile root / "second.nim", second
+      writeFile root / "plain.nim", plain
+      writeFile root / "app.nim", "import std/syncio\n" & app
+      discard runCyc(label & "-cold")
+      expect output.endsWith(expected), label & "-cold: expected '" & expected & "', got: " & output
+    proc edit(label, file, content, old, by: string) =
+      let edited = content.replace(old, by)
+      expect edited != content, label & ": the edit no longer applies to " & file
+      writeFile root / file, edited
+
+    # a re-exported proc changes its return type, then only a body changes:
+    start "cyclic-type", "import first\necho \"value \", value()\n", "value 2"
+    let floats = second.replace("value*(): int = start() + 1", "value*(): float = 2.5")
+    edit "cyclic-type", "second.nim", second, "value*(): int = start() + 1", "value*(): float = 2.5"
+    discard runCyc("cyclic-type")
+    expect output.endsWith("value 2.5"), "cyclic-type: expected 'value 2.5', got: " & output
+    edit "cyclic-body", "second.nim", floats, "= 2.5", "= 3.5"
+    let semmed = runCyc("cyclic-body")
+    expect output.endsWith("value 3.5"), "cyclic-body: expected 'value 3.5', got: " & output
+    expect semmed == 1, "cyclic-body: nimsem ran " & $semmed &
+           " times (expected 1: a body-only edit is no interface change)"
+
+    # a type that `app` reaches only through `first` grows:
+    start "cyclic-size", "import first\nconst size = sizeof(Outer)\necho \"size \", size\n", "size 8"
+    edit "cyclic-size", "second.nim", second, "  x*: int\n", "  x*: int\n  y*: int\n"
+    discard runCyc("cyclic-size")
+    expect output.endsWith("size 16"), "cyclic-size: expected 'size 16', got: " & output
+
+    # a member's plain import changes behind a re-exported generic:
+    start "cyclic-import", "import first\necho \"check \", check(3)\n", "check true"
+    edit "cyclic-import", "plain.nim", plain, "{.inline, requires: x > 0.}", "{.inline.}"
+    discard runCyc("cyclic-import")
+    expect output.endsWith("check true"), "cyclic-import: expected 'check true', got: " & output
+
+    # a member that `app` imports directly stops exporting a symbol:
+    start "cyclic-export", "import first, second\necho \"extra \", extra()\n", "extra 7"
+    edit "cyclic-export", "second.nim", second, "export plain.extra\n", ""
+    discard runCyc("cyclic-export", fails = true)
+    expect output.contains("undeclared identifier: 'extra'"),
+           "cyclic-export: expected an undeclared identifier, got: " & output
+
+    # an error in a member is reported until it is fixed:
+    start "cyclic-error", "import first\necho \"value \", value()\n", "value 2"
+    edit "cyclic-error", "second.nim", second, "start() + 1", "undeclared()"
+    discard runCyc("cyclic-error", fails = true)
+    discard runCyc("cyclic-error-again", fails = true)
+
   let dt = epochTime() - t0
   if failures.len > 0:
     for f in failures: stderr.writeLine "incremental: " & f

@@ -98,6 +98,12 @@ proc processForChecksum(dest: var Sha1State; content: var TokenBuf) =
   var n = beginRead(content)
   processDeclForChecksum(dest, n)
 
+proc interfaceChecksum*(content: var TokenBuf): string =
+  ## The checksum of the declarations in the module `content`.
+  var checksum = newSha1State()
+  processForChecksum(checksum, content)
+  result = $SecureHash(checksum.finalize())
+
 type
   HookIndexEntry* = object
     typ*, hook*: SymId

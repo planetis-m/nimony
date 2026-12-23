@@ -77,7 +77,7 @@ proc importedChecksums(c: var SemContext): seq[string] =
   ## leaves the importer's `.s.nif` with the old one (doc/internals/ic.md).
   ## Modules further down are covered because each checksum covers its own
   ## module's imports. The other members of this module's import cycle are
-  ## left out: they are semchecked in the same node.
+  ## left out, they have no index yet: `semcheckCycleGroup` adds their interface.
   result = @[]
   var cyclic = initHashSet[string]()
   for (suffix, _) in c.deferredCyclicImports: cyclic.incl suffix
@@ -208,8 +208,8 @@ proc initProcSections(c: var SemContext; sections: var IndexSections) =
     else:
       InitForwards
 
-proc writeOutput(c: var SemContext; dest: var TokenBuf; outfile: string) =
-  importPluginImports c
+proc writeOutput(c: var SemContext; dest: var TokenBuf; outfile: string;
+                 groupInterface: seq[string]) =
   # Insert `(import (kv suffix "path") …)` at the beginning of the (stmts ...)
   # so the hexer sees it before any executable code. The path is paired with
   # the suffix so downstream tools (dagon doc-gen) have the source location
@@ -245,7 +245,7 @@ proc writeOutput(c: var SemContext; dest: var TokenBuf; outfile: string) =
   var sections = IndexSections(
     converters: move c.converterIndexMap,
     exportBuf: buildIndexExports(c),
-    importedChecksums: importedChecksums(c))
+    importedChecksums: importedChecksums(c) & groupInterface)
   initProcSections(c, sections)
   onRaiseQuit createIndex(outfile, root, true, sections)
   writeNewDepsFile c, outfile
@@ -864,15 +864,27 @@ proc semcheckCycleGroup(infiles, outfiles: seq[string]; config: sink NifConfig;
   for i in 0..<modules.len:
     modules[i].dest = phase3(modules[i].c, modules[i].buf1, modules[i].moduleLineInfo)
 
-  # Post-processing and output for each module.
+  # Post-processing for each module. An importer's nimsem node depends on the
+  # index of the group's first member only, so every index covers the interface
+  # of the whole group: declarations, imports and exports. Nothing is written
+  # before every member is free of errors: a fresh output would make this node
+  # look up to date.
+  var groupInterface: seq[string] = @[]
   for i in 0..<modules.len:
     semcheckPostProcess modules[i].c, modules[i].dest
     runPluginRounds modules[i].c, modules[i].dest, modules[i].n0
     if reportErrors(modules[i].dest) == 0:
       maybeValidatePostSem modules[i].dest, modules[i].outfile
-      writeOutput modules[i].c, modules[i].dest, modules[i].outfile
+      importPluginImports modules[i].c
+      groupInterface.add interfaceChecksum(modules[i].dest)
+      for checksum in importedChecksums(modules[i].c): groupInterface.add checksum
+      let exports = buildIndexExports(modules[i].c)
+      if exports.len != 0: groupInterface.add toString(exports)
     else:
       quit 1
+  sort groupInterface
+  for i in 0..<modules.len:
+    writeOutput modules[i].c, modules[i].dest, modules[i].outfile, groupInterface
 
 proc semcheck*(infiles, outfiles: seq[string]; config: sink NifConfig; moduleFlags: set[ModuleFlag];
                commandLineArgs, hostCommandLineArgs: sink string; canSelfExec: bool) =
@@ -905,6 +917,7 @@ proc semcheck*(infiles, outfiles: seq[string]; config: sink NifConfig; moduleFla
 
   if reportErrors(dest) == 0:
     maybeValidatePostSem dest, outfile
-    writeOutput c, dest, outfile
+    importPluginImports c
+    writeOutput c, dest, outfile, @[]
   else:
     quit 1
