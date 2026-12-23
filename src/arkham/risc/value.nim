@@ -149,6 +149,7 @@ proc prematLval*(g: var CodeGen; c: Cursor)
 proc genConstr*(g: var CodeGen; c: Cursor; dst: Location)
 proc genAconstr*(g: var CodeGen; c: Cursor; dst: Location)
 proc genAggrInPlace*(g: var CodeGen; c: Cursor; p: Reg)
+proc genZeroFill*(g: var CodeGen; p: Reg; total: int)
 
 # ── fused value core (step 3): decide-and-emit overloads ─────────────────────
 # The destination is a threaded parameter (constraint in, resolved location
@@ -1395,12 +1396,6 @@ proc constrFieldStores*(g: var CodeGen; c: Cursor; base: Location) =
   ## same destination, since nifasm flattens inherited fields); or a leading BARE
   ## value (the inherited base's positional initializer — the RTTI/vtable header at
   ## offset 0; `aggrLayout` lists base fields first). Mirrors the leng C backend.
-  var base = base
-  var loaded = NoReg
-  if base.kind == StackPtr:
-    loaded = g.takeBridge()
-    g.emScalarLoad(loaded, base.ptrName)
-    base = regLoc(loaded, ScalarSlot)
   var tc = c; inc tc                                    # the constructed type symbol
   let typeSym = tc.symId
   # A UNION constructor is the one that is NOT total — the x64 twin
@@ -1413,26 +1408,28 @@ proc constrFieldStores*(g: var CodeGen; c: Cursor; base: Location) =
   #
   # `&u` is taken as `&u.<first member>`: a union's members all sit at offset 0,
   # so that IS the union's address, and `emFieldAddr` already handles every base
-  # form this side has.
+  # form this side has. The zeroing precedes the `StackPtr` load below, which
+  # holds a bridge: `genZeroFill` needs both that RV32 has.
   if typeSymIsUnion(g.prog, typeSym):
     let un = aggrByteSize(g.prog, typeSym)
-    let ulay = aggrLayout(g.prog, typeSym)
-    if un > 0 and ulay.len > 0:
-      let m0 = ulay[0].name
+    if un > 0:
+      let m0 = aggrLayout(g.prog, typeSym)[0].name
       let mSlot = g.fieldSlotByName(typeSym, m0)
-      let udst =
-        case base.kind
-        of NamedStack: fieldLoc(typeSym, m0, base.name, mSlot)
-        of InReg:      fieldLocReg(typeSym, m0, base.r, mSlot)
-        of Mem:        fieldLocLval(typeSym, m0, base.cur, mSlot)
-        else: raiseAssert "arkham a64n: bad union oconstr base " & $base.kind
-      let up = g.takeBridge(ScalarSlot)
-      g.emFieldAddr(udst, up)
-      let uz = g.takeBridge(ScalarSlot, avoid = up)
-      g.movImm(uz, 0)
-      g.emZeroBytesThroughPtr(up, uz, un)
-      g.dropBridge uz
-      g.dropBridge up
+      let up = g.takeFillReg("a union constructor base")
+      case base.kind
+      of StackPtr:   g.emScalarLoad(up, base.ptrName)
+      of NamedStack: g.emFieldAddr(fieldLoc(typeSym, m0, base.name, mSlot), up)
+      of InReg:      g.emFieldAddr(fieldLocReg(typeSym, m0, base.r, mSlot), up)
+      of Mem:        g.emFieldAddr(fieldLocLval(typeSym, m0, base.cur, mSlot), up)
+      else: raiseAssert "arkham a64n: bad union oconstr base " & $base.kind
+      g.genZeroFill(up, un)
+      g.dropFillReg up
+  var base = base
+  var loaded = NoReg
+  if base.kind == StackPtr:
+    loaded = g.takeBridge()
+    g.emScalarLoad(loaded, base.ptrName)
+    base = regLoc(loaded, ScalarSlot)
   var cc = c
   cc.into:
     skip cc                                             # the constructed type

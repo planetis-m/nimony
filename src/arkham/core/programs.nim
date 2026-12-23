@@ -2168,6 +2168,7 @@ proc aggrLayout*(p: var Program; typeSym: SymId): seq[FieldInfo] =
   ## each branch's fields at the SAME offset, so the result can hold two entries
   ## for one offset — `fieldAtOffset` answers with the first, which is why
   ## `canHomeInRegPair` refuses variants rather than picking between them.
+  ## Every member of a `{.union.}` type sits at offset 0.
   result = @[]
   var d = lookupType(p, typeSym)
   var body: Cursor
@@ -2180,6 +2181,15 @@ proc aggrLayout*(p: var Program; typeSym: SymId): seq[FieldInfo] =
     # which already resolves via `typeSizeAlign`). Handles chains of distincts. The
     # underlying type is named by a `Symbol` token, which already carries its id.
     return aggrLayout(p, body.symId)
+  if body.kind == TagLit and body.typeKind == UnionT:
+    body.into:
+      while body.hasMore:
+        body.into:                            # (fld :name pragmas type)
+          let fn = body.symId; inc body
+          skip body                           # field-pragmas
+          result.add (name: fn, off: 0, size: typeSizeAlign(p, body)[0])
+          skip body
+    return
   assert body.kind == TagLit and body.typeKind == ObjectT,
     "arkham: aggregate ABI requires an object type: " & symString(p.pool, typeSym)
   layoutObjBody(p, body, 0, result, typeSymIsPacked(p, typeSym))
