@@ -21,8 +21,9 @@ derefs as everyone else's. See `eraiser.nim`, which absorbed the half that left.
 import std / [sets, tables, hashes, assertions, syncio]
 include ".." / lib / nifprelude
 include ".." / lib / compat2
-import ".." / nimony / [nimony_model, decls, programs, typenav, sizeof, typeprops, builtintypes]
+import ".." / nimony / [nimony_model, decls, programs, typenav, sizeof, typeprops, builtintypes, xints, expreval]
 import ".." / models / tags
+import ".." / lib / intrinsics
 import duplifier, passes
 include ".." / nimony / nif_annotations
 
@@ -161,6 +162,20 @@ func yieldsAddress(n: Cursor): bool =
     while not isLastSon(n): skip n
   result = n.exprKind in {AddrX, HaddrX}
 
+proc bindToTemp(c: var Context; dest: var TokenBuf; n: var Cursor; typ: Cursor): SymId =
+  ## `(stmts (var tmp TYP n))`, the statement part of the caller's `(expr …)`.
+  let info = n.info
+  c.needsXelim = true
+  copyIntoKind dest, StmtsS, info:
+    result = pool.symId("`constRefTemp." & $c.tmpCounter)
+    inc c.tmpCounter
+    copyIntoKind dest, VarS, info:
+      addSymDef dest, result, info
+      dest.addEmpty2 info # export marker, pragma
+      copyTree dest, typ
+      # value:
+      tr c, dest, n
+
 proc trConstRef(c: var Context; dest: var TokenBuf; n: var Cursor) =
   let info = n.info
   if yieldsAddress(n):
@@ -172,22 +187,80 @@ proc trConstRef(c: var Context; dest: var TokenBuf; n: var Cursor) =
     # We cannot take the address of a literal so we have to copy it to a
     # temporary first:
     let argType = getType(c.typeCache, n)
-    c.needsXelim = true
     copyIntoKind dest, ExprX, info:
-      copyIntoKind dest, StmtsS, info:
-        let symId = pool.symId("`constRefTemp." & $c.tmpCounter)
-        inc c.tmpCounter
-        copyIntoKind dest, VarS, info:
-          addSymDef dest, symId, info
-          dest.addEmpty2 info # export marker, pragma
-          copyTree dest, argType
-          # value:
-          tr c, dest, n
+      let symId = bindToTemp(c, dest, n, argType)
       copyIntoKind dest, HaddrX, info:
         dest.addSymUse symId, info
   else:
     copyIntoKind dest, HaddrX, info:
       tr c, dest, n
+
+proc locationOperands(params: Cursor): int =
+  ## How many leading operands of the callee are locations (`intrinsics.ptLoc`):
+  ## 0 unless it is a block-memory row. `params` is followed by the return type
+  ## and the pragmas.
+  result = 0
+  var n = params
+  skip n
+  skip n
+  if n.isTagLit:
+    let row = extractPragma(n, IntrinsicP)
+    if not cursorIsNil(row):
+      let op = intrinsicOpByName(pool.strings[row.strId], icPortable)
+      if op.isMemOp: result = memLocOperands(op)
+
+proc namesLocation(n: Cursor): bool =
+  ## Is `n` storage as it stands? A constructor is: every back end gives it a
+  ## slot. A constant may be replaced by its value, so it is not.
+  if n.kind == Symbol:
+    let res = tryLoadSym(n.symId)
+    result = res.status != LacksNothing or
+      res.decl.symKind in {VarY, LetY, CursorY, PatternvarY, ParamY, ResultY,
+                           GvarY, GletY, TvarY, TletY}
+  else:
+    result = n.exprKind in {DotX, DdotX, TupatX, AtX, ArratX, PatX, DerefX,
+                            HderefX, HaddrX, OconstrX, AconstrX, TupconstrX}
+
+proc foldSizes(c: var Context; dest: var TokenBuf; n: var Cursor) =
+  ## Copies `n` with every known `sizeof` replaced by its value.
+  if n.exprKind == SizeofX:
+    var err = false
+    let size = asSigned(getSize(n.childCursor, c.ptrSize, c.sizeofCache), err)
+    if err:
+      takeTree dest, n
+    else:
+      dest.addIntLit size, n.info
+      skip n
+  elif n.isTagLit:
+    copyInto dest, n:
+      while n.hasMore: foldSizes c, dest, n
+  else:
+    takeTree dest, n
+
+proc constByteCount(c: var Context; n: Cursor): xint =
+  ## The value of a byte count such as `3 * sizeof(T)`, NaN if it is not
+  ## known here.
+  var n = n
+  var buf = createTokenBuf(8)
+  foldSizes c, buf, n
+  result = tryEvalOrdinal(c.ptrSize * 8, cursorAt(buf, 0))
+
+proc needsTemp(c: var Context; n, typ, count: Cursor): bool =
+  ## Must the operand `n` of a block-memory row be bound to a temporary? Never
+  ## the written one: a `var` formal gets a location, or a pointer to one. A read
+  ## value has the `sizeof(typ)` bytes of its type and no more, so a row that
+  ## reads past them keeps its operand: it is a location seen through a
+  ## conversion (`copyMemIns(d[0], int(ids[0]), n)`) or a mistake.
+  if typ.typeKind in {MutT, OutT} or namesLocation(n): return false
+  if cursorIsNil(count): return true
+  let size = constByteCount(c, count)
+  if not size.isNaN:
+    return size <= getSize(typ, c.ptrSize, c.sizeofCache)
+  var inner = n
+  while inner.exprKind in {ConvX, HconvX, DconvX, CastX, BaseobjX, ParX, ExprX}:
+    inner = inner.childCursor
+    while not isLastSon(inner): skip inner
+  result = not namesLocation(inner)
 
 proc trCall(c: var Context; dest: var TokenBuf; n: var Cursor) =
   var fnType = skipProcTypeToParams(getType(c.typeCache, n.childCursor))
@@ -197,11 +270,26 @@ proc trCall(c: var Context; dest: var TokenBuf; n: var Cursor) =
     tr c, dest, n # handle `fn`
 
     var w = initArgWalker(fnType)
+    var locs = locationOperands(fnType)
+    var count = default(Cursor)
+    if locs > 0:
+      var it = n
+      for i in 0 ..< locs: skip it
+      if it.hasMore: count = it
     while n.hasMore:
+      let formal = w.formals
       case nextArgRole(w, c.ptrSize, c.sizeofCache)
-      of argPlain: tr c, dest, n
+      of argPlain:
+        if locs > 0 and needsTemp(c, n, asLocal(formal).typ, count):
+          let info = n.info
+          copyIntoKind dest, ExprX, info:
+            let tmp = bindToTemp(c, dest, n, asLocal(formal).typ)
+            dest.addSymUse tmp, info
+        else:
+          tr c, dest, n
       of argConstRef: trConstRef c, dest, n
       of argCompileTime: skip n  # a compile-time value produces no code
+      dec locs
     dest.addParRi(n.endInfo)
 
 proc trLocal(c: var Context; dest: var TokenBuf; n: var Cursor) =

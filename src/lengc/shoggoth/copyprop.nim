@@ -76,6 +76,7 @@ import ".." / ".." / "lib" / nifcoreparse   # re-exports nifcore
 import ".." / ".." / "lib" / nifcdecl        # stmtKind/exprKind/substructureKind
 import trackers, patchsets
 import accesspaths                            # indexesVariably
+import intrinsiceffects                       # intrinsicOpOf
 import cse                                    # FunctionSummary + SummaryResolver:
                                               # the read-only addr-taken
                                               # classification consults callee
@@ -646,7 +647,7 @@ proc substituteLit(c: var Context; n: Cursor; litPos: int) =
   c.substCount.mgetOrPut(symId(n), 0) += 1
   c.substPos.incl pos
 
-proc trySubstitute(c: var Context; n: Cursor; derefBase = false) =
+proc trySubstitute(c: var Context; n: Cursor; derefBase = false; asLocation = false) =
   ## Prefer a snapshotted literal, then a snapshotted address, then a symbol copy.
   ## An address snapshot is spliced where it folds — as the operand of a `deref`
   ## (`derefBase`), which the rewriter's `deref_addr` rule turns back into the
@@ -654,13 +655,17 @@ proc trySubstitute(c: var Context; n: Cursor; derefBase = false) =
   ## a non-folding splice (`(pat p j)`, a call argument) re-evaluates the
   ## address every iteration, which undoes the hoisting `induction_variables`
   ## did: `` `iv.q `` is exactly such a loop-invariant `(addr …)` binding.
+  ## `asLocation`: the use names a location, so only another symbol can stand
+  ## for it.
   let s = symId(n)
   let root = resolve(c, s)
   var lp = c.litOf[s]
   if lp == 0: lp = c.litOf[root]
   var ap = c.addrOf[s]
   if ap == 0: ap = c.addrOf[root]
-  if lp != 0:
+  if asLocation and (lp != 0 or ap != 0):
+    discard "a value has no location"
+  elif lp != 0:
     substituteLit(c, n, lp - 1)
   elif ap != 0:
     if derefBase or c.loopDepth <= c.addrDepth.getOrDefault(ap - 1):
@@ -722,9 +727,19 @@ proc trExpr(c: var Context; n: var Cursor) =
             trExpr(c, n)
         while n.hasMore: trExpr(c, n)
     of CallC, InstrC:
+      var locs = 0
+      if n.exprKind == InstrC and c.m != nil:
+        let op = intrinsicOpOf(c.m[], n)
+        if op.isMemOp: locs = memLocOperands(op)
       n.into:
         if n.hasMore: skip n             # callee
-        while n.hasMore: trExpr(c, n)    # args
+        while n.hasMore:                 # args
+          if locs > 0 and n.kind == Symbol:
+            trySubstitute(c, n, asLocation = true)
+            inc n
+          else:
+            trExpr(c, n)
+          dec locs
       # Neither a call nor an intrinsic can touch a non-addr-taken local, so
       # nothing to invalidate.
     of DotC:

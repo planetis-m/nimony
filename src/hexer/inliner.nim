@@ -472,10 +472,9 @@ proc lookupBody(c: var InlinerCtx; calleeSym: SymId; outCur: var Cursor): bool =
   # `computeInlineInfo` (tiny → always, big → scored, `.noinline` → never).
   result = foreignProc(c, calleeSym, outCur)
 
-proc instrWrites(c: var InlinerCtx; instr: Cursor): bool =
-  ## An `(instr …)` writes memory unless its callee's row in `lib/intrinsics`
-  ## says otherwise: `atomicStoreN` and `zeroMemIns` write, `Ctz` does not.
-  result = true
+proc instrOp(c: var InlinerCtx; instr: Cursor): IntrinsicOp =
+  ## The row an `(instr …)` applies, `NoIntrinsicOp` if its callee has none.
+  result = NoIntrinsicOp
   let callee = instr.childCursor
   var decl = default(Cursor)
   if callee.kind == Symbol and lookupBody(c, callee.symId, decl):
@@ -488,11 +487,14 @@ proc instrWrites(c: var InlinerCtx; instr: Cursor): bool =
             let cls = if pr.pragmaKind == InstructionP: icPinned else: icPortable
             let a = pr.childCursor
             if a.kind == StrLit:
-              let op = intrinsicOpByName(pool.strings[a.strId], cls)
-              if op != NoIntrinsicOp:
-                result = efWrites in IntrinsicRows[op].effects or
-                  hasInoutOperand(IntrinsicRows[op])
+              result = intrinsicOpByName(pool.strings[a.strId], cls)
           skip pr
+
+proc instrWrites(op: IntrinsicOp): bool =
+  ## An `(instr …)` writes memory unless its callee's row in `lib/intrinsics`
+  ## says otherwise: `atomicStoreN` and `zeroMemIns` write, `Ctz` does not.
+  result = op == NoIntrinsicOp or efWrites in IntrinsicRows[op].effects or
+    hasInoutOperand(IntrinsicRows[op])
 
 proc freshSym(c: var InlinerCtx; orig: SymId): SymId =
   ## Mint a fresh local sym for an inlined body's local. The name must carry
@@ -768,6 +770,12 @@ func isStableAddrArg(c: Cursor): bool =
   if not c.isTagLit or c.exprKind notin AddrKinds: return false
   result = c.childCursor.isSymbol
 
+proc isLocation(c: Cursor): bool =
+  ## An lvalue. A global symbol does not count: it may name a proc, an enum
+  ## field or a constant.
+  result = (c.isSymbol and pool.symIsLocal(c.symId)) or
+    (c.isTagLit and c.exprKind in {DotC, AtC, PatC, DerefC})
+
 proc isLocalOrIntLit(c: Cursor): bool =
   result = (c.isSymbol and pool.symIsLocal(c.symId)) or c.kind in {IntLit, UIntLit}
 
@@ -891,13 +899,14 @@ proc writeTargetIsLocalSlot(dst: Cursor): bool =
   result = s != SymId(0) and pool.symIsLocal(s)
 
 proc scanParamUsage(ctx: var InlinerCtx; c: Cursor; params: HashSet[SymId];
-                    assigned, addrTaken: var HashSet[SymId];
+                    assigned, addrTaken, locations: var HashSet[SymId];
                     opaqueEffects: var bool) =
   ## Record which parameters have their *slot* reassigned (a bare `p = …`) or
   ## their *slot* address taken (`addr p`) anywhere in the body — those cannot
   ## be replaced by their argument value. Writes and address-of that go
   ## *through* the pointer (`(*p).f = …`, `addr (*p)`) leave the slot's value
   ## and address intact, so `slotRootOf` deliberately ignores them.
+  ## `locations` are the parameters a block-memory row reads as a location.
   ##
   ## `opaqueEffects` reports whether the body could write memory the scan
   ## cannot attribute to a named local slot: a store whose destination root is
@@ -917,11 +926,17 @@ proc scanParamUsage(ctx: var InlinerCtx; c: Cursor; params: HashSet[SymId];
   elif c.exprKind == CallC or c.stmtKind == CallS:
     opaqueEffects = true                     # callee may write through pointers
   elif c.exprKind == InstrC or c.stmtKind == InstrS:
-    if instrWrites(ctx, c): opaqueEffects = true
+    let op = instrOp(ctx, c)
+    if instrWrites(op): opaqueEffects = true
+    if op.isMemOp:
+      var a = c.childCursor
+      for i in 0 ..< memLocOperands(op):
+        skip a
+        if a.isSymbol and a.symId in params: locations.incl a.symId
   var n = c
   n.into:
     while n.hasMore:
-      scanParamUsage(ctx, n, params, assigned, addrTaken, opaqueEffects)
+      scanParamUsage(ctx, n, params, assigned, addrTaken, locations, opaqueEffects)
       skip n
 
 proc resultLocalOf(body: Cursor; pSyms: seq[SymId]): SymId =
@@ -1271,7 +1286,7 @@ proc bodyIsCallerReadOnly(c: var InlinerCtx; body: Cursor): bool =
   if n.stmtKind == AsgnS:
     if not writeTargetIsLocalSlot(n.childCursor): return false
   elif n.stmtKind == InstrS or n.exprKind == InstrC:
-    if instrWrites(c, n): return false
+    if instrWrites(instrOp(c, n)): return false
   elif n.stmtKind == CallS or n.exprKind == CallC:
     var callee = n.childCursor
     if callee.kind != Symbol: return false
@@ -1292,8 +1307,9 @@ proc bindingsFor(c: var InlinerCtx; pSyms: seq[SymId]; argCursors: seq[Cursor];
   for s in pSyms: paramSet.incl s
   var assigned = initHashSet[SymId]()
   var addrTaken = initHashSet[SymId]()
+  var locations = initHashSet[SymId]()
   var opaqueEffects = false
-  scanParamUsage(c, body, paramSet, assigned, addrTaken, opaqueEffects)
+  scanParamUsage(c, body, paramSet, assigned, addrTaken, locations, opaqueEffects)
   # Two different "this body cannot disturb the caller" facts, for two
   # different substitutions — neither implies the other:
   #
@@ -1319,6 +1335,8 @@ proc bindingsFor(c: var InlinerCtx; pSyms: seq[SymId]; argCursors: seq[Cursor];
     if pSyms[i] in assigned:
       continue                               # slot mutated → copy
     let arg = argCursors[i]
+    if pSyms[i] in locations and not isLocation(arg):
+      continue                               # a value has no location → copy
     if pSyms[i] in addrTaken:
       # The body takes the param's address — but if it provably never writes
       # through any pointer (`opaqueEffects` false: no store the scan can't

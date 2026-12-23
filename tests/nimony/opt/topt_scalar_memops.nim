@@ -150,3 +150,103 @@ echo s[0], " ", s[1], " ", s[2], " ", s[3]
 let a5 = [5'i32, 6]
 copyMemIns(s[1], a5[0], 2 * sizeof(int32))
 echo s[0], " ", s[1], " ", s[2], " ", s[3]
+
+# ---- read operands that are values ------------------------------------------
+# The signatures take values, so an operand without a location (a literal, a
+# conversion, a `let` the optimizer folds, a literal passed to an inlined
+# parameter) works like a `let` of the parameter's type. The guard elements
+# around a destination show that only its own bytes are written.
+
+type
+  Color = enum red, green, blue
+  Id = distinct int
+  Fn = proc (x: int): int {.nimcall.}
+
+const Limit = 5'u16
+
+proc inc1(x: int): int = x + 1
+proc dec1(x: int): int = x - 1
+func sameFn(a, b: Fn): bool {.inline.} = cmpMemIns(a, b) == 0
+proc put(d: var int; v: int) {.inline.} = copyMemIns(d, v)
+proc putGeneric[T](d: var T; v: T) = copyMemIns(d, v, sizeof(T))
+
+proc literals() {.noinline.} =
+  var i = 0
+  copyMemIns(i, 42)
+  echo i, " ", cmpMemIns(i, 42) == 0, " ", cmpMemIns(42, i) == 0, " ", sgn(cmpMemIns(1, 2))
+  var i8 = [1'i8, 1, 1]
+  copyMemIns(i8[1], -5)
+  echo i8[0], " ", i8[1], " ", i8[2]
+  var i32 = [1'i32, 1, 1]
+  copyMemIns(i32[1], -70000)
+  echo i32[0], " ", i32[1], " ", i32[2]
+  var f32 = [1'f32, 1, 1]
+  copyMemIns(f32[1], 2.5)
+  echo f32[0], " ", f32[1], " ", f32[2]
+  var c = ['a', 'a', 'a']
+  copyMemIns(c[1], 'z')
+  echo c[0], c[1], c[2]
+  var e = red
+  copyMemIns(e, blue)
+  echo e, " ", sgn(cmpMemIns(red, e))
+  var s: cstring = "a"
+  copyMemIns(s, cstring"hello")
+  echo s[0], s[4]
+  var p: nil ptr int = addr i
+  copyMemIns(p, nil)
+  echo p == nil, " ", cmpMemIns(p, nil) == 0
+  var u = 0'u16
+  copyMemIns(u, Limit)
+  echo u
+  var f: Fn = dec1
+  copyMemIns(f, inc1)
+  echo f(1), " ", sameFn(f, inc1), " ", sameFn(f, dec1)
+
+proc folded() {.noinline.} =
+  let k = 9
+  var y = 0
+  copyMemIns(y, k)
+  echo y, " ", cmpMemIns(y, k) == 0
+  put(y, 1234)
+  echo y
+  putGeneric(y, 77)
+  echo y
+
+proc computed(x: int32; n: int) {.noinline.} =
+  var a = [0, 0, 0]
+  copyMemIns(a[1], int(x) + 1)
+  echo a[0], " ", a[1], " ", a[2]
+  copyMemIns(a[1], int(x), sizeof(int))
+  echo a[0], " ", a[1], " ", a[2]
+  var i = 0x111111'i32
+  copyMemIns(i, 0x222222'i32, n)                    # a run-time byte count
+  echo i == 0x112222
+  while cmpMemIns(a[1], 303) != 0: inc a[1]
+  echo a[1]
+
+proc bools(t: bool) {.noinline.} =
+  var b = false
+  copyMemIns(b, t)
+  echo b, " ", cmpMemIns(b, true) == 0, " ", sgn(cmpMemIns(false, b))
+  copyMemIns(b, not t)
+  echo b, " ", sgn(cmpMemIns(true, b))
+  copyMemIns(b, true)
+  zeroMemIns(b)
+  echo b
+
+# A location seen through a conversion is still a location: the byte count may
+# cover the elements after it.
+proc convertedSpan(n: int) {.noinline.} =
+  var ids = [Id(1), Id(2), Id(3)]
+  var d = [0, 0, 0]
+  copyMemIns(d[0], int(ids[0]), 3 * sizeof(int))
+  echo d[0], " ", d[1], " ", d[2]
+  d = [0, 0, 0]
+  copyMemIns(d[0], int(ids[0]), n * sizeof(int))
+  echo d[0], " ", d[1], " ", d[2]
+
+literals()
+folded()
+computed(300, 2)
+bools(true)
+convertedSpan(3)
