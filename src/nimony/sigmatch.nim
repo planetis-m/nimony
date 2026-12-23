@@ -151,6 +151,10 @@ func bindTypevar(m: var Match; fs: SymId; a: Cursor) =
   m.inferred[fs] = a
   if fs in m.tvars: dec m.unboundTvars
 
+proc isUnboundTypevar*(m: Match; t: Cursor): bool =
+  ## `t` is a typevar of the matched routine that no argument has bound.
+  t.isSymbol and t.symId in m.tvars and not m.inferred.hasKey(t.symId)
+
 proc addMissingConstraint*(m: var Match; routine: Cursor) =
   let key = asNimCode(routine, {renderNoBody})
   if key notin m.missingConstraints:

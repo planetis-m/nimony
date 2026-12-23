@@ -770,7 +770,11 @@ proc addArgsInstConverters(c: var SemContext; dest: var TokenBuf; m: var Match; 
         dest.addParLe(arg.cursorTagId, arg.info)
         let aconstrStart = arg
         arg = sub(arg)
-        if containsGenericParams(arg):
+        if isUnboundTypevar(m, arg.childCursor):
+          # nothing named the element type yet: the literal stays untyped
+          dest.addSubtree c.types.autoType
+          skip arg
+        elif containsGenericParams(arg):
           dest.addSubtree instantiateType(c, arg, m.inferred)
           skip arg
         else:

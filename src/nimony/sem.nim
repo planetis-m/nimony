@@ -235,6 +235,14 @@ proc semStaticExpr(c: var SemContext; dest: var TokenBuf; it: var Item) =
   it.typ = inner.typ
   skip it.n
 
+proc addMatchedArg(c: var SemContext; dest: var TokenBuf; m: var Match) =
+  if m.refineArgType and cursorAt(m.args, 0).exprKind in CallKinds:
+    # empty seq call, semcheck
+    var call = Item(n: beginRead(m.args), typ: c.types.autoType)
+    semCall c, dest, call, {}
+  else:
+    dest.add m.args
+
 proc commonType*(c: var SemContext; dest: var TokenBuf; it: var Item; argBegin: int; expected: TypeCursor) =
   if typeKind(expected) == AutoT:
     return
@@ -315,12 +323,7 @@ proc commonType*(c: var SemContext; dest: var TokenBuf; it: var Item; argBegin: 
     endRead arg.n
     expectUnique dest
     shrink dest, argBegin
-    if m.refineArgType and cursorAt(m.args, 0).exprKind in CallKinds:
-      # empty seq call, semcheck
-      var call = Item(n: beginRead(m.args), typ: c.types.autoType)
-      semCall c, dest, call, {}
-    else:
-      dest.add m.args
+    addMatchedArg c, dest, m
     # a bare type class such as `typedesc` only checks the argument; it must
     # not replace the argument's concrete type (`typedesc[int]`)
     if expected.typeKind != TypekindT:
@@ -941,7 +944,7 @@ proc addMaybeBaseobjConv(c: var SemContext; dest: var TokenBuf; m: var Match; be
     # reopen the tree as the caller will close it for us!
     dest.reopenLastTree beforeExpr
   else:
-    dest.add m.args
+    addMatchedArg c, dest, m
 
 func isStringLiteral(n: Cursor): bool =
   # supposing it's a string type
@@ -1020,7 +1023,7 @@ proc semConvArg(c: var SemContext; dest: var TokenBuf; destType: Cursor; arg: It
       # distinct type conversions can also involve conversions
       # between different integer sizes or object types and then
       # `m.args` contains these so use them here:
-      dest.add m.args
+      addMatchedArg c, dest, m
       # retag the wrapping `(conv ...)` as `(dconv ...)` so later phases
       # (e.g. derefs.nim) recognize it as a distinct conversion, which is
       # lvalue-preserving and therefore passable to `var T` parameters.
@@ -5011,7 +5014,7 @@ proc semCurly(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[Se
   dest.addParRi(closeInfo)
   commonType c, dest, it, exprStart, expected
 
-proc semArrayConstr(c: var SemContext; dest: var TokenBuf; it: var Item) =
+proc semArrayConstr(c: var SemContext; dest: var TokenBuf; it: var Item; flags: set[SemFlag]) =
   let start = dest.len
   let expected = it.typ
   let info = it.n.info
@@ -5032,6 +5035,8 @@ proc semArrayConstr(c: var SemContext; dest: var TokenBuf; it: var Item) =
       # `addr` to point at it.
       elem.typ = t
       inc elem.typ # past uarray tag → element type
+    elif t.typeKind == AutoT and not it.n.hasMore and AllowEmpty in flags:
+      discard "an empty literal still to be typed, see `semBracket`"
     else:
       c.buildErr dest, info, "expected array type for array constructor, got: " & typeToString(t)
     while elem.n.hasMore:
@@ -5039,7 +5044,7 @@ proc semArrayConstr(c: var SemContext; dest: var TokenBuf; it: var Item) =
     it.n = elem.n
   commonType c, dest, it, start, expected
 
-proc semSetConstr(c: var SemContext; dest: var TokenBuf; it: var Item) =
+proc semSetConstr(c: var SemContext; dest: var TokenBuf; it: var Item; flags: set[SemFlag]) =
   let start = dest.len
   let expected = it.typ
   let info = it.n.info
@@ -5050,6 +5055,8 @@ proc semSetConstr(c: var SemContext; dest: var TokenBuf; it: var Item) =
     if t.typeKind == SetT:
       elem.typ = t
       inc elem.typ
+    elif t.typeKind == AutoT and not it.n.hasMore and AllowEmpty in flags:
+      discard "an empty literal still to be typed, see `semCurly`"
     else:
       c.buildErr dest, info, "expected set type for set constructor, got: " & typeToString(t)
     while elem.n.hasMore:
@@ -6756,7 +6763,7 @@ proc semConv(c: var SemContext; dest: var TokenBuf; it: var Item) =
     destType = semLocalType(c, dest, it.n)
     var arg = Item(n: it.n, typ: c.types.autoType)
     var argBuf = createTokenBuf(16)
-    semExpr c, argBuf, arg, {KeepChoices} # semConvArg narrows a choice
+    semExpr c, argBuf, arg, {AllowEmpty, KeepChoices} # semConvArg narrows a choice
     it.n = arg.n
     arg.n = cursorAt(argBuf, 0)
     semConvArg(c, dest, destType, arg, info, beforeExpr)
@@ -7345,9 +7352,9 @@ proc semExpr*(c: var SemContext; dest: var TokenBuf; it: var Item; flags: set[Se
     of TupX:
       semTup c, dest, it
     of AconstrX:
-      semArrayConstr c, dest, it
+      semArrayConstr c, dest, it, flags
     of SetconstrX:
-      semSetConstr c, dest, it
+      semSetConstr c, dest, it, flags
     of TupconstrX:
       semTupleConstr c, dest, it
     of SufX:
