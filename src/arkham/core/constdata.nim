@@ -258,6 +258,8 @@ proc constScalarBits(p: var Program; typ, val: Cursor): uint64 =
   let rt = resolveType(p, typ)
   if rt.kind == TagLit and rt.typeKind == FT and typeSizeAlign(p, rt)[0] == 4:
     result = uint64(cast[uint32](float32(cast[float64](result))))
+  elif rt.kind == TagLit and rt.typeKind == BoolT:
+    result = uint64(ord(result != 0))
 
 proc constToBytes*(g: var CodeGen; typ, val: Cursor; buf: var string;
                    relocs: var seq[(int, SymId)]) =
