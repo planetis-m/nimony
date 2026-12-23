@@ -66,3 +66,75 @@ assert sizeof(Packed) == 13, "a packed object is the sum of its fields"
 assert sizeof(Natural2) == 24, "the same fields unpacked are not"
 assert sizeof(PackedSmall) == 9
 assert cast[uint](addr arr[1]) - ab == 13'u, "array stride must be the packed size"
+
+# A `{.union, packed.}` type has no tail padding either.
+type
+  U9 {.union, packed.} = object
+    y: array[9, char]
+    x: int
+  U5 {.union, packed.} = object
+    b: array[5, uint8]
+    a: int32
+  Holder = object
+    c: char
+    u: U9
+    d: char
+echo "union:   size=", sizeof(U9), " ", sizeof(U5), " holder=", sizeof(Holder)
+
+# A const array of them has the packed stride.
+const cu = [U5(b: [1'u8, 2, 3, 4, 5]), U5(b: [6'u8, 7, 8, 9, 10])]
+echo "const:   ", cu[i - 1].b[4], " ", cu[i].b[0], " ", cu[i].b[4]
+
+# 5 bytes, but 8 without the pragma: an index scale x86-64 has.
+type Packed5 {.packed.} = object
+  a: int32
+  b: uint8
+
+proc strides() =
+  var p5 = default(array[4, Packed5])
+  var u5 = default(array[4, U5])
+  var k = 2
+  p5[k].b = 9
+  u5[k].b[4] = 7
+  echo "stride5: ", p5[2].b, " ", p5[k - 1].b, " ", u5[2].b[4], " ", u5[k - 1].b[4]
+strides()
+
+# A copy writes the packed size and leaves the neighbour alone.
+type
+  Guarded[T] {.packed.} = object
+    v: T
+    post: array[8, uint8]
+proc put[T](d: var T; s: T) {.noinline.} = d = s
+proc sum(a: openArray[uint8]): int =
+  result = 0
+  for x in a: result += int(x)
+proc copies() =
+  var g = default(Guarded[PackedSmall])
+  for m in 0 ..< 8: g.post[m] = 7
+  put g.v, PackedSmall(x: 1, y: 2)
+  var h = default(Guarded[U9])
+  for m in 0 ..< 8: h.post[m] = 7
+  put h.v, U9(x: 3)
+  echo "copy:    ", g.v.y, " ", sum(g.post), " ", h.v.x, " ", sum(h.post)
+copies()
+
+# 10 bytes, 24 without the pragma: passed and returned in registers.
+type Packed10 {.packed.} = object
+  c: char
+  i: int
+  d: char
+proc same(p: Packed10): Packed10 {.noinline.} = p
+proc params() =
+  let q = same(Packed10(c: 'a', i: 5, d: 'q'))
+  echo "param:   ", q.c, q.i, q.d
+params()
+
+# A constant whose base is packed.
+type
+  Base {.packed, inheritable.} = object
+    c: char
+    i: int
+  Derived = object of Base
+    j: int
+const cd = Derived(c: 'a', i: 1, j: 2)
+echo "base:    ", cd.c, cd.i, cd.j

@@ -2202,7 +2202,7 @@ proc atNeedsScratch*(g: var CodeGen; atNode: Cursor): bool =
   ## outer dimension) cannot fold, so nifasm gets a scratch and computes
   ## `base + idx*stride` into it (`(at base idx scratch)` 3-operand form). An immediate
   ## index always folds to a displacement → never needs one.
-  let stride = typeSizeAlign(g.prog, resolveType(g.prog, g.getType(atNode)))[0]
+  let stride = typeSizeAlign(g.prog, g.getType(atNode))[0]
   if stride in [1, 2, 4, 8]: return false
   var n = atNode
   var idxIsReg = false

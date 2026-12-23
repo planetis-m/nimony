@@ -1467,7 +1467,7 @@ proc unionBranchBody*(c: Cursor): Cursor =
 
 proc typeSizeAlign*(p: var Program; c: Cursor): (int, int)
 
-proc unionSizeAlign(p: var Program; unionc: Cursor): (int, int) =
+proc unionSizeAlign(p: var Program; unionc: Cursor; packed = false): (int, int) =
   ## A union's branches OVERLAP: size = max(branch size), align = max(branch align).
   ## A `{.union.}`'s children are `(object …)` / `(fld …)` nodes directly; an object
   ## VARIANT's are `(of RANGES BODY)` / `(else BODY)` branches whose body is the
@@ -1493,7 +1493,7 @@ proc unionSizeAlign(p: var Program; unionc: Cursor): (int, int) =
         else:
           (bsz, bal) = typeSizeAlign(p, bodyc)  # an (object …) branch
         if bsz > maxSz: maxSz = bsz
-        if bal > maxAl: maxAl = bal
+        if not packed and bal > maxAl: maxAl = bal
       skip uc
   result = (align(maxSz, maxAl), maxAl)
 
@@ -1574,25 +1574,29 @@ proc objSizeAlign(p: var Program; bodyc: Cursor; packed = false): (int, int) =
   # padding — `align(off, 1)` is `off`, so the same expression serves both.
   result = (align(off, maxAl), maxAl)
 
+proc typeSymSizeAlign*(p: var Program; s: SymId): (int, int) =
+  ## Size and alignment of the named type `s`. Only here is `{.packed.}` in sight:
+  ## a body reached through `resolveType` has lost it, so size a type by its name.
+  var d = lookupType(p, s)
+  d.into:
+    inc d                                   # name
+    let packed = pragmasArePacked(d); skip d
+    # The pragma is on the declaration and the body is what gets walked, so
+    # an object body is dispatched here rather than falling into the generic
+    # `of ObjectT` arm below (which has no declaration in sight and so no way
+    # to know). Same for a `{.union, packed.}`.
+    if d.kind == TagLit and d.typeKind == ObjectT:
+      result = objSizeAlign(p, d, packed)
+    elif d.kind == TagLit and d.typeKind == UnionT:
+      result = unionSizeAlign(p, d, packed)
+    else:
+      result = typeSizeAlign(p, d)
+    skip d
+
 proc typeSizeAlign*(p: var Program; c: Cursor): (int, int) =
   ## Size and alignment (bytes) of a Leng type, mirroring nifasm's layout.
   case c.kind
-  of Symbol:
-    var d = lookupType(p, c.symId)
-    d.into:
-      inc d                                   # name
-      let packed = pragmasArePacked(d); skip d
-      # The pragma is on the declaration and the body is what gets walked, so
-      # an object body is dispatched here rather than falling into the generic
-      # `of ObjectT` arm below (which has no declaration in sight and so no way
-      # to know). Same for a `{.union, packed.}`.
-      if d.kind == TagLit and d.typeKind == ObjectT:
-        result = objSizeAlign(p, d, packed)
-      elif d.kind == TagLit and d.typeKind == UnionT:
-        result = unionSizeAlign(p, d)
-      else:
-        result = typeSizeAlign(p, d)
-      skip d
+  of Symbol: result = typeSymSizeAlign(p, c.symId)
   of TagLit:
     case c.typeKind
     of IT, UT, FT, CT:
@@ -1663,7 +1667,7 @@ proc slotOf*(p: var Program; c: Cursor): AsmSlot =
       while t.hasMore: skip t                  # efld members
     result = slotOf(p, base)                   # base may itself be a named type
   of ObjectT, UnionT, ArrayT:
-    let (sz, al) = typeSizeAlign(p, r)
+    let (sz, al) = typeSizeAlign(p, c)       # not `r`: it lost `{.packed.}`
     result = AsmSlot(cls: AMem, size: sz, align: al, typ: r)  # carry the type, like every other path
   else:
     result = typeToSlot(r)                      # scalars, ptr, void, …
@@ -1933,11 +1937,7 @@ proc memRowArgs*(instr: Cursor; op: IntrinsicOp; lits: var TokenBuf): seq[Cursor
   result.add args[memLocOperands(op)]
 
 proc aggrByteSize*(p: var Program; typeSym: SymId): int =
-  var d = lookupType(p, typeSym)
-  d.into:
-    inc d; skip d                             # name, type-pragmas
-    let r = typeSizeAlign(p, d); skip d
-    result = r[0]
+  typeSymSizeAlign(p, typeSym)[0]
 
 # ── structural type navigation (the pieces arkham's `getType` walks) ────────
 
@@ -2114,7 +2114,8 @@ proc layoutObjBody(p: var Program; bodyc: Cursor; base: int;
   var off = base
   oc.into:
     if oc.kind == Symbol:                     # inherited base: its fields come
-      layoutObjBody(p, resolveType(p, oc), base, res)   # first, at their base
+      layoutObjBody(p, resolveType(p, oc), base, res,        # first, at their base
+                    typeSymIsPacked(p, oc.symId))
       off = base + aggrByteSize(p, oc.symId)  # offsets (base sits at offset 0)
     skip oc                                   # base / inheritance slot
     while oc.hasMore:

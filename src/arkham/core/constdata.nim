@@ -376,7 +376,7 @@ proc constToBytes*(g: var CodeGen; typ, val: Cursor; buf: var string;
     # being the case in hand: `var s = default(Sqe)` is a gvar whose initializer
     # is one of these, and without this arm arkham refused the module outright.
     let startLen = buf.len
-    let (usz, _) = typeSizeAlign(g.prog, rt)
+    let (usz, _) = typeSizeAlign(g.prog, typ)
     var vals: seq[Cursor] = @[]
     var vc = val
     vc.into:
