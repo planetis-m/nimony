@@ -1098,6 +1098,35 @@ proc handleNilableType(c: var SemContext; dest: var TokenBuf; nn: var Cursor; co
       nn = n
       result = true
 
+type
+  OuterDecl = object
+    ## What a symbol stood for outside a proc type that declares it, too.
+    sym: SymId
+    decl: TokenBuf ## empty: nothing
+    phase: SemPhase
+
+proc outerDecls(params: Cursor): seq[OuterDecl] =
+  ## A checked proc type keeps the symbols of its parameters, and `e.0` is
+  ## only unique within its module: the type can come from another one.
+  result = @[]
+  if params.substructureKind == ParamsU:
+    var p = sub(params)
+    while p.hasMore:
+      let name = asLocal(p).name
+      if name.isSymbolDef:
+        var outer = OuterDecl(sym: name.symId, decl: createTokenBuf(8), phase: SemcheckBodies)
+        let entry = getEntry(name.symId)
+        if entry != nil:
+          outer.decl.addSubtree readonlyCursorAt(entry.buffer, 0)
+          outer.phase = entry.phase
+        result.add ensureMove outer
+      skip p
+
+proc restore(decls: var seq[OuterDecl]) =
+  for d in mitems(decls):
+    if d.decl.len > 0: programs.publish d.sym, move d.decl, d.phase
+    else: prog.mem.del d.sym
+
 proc semLocalTypeImpl*(c: var SemContext; dest: var TokenBuf; n: var Cursor;
                       context: TypeDeclContext; exported: bool = false; ownerSym: SymId = SymId(0)) =
   let info = n.info
@@ -1388,6 +1417,7 @@ proc semLocalTypeImpl*(c: var SemContext; dest: var TokenBuf; n: var Cursor;
         dest.addParPair defaultMark, info
         for _ in 0..3: skip n # name, export marker, pattern, generics
       let beforeParams = dest.len
+      var outer = outerDecls(n)
       c.openScope()
       semParams c, dest, n
       semLocalTypeImpl c, dest, n, InReturnTypeDecl
@@ -1424,6 +1454,7 @@ proc semLocalTypeImpl*(c: var SemContext; dest: var TokenBuf; n: var Cursor;
         while n.hasMore: skip n # exceptions, body
       # close it here so that pragmas like `requires` can refer to the params:
       c.closeScope()
+      restore outer
       if hasNilSuffix:
         skip n
       let varargsIter = readonlyCursorAt(dest, typeStart).typeKind == ItertypeT and crucial.hasVarargs.isValid
