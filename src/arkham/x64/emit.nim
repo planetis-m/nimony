@@ -552,7 +552,7 @@ proc atNeedsScratch*(g: var CodeGen; atNode: Cursor): bool =
   ## into it (the `(at base idx scratch)` 3-operand form). An immediate index always
   ## folds to a displacement → never needs one. This is the x86 SIB rule; the arm64
   ## backend's analogue always returns true (it materializes every indexed address).
-  let stride = typeSizeAlign(g.prog, resolveType(g.prog, g.getType(atNode)))[0]
+  let stride = typeSizeAlign(g.prog, g.getType(atNode))[0]
   if stride in [1, 2, 4, 8]: return false
   var n = atNode
   var idxIsReg = false
