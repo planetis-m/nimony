@@ -26,13 +26,13 @@ func update(c: var SizeofValue; size, align: int) =
     c.size = align(c.size, align) + size
 
 func combine(c: var SizeofValue; inner: SizeofValue) =
-  if c.maxAlign != 0:
-    c.maxAlign = max(c.maxAlign, inner.maxAlign)
-  c.size = c.size + inner.size
+  # a packed `inner` has `maxAlign` 0 and goes anywhere
+  update c, inner.size, max(inner.maxAlign, 1)
   c.overflow = c.overflow or inner.overflow
 
 func combineCaseObject(c: var SizeofValue; inner: SizeofValue) =
-  c.maxAlign = max(c.maxAlign, inner.maxAlign)
+  if c.maxAlign != 0:
+    c.maxAlign = max(c.maxAlign, inner.maxAlign)
   c.size = max(c.size, inner.size)
   c.overflow = c.overflow or inner.overflow
 
@@ -121,6 +121,7 @@ proc getSizeObject(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; ite
           else:
             error "illformed AST inside case object: ", n
             skip n  # avoid infinite loop on unexpected
+      finish cCase
       combine(c, cCase)
     else:
       let field = takeLocal(n, SkipFinalParRi)
