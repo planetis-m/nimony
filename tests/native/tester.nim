@@ -790,6 +790,8 @@ const webUnsupported: seq[string] = @[
   # 4. Bodyless C externs with no host to bind them outside host-imports mode:
   #    `ulock` is a Darwin syscall wrapper, the other two libSystem varargs.
   "ulock_wake", "darwin_varargs", "darwin_varargs_many",
+  # 5. A constructor of a `{.union.}` type: not implemented there.
+  "union_constr",
 ]
 
 const webRunDivergent: seq[string] = @[

@@ -22,3 +22,16 @@ var q: Payload
 q.u = [7'u32, 8'u32, 9'u32, 10'u32]
 assert q.u[3] == 10'u32
 echo "union assign ok"
+
+# A union constructor as a field value, naming a member that is all zero.
+type
+  Holder = object
+    k: int
+    u: Payload
+proc nested() =
+  var h = Holder(k: 1, u: Payload(i: default(array[4, int32])))
+  assert h.k == 1 and h.u.i[3] == 0'i32
+  h.u = Payload(i: [1'i32, 2'i32, 3'i32, 4'i32])
+  assert h.u.i[3] == 4'i32
+nested()
+echo "union field ok"

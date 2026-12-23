@@ -458,6 +458,7 @@ proc aggrAddrInto*(g: var CodeGen; lv: Cursor; dest: Reg; aslot: AsmSlot; doBind
 proc genConstr*(g: var CodeGen; c: Cursor; dst: Location)
 proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location)
 proc genAggrInPlace*(g: var CodeGen; c: Cursor; p: Reg)
+proc genZeroFill*(g: var CodeGen; p: Reg; total: int)
 proc binMemLval(g: var CodeGen; op: X64Inst; dest: Reg; c: Cursor)
 
 proc aggrArgSource(g: var CodeGen; a: Cursor; tcur: Cursor; tn: SymId):
@@ -1375,21 +1376,18 @@ proc constrFieldStores*(g: var CodeGen; c: Cursor; base: Location) =
   # the constructor names is stored on top, below.
   if typeSymIsUnion(g.prog, typeSym):
     let un = aggrByteSize(g.prog, typeSym)
-    if un > 0:
+    if base.kind == InReg: g.genZeroFill(base.r, un)
+    elif un > 0:
       let up = g.pickStagingSealed("a union constructor base", AddrSlot)
       case base.kind
       of NamedStack: g.emAggrHomeAddr(up, base.name)
-      of InReg:      g.movReg(up, base.r)
       of Glob, Tvar: g.emSymAddr(up, base)
       of Mem:
         g.ab.tree LeaX64:
           g.emReg up
           g.ab.tree MemX: g.emLvalAddr(base.cur)
       else: raiseAssert "arkham x64n: bad union oconstr base " & $base.kind
-      let uz = g.pickStagingSealed("a union constructor zero", ScalarSlot, avoid = up)
-      g.movImm(uz, 0)
-      g.emZeroBytesThroughPtr(up, uz, un)
-      g.giveBack uz
+      g.genZeroFill(up, un)
       g.giveBack up
   var cc = c
   cc.into:
