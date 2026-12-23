@@ -1,0 +1,26 @@
+paths 1 2 3 4
+destroy 4
+destroy 5
+destroy 3
+destroy 2
+destroy 1
+captured 6 7
+destroy 7
+destroy 6
+hooks 8 9
+destroy hooked 8
+dup
+destroy hooked 11
+calls 2
+destroy hooked 12
+dup
+others 13 13
+destroy hooked 13
+destroy hooked 13
+destroy hooked 10
+destroy hooked 10
+params 20 21 51
+destroy 21
+main 20 51
+destroy 51
+destroy 20

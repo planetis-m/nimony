@@ -689,6 +689,24 @@ proc writesThroughCursorField(c: var Context; le: Cursor): bool =
   let decl = lookupFieldDecl(c.typeCache, objTyp, f.symId)
   result = not cursorIsNil(decl.typ) and hasPragma(decl.pragmas, CursorP)
 
+proc isSimplePath(n: Cursor): bool =
+  ## A variable, or a field, tuple element or literal index into a zero-based
+  ## array of one, possibly behind dereferences: evaluating it twice in a row
+  ## has no effects and names the same location. A captured variable is
+  ## `(dot (deref (cast (ref Env) env)) x)`.
+  var n = n
+  while n.exprKind in {DotX, DdotX, TupatX, ArratX, DerefX, HderefX, CastX}:
+    let k = n.exprKind
+    inc n
+    if k == CastX:
+      skip n # the type
+    elif k == ArratX:
+      var index = n
+      skip index
+      # `a[x div y and 1]`: desugar left a `nimCheckDiv` call in the index
+      if index.kind == TagLit: return false
+  result = n.kind == Symbol
+
 proc trAsgn(c: var Context; le: Cursor; n: var Cursor; info: NifLineInfo;
             isFirstAsgn: bool) =
   ## `le = n`, emitted as `(asgn ...)` plus its hooks; `n` is consumed.
@@ -732,6 +750,11 @@ proc trAsgn(c: var Context; le: Cursor; n: var Cursor; info: NifLineInfo;
     tr c, le, DontCare
     tr c, n, DontCare
     c.dest.addParRi()
+
+  elif isSimplePath(le) and sameTrees(le, n):
+    # (self-assignment-removal): `v = v` is a nop
+    c.dest.addEmpty info
+    skip n
 
   else:
     let isNotFirstAsgn = not isFirstAsgn
