@@ -1815,6 +1815,8 @@ proc exprToType(c: var SemContext; dest: var TokenBuf; exprType: Cursor; start: 
       # implicit-generic `typedesc` params, so there is nothing to inline here.
       # Report it instead of tripping the `addSubtree` "cursor at end?" assert.
       c.buildErr dest, info, "'typedesc' without a concrete type cannot be used as a type; use an explicit generic parameter such as `proc f[T](x: typedesc[T])`"
+    elif context == InReturnTypeDecl and base.typeKind == VoidT:
+      dest.addDotToken(info)
     else:
       dest.addSubtree base
   of ErrT, AutoT:
@@ -1871,6 +1873,10 @@ proc semTypeSym(c: var SemContext; dest: var TokenBuf; s: Sym; info: NifLineInfo
           typeclassBuf.addParRi()
           typeclassBuf.addParRi()
           replace(dest, cursorAt(typeclassBuf, 0), start)
+        elif magic == VoidT and context == InReturnTypeDecl:
+          # as `semLocalTypeImpl` writes it
+          dest.shrink start
+          dest.addDotToken(info)
         elif magic in {CstringT, PointerT}:
           # Pointer-like magic types must carry an explicit nilability
           # annotation so they unify with the syntactic path in
