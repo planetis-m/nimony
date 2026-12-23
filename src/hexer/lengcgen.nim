@@ -238,7 +238,7 @@ proc externPragmas(c: var EContext; dest: var TokenBuf; genPragmas: var GenPragm
     # has its own directory now, see `modnames.BackendDirC`.)
     dest.addKeyVal genPragmas, "dynlib", prag.dynlib, pinfo
 
-proc trField(c: var EContext; dest: var TokenBuf; n: var Cursor; flags: set[TypeFlag] = {}) =
+proc trField(c: var EContext; dest: var TokenBuf; n: var Cursor) =
   # Translate gfld to fld for NIFC (NIFC only knows fld):
   dest.addParLe(globalTags.registerTag("fld"), n.info)
   n.into:
@@ -250,7 +250,9 @@ proc trField(c: var EContext; dest: var TokenBuf; n: var Cursor; flags: set[Type
     skipExportMarker c, n
 
     let pinfo = n.info
-    let prag = parsePragmas(c, dest, n)
+    var prag = parsePragmas(c, dest, n)
+    # `{.push nodecl.}` reaches the fields too; a field is declared by its type
+    prag.flags.excl NodeclP
 
     var genPragmas = openGenPragmas()
     externPragmas c, dest, genPragmas, prag, pinfo
@@ -261,7 +263,7 @@ proc trField(c: var EContext; dest: var TokenBuf; n: var Cursor; flags: set[Type
       dest.addKeyVal genPragmas, "bits", prag.bits, pinfo
     closeGenPragmas dest, genPragmas
 
-    trType c, dest, n, flags
+    trType c, dest, n
 
     skip n # skips value
     dest.addParRi(n.endInfo)
@@ -570,7 +572,7 @@ proc trObjFields(c: var EContext; dest: var TokenBuf; n: var Cursor; flags: set[
   while n.hasMore:
     case n.substructureKind
     of FldU, GfldU:
-      trField(c, dest, n, flags)
+      trField(c, dest, n)
     of CaseU:
       # A case object becomes a *discriminated* union: the selector is emitted
       # as an ordinary field and the branches keep the `(ranges ...)` that
@@ -579,7 +581,7 @@ proc trObjFields(c: var EContext; dest: var TokenBuf; n: var Cursor; flags: set[
       # positionally by consumers - it is the `fld` emitted immediately before
       # the `union`, which the two statements below establish.
       n.into:
-        trField(c, dest, n, flags)
+        trField(c, dest, n)
         dest.addParLe("union", n.info)
         while n.hasMore:
           case n.substructureKind
@@ -1236,7 +1238,10 @@ proc trTypeDecl(c: var EContext; dest: var TokenBuf; n: var Cursor; mode: Traver
     skip n, SkipGenParams
 
   let pinfo = n.info
-  let prag = parsePragmas(c, dest, n)
+  var prag = parsePragmas(c, dest, n)
+  if externKind(prag).len == 0:
+    # C code cannot declare a type under a name the compiler makes up
+    prag.flags.excl NodeclP
   var genPragmas = openGenPragmas()
 
   externPragmas c, dest, genPragmas, prag, pinfo

@@ -41,3 +41,24 @@ type IntFn = proc (x: cint): cint {.cdecl.}
 proc dbl(x: cint): cint {.cdecl.} = x * 2
 let f: IntFn = dbl
 assert f(20) == 40
+
+# An object under `push nodecl` has no name C code could declare, so the pragma
+# does not suppress its declaration, nor that of its fields.
+proc inc1(x: int): int = x + 1
+type Callback = proc (x: int): int {.nimcall.}
+{.push nodecl.}
+type
+  Hooks = object
+    f: Callback
+    g: proc (x: int): int {.nimcall.}
+    a: array[3, int]
+    n: int
+{.pop.}
+let hooks = Hooks(f: inc1, g: inc1, a: [1, 2, 3], n: 4)
+assert hooks.f(2) == 3
+assert hooks.g(3) == 4
+assert hooks.a[2] == 3
+assert hooks.n == 4
+type Plain {.nodecl.} = object
+  n: int
+assert Plain(n: 5).n == 5
