@@ -3631,7 +3631,7 @@ proc emitCast*(g: var CodeGen; c: Cursor; dest: var Location) =
       tc = resolveType(g.prog, cc); skip cc              # target type (resolved)
       inner = cc; skip cc
       while cc.hasMore: skip cc
-  let toBool = not isCast and slotOf(g.prog, tc).kind == ABool   # `x != 0`
+  let toBool = slotOf(g.prog, tc).kind == ABool        # `x != 0`
   if g.isFloatExpr(c):
     # conversion TO float: the result is an xmm (int source → cvtsi2sd; float
     # source → precision convert).
@@ -3927,7 +3927,7 @@ proc emitCast*(g: var CodeGen; c: Cursor; dest: var Location) =
       let sgn = isSignedType(tc)
       if not g.arrivesNormalized(inner, targetW, sgn):
         g.extendTo(res2.r, targetW, sgn)                              # narrow / equal
-    if toBool: g.nonZeroTo01(res2.r)
+  if toBool: g.nonZeroTo01(res2.r)
   # The register now holds the TARGET's value, so put the target type back on the
   # name the pre-retype above widened (see there). `kindChange` already did it.
   if not kindChange:

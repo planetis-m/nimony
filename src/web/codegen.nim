@@ -1938,7 +1938,7 @@ proc genExpr(g: var WebGen; c: Cursor) =
       var t = c
       t.into:
         let dst = widthOf(g, t)
-        let toBool = c.exprKind == ConvC and slotOf(g.prog, t).kind == ABool   # `x != 0`
+        let toBool = slotOf(g.prog, t).kind == ABool   # `x != 0`
         skip t
         let src = litWidth(g, t)
         # `cast` reinterprets the BIT PATTERN, so widening it zero-extends

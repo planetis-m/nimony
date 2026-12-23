@@ -3324,7 +3324,7 @@ proc emitCast*(g: var CodeGen; c: Cursor; dest: var Location) =
       tc = resolveType(g.prog, cc); skip cc
       inner = cc; skip cc
       while cc.hasMore: skip cc
-  let toBool = not isCast and slotOf(g.prog, tc).kind == ABool   # `x != 0`
+  let toBool = slotOf(g.prog, tc).kind == ABool        # `x != 0`
   if g.isWideExpr(inner) and not g.isWideExpr(c) and
      not g.isFloatExpr(c):
     # The NARROWING direction: `int32(x64)` / `cast[uint](x64)`. The widening one
