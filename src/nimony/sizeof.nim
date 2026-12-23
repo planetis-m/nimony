@@ -240,7 +240,8 @@ proc getSize(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; n: Cursor
   of SetT:
     let size0 = bitsetSizeInBytes(n.childCursor)
     let size1 = int asSigned(size0, c.overflow)
-    update c, size1, 1
+    # `lengcgen` stores these sizes as an unsigned integer, others as a byte array
+    update c, size1, (if size1 in [1, 2, 4, 8]: size1 else: 1)
   of ClosureTupleT:
     # The lowered (fn, env) pair. Its fn slot keeps the `closure` pragma but is
     # a bare function pointer (`closuretypes.addClosureTuple`), so walking the
