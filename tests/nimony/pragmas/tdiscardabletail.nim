@@ -65,6 +65,31 @@ proc objTailInIf(cond: bool) =
   if cond:
     h(9)
 
+# An `if` or a string `case` without an `else` has no value, so it is a
+# statement at the tail of a proc with a result too.
+
+proc ifNoElse(a, b: bool): int =
+  result = 100
+  if a: f(10)
+  elif b: f(11)
+
+proc nestedIfNoElse(a, b: bool): string =
+  result = "kept"
+  block:
+    if a:
+      if b: g(12)
+    else: g(13)
+
+proc caseNoElse(x: string): int =
+  result = 200
+  case x
+  of "a": f(14)
+  of "b": f(15)
+
+proc typeofNoElse(a: bool): int =
+  var x: typeof(if a: 3) = 4
+  result = x
+
 tailOnly()
 tailAfterOther()
 tailInIf(true)
@@ -76,3 +101,12 @@ strTailInIf(false)
 objTail()
 objTailInIf(true)
 objTailInIf(false)
+echo ifNoElse(true, false)
+echo ifNoElse(false, true)
+echo ifNoElse(false, false)
+echo nestedIfNoElse(true, true)
+echo nestedIfNoElse(true, false)
+echo nestedIfNoElse(false, false)
+echo caseNoElse("b")
+echo caseNoElse("zz")
+echo typeofNoElse(true)
