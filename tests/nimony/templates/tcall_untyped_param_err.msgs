@@ -1,0 +1,18 @@
+tests/nimony/templates/tcall_untyped_param_err.nim(14, 3) Trace: instantiation from here
+tests/nimony/templates/tcall_untyped_param_err.nim(14, 8) Error: attempt to call routine: 'f'
+tests/nimony/templates/tcall_untyped_param_err.nim(17, 3) Trace: instantiation from here
+tests/nimony/templates/tcall_untyped_param_err.nim(17, 8) Error: attempt to call routine: 'g'
+tests/nimony/templates/tcall_untyped_param_err.nim(19, 6) Trace: instantiation from here
+tests/nimony/templates/tcall_untyped_param_err.nim(6, 3) Trace: instantiation from here
+tests/nimony/templates/tcall_untyped_param_err.nim(19, 7) Error: cannot call expression of type int64
+tests/nimony/templates/tcall_untyped_param_err.nim(20, 6) Trace: instantiation from here
+tests/nimony/templates/tcall_untyped_param_err.nim(6, 3) Trace: instantiation from here
+tests/nimony/templates/tcall_untyped_param_err.nim(20, 7) Error: undeclared identifier: 'nosuch'
+tests/nimony/templates/tcall_untyped_param_err.nim(21, 6) Trace: instantiation from here
+tests/nimony/templates/tcall_untyped_param_err.nim(9, 3) Trace: instantiation from here
+tests/nimony/templates/tcall_untyped_param_err.nim(9, 8) Error: attempt to call routine: 'g'
+tests/nimony/templates/tcall_untyped_param_err.nim(22, 9) Trace: instantiation from here
+tests/nimony/templates/tcall_untyped_param_err.nim(11, 3) Trace: instantiation from here
+tests/nimony/templates/tcall_untyped_param_err.nim(11, 9) Error: Type mismatch at [position]
+double("s")
+[1] expected: int64 but got: string (declared in tests/nimony/templates/tcall_untyped_param_err.nim(3, 1))

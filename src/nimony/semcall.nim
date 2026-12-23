@@ -1116,6 +1116,14 @@ proc choiceAnumEfld(choice: Cursor): SymId =
       result = n.symId
     skip n
 
+proc isUnknownCallee(cs: CallState; typ: TypeCursor): bool =
+  ## A template's parameter, or a local made from one: what it is, is known
+  ## only at the expansion. That would keep only the first argument of a
+  ## `varargs` parameter, so a call that is passed one is not left for it.
+  result = typ.typeKind in {UntypedT, TypedT}
+  for a in cs.args:
+    if a.typ.typeKind == VarargsT: result = false
+
 proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: var CallState) =
   # Everything the candidate collection below writes to `dest` is a
   # diagnostic ("attempt to call routine", a symchoice element that cannot be
@@ -1157,6 +1165,14 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
         closeArgsScope c, cs
         semSumTypeConstrFromCall c, dest, it, cs, efld
         return
+      # no routine shares the name of the template's local: the local is meant
+      let nearest = sub(cs.fn.n)
+      if nearest.isSymbol and
+          isUnknownCallee(cs, fetchCallableType(c, dest, nearest, fetchSym(c, nearest.symId))):
+        dest.shrink errStart
+        cs.fn.n = nearest
+        untypedCall c, dest, it, cs
+        return
       # symchoice contained no callable symbols and no typebound ops
       buildErr c, dest, cs.fn.n.info, "attempt to call routine: '" & calleeName(cs, sub(cs.fn.n).symId) & "'"
   elif cs.fn.n.isIdent:
@@ -1187,13 +1203,20 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
       m.add createMatch(addr c, it.typ)
       sigmatchNamedArgs(m[^1], candidate, cs.args, genericArgs, cs.hasNamedArgs)
       considerTypeboundOps(c, m, cs.fnName, cs.args, genericArgs, cs.hasNamedArgs, it.typ)
+    elif isUnknownCallee(cs, typ) and (sym == SymId(0) or cs.fnKind == ParamY):
+      untypedCall c, dest, it, cs
+      return
     elif sym != SymId(0) and cs.fnName == StrId(0):
       # a qualified callee has no overloads to look up
       buildErr c, dest, cs.fn.n.info, "attempt to call routine: '" & calleeName(cs, sym) & "'"
     elif sym != SymId(0):
       # non-callable symbol, look up all overloads
       var choiceBuf = createTokenBuf(16)
-      discard buildSymChoice(c, choiceBuf, cs.fnName, cs.fn.n.info, FindAll)
+      if buildSymChoice(c, choiceBuf, cs.fnName, cs.fn.n.info, FindAll) == 0:
+        # an expanded template's local is not found by its name
+        choiceBuf.shrink 0
+        choiceBuf.buildTree OchoiceX, cs.fn.n.info:
+          choiceBuf.addSymUse sym, cs.fn.n.info
       # could store choiceBuf in CallState but cs.fn should not outlive it
       cs.fn = Item(n: beginRead(choiceBuf), typ: c.types.autoType, kind: CchoiceY)
       resolveOverloads(c, dest, it, cs)
