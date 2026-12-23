@@ -478,12 +478,17 @@ proc subs(c: var SemContext; dest: var TokenBuf; sc: var SubsContext; body: Curs
       dest.addSymDef(newDef, n.info)
   of TagLit:
     let fld = n.substructureKind in {FldU, GfldU}
+    let isRoutineType = n.typeKind in {ProctypeT, ItertypeT}
+    # the parameters of a proc type are visible only inside of it, and one of
+    # an imported type can be named like a local out here
+    let outerVars = if isRoutineType: sc.newVars else: default(Table[SymId, SymId])
     dest.addParLe(n.cursorTagId, n.info)
     n.into:
       while n.hasMore:
         subs(c, dest, sc, n, fld)
         skip n
       dest.addParRi(n.endInfo)
+    if isRoutineType: sc.newVars = outerVars
   else:
     # classic: a real ParRi cannot happen (subtree ends are consumed by the
     # bounded scope); nifcore has no ParRi kind.
