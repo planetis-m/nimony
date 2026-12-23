@@ -2025,8 +2025,14 @@ proc generateFinalBuildFile(c: DepContext; commandLineArgsLengc: seq[string]; pa
               b.addIdent "cc"
               b.withTree "input":
                 b.addStrLit c.config.genFile(v.files[0], backend)
+              if c.config.backend == backendC:
+                b.withTree "args":
+                  b.addStrLit "-MD"
               b.withTree "output":
                 b.addStrLit obj
+              if c.config.backend == backendC:
+                b.withTree "depfile":
+                  b.addStrLit obj & ".d"
 
         # Optionally run Shoggoth on the DCE'd `.c.nif`, producing `.oc.nif`;
         # the codegen (lengc or arkham) consumes that. Skipped entirely unless
