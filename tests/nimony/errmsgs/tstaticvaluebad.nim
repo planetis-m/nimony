@@ -37,3 +37,14 @@ var e1 {.used.}: B[sq(3)]
 type A[X: static[array[2, int]]] = object
 proc one[N: static int](a: A[[N, 1]]) = discard
 one(A[[5, 2]]())
+
+type P[N: static[(int, int)]] = object
+var
+  mixed: P[(int, 1)]
+  types: P[(int, int)]
+  long: P[(1, 2, 3)]
+  unknown: P[(1, nosuch)]
+
+type Q[X: static[tuple[a, b: int]]] = object
+proc swapped[N: static int](q: Q[(b: N, a: 1)]) = discard
+swapped(Q[(a: 5, b: 1)]())

@@ -114,7 +114,29 @@ proc semObjectType(c: var SemContext; dest: var TokenBuf; n: var Cursor;
           semObjectComponent c, dest, n, state
   swap c.fieldCounts, savedFieldCounts
 
-proc semTupleType(c: var SemContext; dest: var TokenBuf; n: var Cursor) =
+proc isValueArg(n: Cursor): bool =
+  ## Whether `n`, checked under `AllowValues`, came out as a value, not a type.
+  case n.kind
+  of Symbol:
+    let res = tryLoadSym(n.symId)
+    result = res.status == LacksNothing and res.decl.symKind notin {TypeY, TypevarY}
+  of TagLit:
+    case n.typeKind
+    of NoType: result = true
+    of AndT, OrT, NotT: result = isValueArg(n.childCursor) # shared with the operators
+    else: result = false
+  else:
+    result = n.kind in {IntLit, UIntLit, FloatLit, CharLit, StrLit}
+
+proc hasValueField(tup: Cursor): bool =
+  result = false
+  var n = sub(tup)
+  while n.hasMore and not result:
+    result = isValueArg(if n.substructureKind == KvU: getTupleFieldType(n) else: n)
+    skip n
+
+proc semTupleType(c: var SemContext; dest: var TokenBuf; n: var Cursor;
+                  context = InLocalDecl) =
   dest.addParLe(TupleT, n.info)
   n.into: # the input tag may be TupX, hence no `takeInto`
     # tuple fields:
@@ -128,9 +150,9 @@ proc semTupleType(c: var SemContext; dest: var TokenBuf; n: var Cursor) =
               c.buildErr dest, nameCursor.info, "invalid tuple field name", nameCursor
             else:
               dest.addIdent(name, nameCursor.info)
-            semLocalTypeImpl c, dest, n, InLocalDecl
+            semLocalTypeImpl c, dest, n, context
         else:
-          semLocalTypeImpl c, dest, n, InLocalDecl
+          semLocalTypeImpl c, dest, n, context
     dest.addParRi(n.endInfo)
 
 type
@@ -1137,7 +1159,14 @@ proc semLocalTypeImpl*(c: var SemContext; dest: var TokenBuf; n: var Cursor;
         semLocalTypeImpl c, dest, n, context
         n = parStart; skip n
       elif xkind == TupX:
-        semTupleType c, dest, n
+        let orig = n
+        let start = dest.len
+        semTupleType c, dest, n, context
+        if context == AllowValues and hasValueField(readonlyCursorAt(dest, start)):
+          # `(1, 2)`, not `(int, int)`: a tuple constructor
+          dest.shrink start
+          n = orig
+          semTypeExpr c, dest, n, context, info
       elif handleOwnedType(c, dest, n, context):
         discard "handled"
       elif handleNilableType(c, dest, n, context):

@@ -140,3 +140,31 @@ echo head(Ints[[5, 1]]()), " ", head[5](ints.g), " ", viaBody[5](Ints[[5, 1]]())
 echo head(At[Point(a: 5, b: 1)]()), " ", head[5](At[Point(a: 5, b: 1)]()), " ", head(Fields[[(a: 5, b: 'x')]]())
 echo head(Ints[fiveOne]()), " ", second(Ints[[5, 2]]()), " ", negative(Ints[[5, -1]]())
 echo head(Chars[['a', ch]]()), " ", head(Chars[['b', 'x']]()), " ", head(Bytes[[5'u8, 1'u8]]())
+
+# --- a tuple literal is a value argument, a tuple of types stays a type ---
+type
+  Pair[N: static[(int, int)]] = object
+  Named[N: static[tuple[a, b: int]]] = object
+const onetwo = (1, 2)
+var
+  lit: Pair[(1, 2)]
+  viaConst: Pair[onetwo] = lit
+  viaExpr: Pair[(one, one + 1)] = lit
+proc fst[N: static[(int, int)]](): int = N[0]
+proc snd[N: static int](p: Pair[(1, N)]): int = N
+proc sumOf[N: static[tuple[a, b: int]]](p: Named[N]): int = N.a + N.b
+proc firstOf[N: static int](p: Named[(a: N, b: 4)]): int = N
+proc nested[N: static[((int, bool), char)]](): char =
+  (if N[0][1]: N[1] else: '-')
+proc typeAndValue[T; N: static[(int, int)]](x: T): (T, int) = (x, N[1])
+echo fst[(1, 2)](), " ", snd(viaConst), " ", snd(viaExpr), " ", sumOf(Named[(a: 3, b: 4)]()), " ", firstOf(Named[(a: 3, b: 4)]())
+echo nested[((1, true), 'c')](), " ", typeAndValue[(int, string), (1, 2)]((5, "x"))[0][1]
+var named: seq[(a: int, b: seq[int])] = @[(a: 1, b: @[2])]
+echo named[0].b[0]
+# the fields are checked twice; symbols they declare must survive that
+template viaBlock(x: int): int =
+  block:
+    let y = x + 1
+    y
+proc ignored[T](): int = 3
+echo ignored[(viaBlock(1), 2)](), " ", ignored[(1, proc (x: int): int = x + 1)]()
