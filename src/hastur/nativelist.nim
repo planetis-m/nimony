@@ -224,6 +224,9 @@ const
     # Two ref types whose payload symbols concatenate alike (`Foo.Obj.0.m`,
     # `FooObj.0.m`) shared one type key; arkham asserted on a missing field.
     "tests/nimony/object/trefobj_name_key",
+    # Object slicing into a global, field, element, pointee or register-homed
+    # parameter: arkham copies the base part itself, C reads the base member.
+    "tests/nimony/object/tslice_store",
     # Portable intrinsics: `(instr …)` lowers to the target's own instruction —
     # x86-64 `bsf`, AArch64 `rbit`+`clz` — so this is the one test whose point is
     # that the C and native backends agree on results they reach by different
