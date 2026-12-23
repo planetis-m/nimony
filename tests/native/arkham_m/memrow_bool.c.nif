@@ -1,0 +1,36 @@
+(.nif27)
+(stmts
+ (proc :exit.0 (params (param :code.0 . (i 32))) . (pragmas (importc "exit")) (stmts .))
+ (proc :copyMemIns.0
+  (params (param :dest.0 . (ptr (bool))) (param :src.0 . (bool))) .
+  (pragmas (intrinsic "copyMemIns")) (stmts .))
+ (proc :cmpMemIns.0
+  (params (param :a.0 . (bool)) (param :b.0 . (bool))) (i 32)
+  (pragmas (intrinsic "cmpMemIns")) (stmts .))
+ (proc :order.0
+  (params (param :x.0 . (bool)) (param :y.0 . (bool))) (i 32) (pragmas (noinline))
+  (stmts
+   (var :r.0 . (i 32) (instr cmpMemIns.0 x.0 y.0))
+   (if (elif (lt r.0 0) (stmts (ret 1))))
+   (if (elif (eq r.0 0) (stmts (ret 2))))
+   (ret 4)))
+ (proc :copied.0
+  (params (param :x.0 . (bool))) (bool) (pragmas (noinline))
+  (stmts
+   (var :p.0 . (bool) (false))
+   (instr copyMemIns.0 (haddr p.0) x.0)
+   (ret p.0)))
+ (proc :main.0 (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :sum.0 . (i 32) 0)
+   (var :a.1 . (i 32) (call order.0 (false) (true)))
+   (var :b.1 . (i 32) (call order.0 (true) (true)))
+   (var :c.1 . (i 32) (call order.0 (true) (false)))
+   (var :t.0 . (bool) (call copied.0 (true)))
+   (var :f.0 . (bool) (call copied.0 (false)))
+   (asgn sum.0 (add (i 32) a.1 (mul (i 32) b.1 5)))
+   (asgn sum.0 (add (i 32) sum.0 (mul (i 32) c.1 10)))
+   (if (elif t.0 (stmts (asgn sum.0 (add (i 32) sum.0 1)))))
+   (if (elif f.0 (stmts (asgn sum.0 (add (i 32) sum.0 100)))))
+   (call exit.0 sum.0)
+   (ret 0))))
