@@ -1,0 +1,103 @@
+(.nif27)
+(stmts
+ (type :Vec3.0 .
+  (object .
+   (fld :x.0 .
+    (i 32))
+   (fld :y.0 .
+    (i 32))
+   (fld :z.0 .
+    (i 32))))
+ (proc :exit.0
+  (params
+   (param :code.0 .
+    (i 32))).
+  (pragmas
+   (importc "exit"))
+  (stmts .))
+ (gvar :g.0 . Vec3.0
+  (oconstr Vec3.0
+   (kv x.0 1)
+   (kv y.0 2)
+   (kv z.0 3)))
+ (proc :writesGlobal.0
+  (params
+   (param :v.0 . Vec3.0))
+  (i 32)
+  (pragmas
+   (smry writeGlobal
+    (param 0 0 reads)))
+  (stmts
+   (asgn
+    (dot g.0 x.0 0)50)
+   (ret
+    (dot v.0 x.0 0))))
+ (proc :writesParam.0
+  (params
+   (param :v.0 . Vec3.0))
+  (i 32)
+  (pragmas
+   (smry
+    (param 0 0 reads writes)))
+  (stmts
+   (asgn
+    (dot v.0 x.0 0)60)
+   (ret
+    (dot v.0 y.0 0))))
+ (proc :onStack.0
+  (params
+   (param :a.0 .
+    (i 32))
+   (param :b.0 .
+    (i 32))
+   (param :c.0 .
+    (i 32))
+   (param :d.0 .
+    (i 32))
+   (param :e.0 .
+    (i 32))
+   (param :f.0 .
+    (i 32))
+   (param :h.0 .
+    (i 32))
+   (param :i.0 .
+    (i 32))
+   (param :v.0 . Vec3.0)
+   (param :p.0 .
+    (ptr Vec3.0)))
+  (i 32).
+  (stmts
+   (asgn
+    (dot
+     (deref p.0)z.0 0)70)
+   (ret
+    (dot v.0 z.0 0))))
+ (proc :main.0
+  (params)
+  (i 32)
+  (pragmas
+   (exportc "main"))
+  (stmts
+   (var :l.0 . Vec3.0
+    (oconstr Vec3.0
+     (kv x.0 4)
+     (kv y.0 5)
+     (kv z.0 6)))
+   (var :r.0 .
+    (i 32)
+    (call writesGlobal.0 g.0))
+   (var :s.0 .
+    (i 32)
+    (call writesParam.0 l.0))
+   (var :t.0 .
+    (i 32)
+    (call onStack.0 1 2 3 4 5 6 7 8 l.0
+     (addr l.0)))
+   (call exit.0
+    (add
+     (i 32)
+     (add
+      (i 32)r.0 s.0)
+     (add
+      (i 32)t.0
+      (dot l.0 x.0 0)))))))
