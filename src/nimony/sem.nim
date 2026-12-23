@@ -1110,6 +1110,20 @@ proc yieldsSumTypeConstr(c: var SemContext; n: Cursor): bool
 proc semReturnType(c: var SemContext; dest: var TokenBuf; n: var Cursor): TypeCursor =
   result = semLocalType(c, dest, n, InReturnTypeDecl)
 
+proc uniqueTypeCandidate(c: var SemContext; choice: Cursor): SymId =
+  ## The one type in the symbol choice `choice`, or `SymId(0)` if there are
+  ## none or several.
+  result = SymId(0)
+  var types = 0
+  var a = choice.childCursor
+  while a.hasMore:
+    if a.isSymbol and fetchSym(c, a.symId).kind in {TypeY, TypevarY}:
+      result = a.symId
+      inc types
+    inc a
+  endRead a
+  if types != 1: result = SymId(0)
+
 include semcompat
 include semcall
 
@@ -1661,22 +1675,6 @@ proc patchType(c: var SemContext; dest: var TokenBuf; typ: TypeCursor; patchPosi
   let t = skipModifier(typ)
   dest.replace t, patchPosition
 
-proc uniqueTypeCandidate(c: var SemContext; dest: var TokenBuf; choiceAt: int): SymId =
-  ## The one type in the symbol choice at `choiceAt`, or `SymId(0)` if there are
-  ## none or several.
-  result = SymId(0)
-  var types = 0
-  var choice = readonlyCursorAt(dest, choiceAt)
-  var a = choice.childCursor
-  while a.hasMore:
-    if a.isSymbol and fetchSym(c, a.symId).kind in {TypeY, TypevarY}:
-      result = a.symId
-      inc types
-    inc a
-  endRead a
-  endRead choice
-  if types != 1: result = SymId(0)
-
 proc semIdentImpl(c: var SemContext; dest: var TokenBuf; n: var Cursor; ident: StrId;
                   flags: set[SemFlag]; nearestIsUnique: var bool): Sym =
   let mode =
@@ -1699,7 +1697,9 @@ proc semIdentImpl(c: var SemContext; dest: var TokenBuf; n: var Cursor; ident: S
     # In a type position only a type can stand, so its one type candidate is
     # what the name means, as in Nim: nifcore's enum field `NifKind.Symbol`
     # next to a type `Symbol` of another module is no ambiguity there.
-    let typeSym = uniqueTypeCandidate(c, dest, insertPos)
+    var choice = readonlyCursorAt(dest, insertPos)
+    let typeSym = uniqueTypeCandidate(c, choice)
+    endRead choice
     if typeSym != SymId(0):
       expectUnique dest
       dest.shrink insertPos
