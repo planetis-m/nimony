@@ -223,7 +223,9 @@ proc getSize(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; n: Cursor
     getSize(elem, cache, n.childCursor, ptrSize)
     let al1 = asSigned(getArrayLen(n), c.overflow)
     var arr = createSizeofValue(c.strict)
-    if elem.overflow or elem.size <= 0 or al1 >= high(int) div elem.size:
+    # an element of size 0 (an empty object) makes an array of size 0
+    if elem.overflow or elem.size < 0 or
+        elem.size > 0 and al1 >= high(int) div elem.size:
       arr.overflow = true
     else:
       update arr, int(al1 * elem.size), elem.maxAlign
