@@ -68,7 +68,7 @@ proc parseTypePragmas(n: Cursor): TypePragmas =
     n.into PragmasU:
       while n.hasMore:
         case n.pragmaKind:
-        of {PackedP, UnionP, InheritableP, IncompleteStructP}:
+        of {PackedP, UnionP, InheritableP, PureP, IncompleteStructP}:
           result.pragmas.incl n.pragmaKind
           skip n
         else:
@@ -202,8 +202,8 @@ proc getSize(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; n: Cursor
     var c2 = createSizeofValue(c.strict, PackedP in pragmas.pragmas)
     if not n.isDotToken:  # base type
       getSize(c2, cache, n, ptrSize)
-    elif InheritableP in pragmas.pragmas:
-      # No explicit base, but inheritable: account for the RTTI pointer in
+    elif InheritableP in pragmas.pragmas and PureP notin pragmas.pragmas:
+      # No explicit base, but inheritable and not pure: account for the RTTI pointer in
       # `c2` so the *cached* size matches the actual size. Updating `c`
       # directly works for the immediate caller but stores size=0 for an
       # inheritable empty-base object in the cache, poisoning every later
@@ -218,6 +218,12 @@ proc getSize(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; n: Cursor
     if cacheKey != NoSymId: cache[cacheKey] = c2
     combine c, c2
 
+  of UarrayT:
+    # takes no space of its own, but is aligned like its element
+    var elem = createSizeofValue(c.strict)
+    getSize(elem, cache, n.childCursor, ptrSize)
+    update c, 0, max(elem.maxAlign, 1)
+    c.overflow = c.overflow or elem.overflow
   of ArrayT:
     var elem = createSizeofValue(c.strict)
     getSize(elem, cache, n.childCursor, ptrSize)
@@ -234,7 +240,8 @@ proc getSize(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; n: Cursor
   of SetT:
     let size0 = bitsetSizeInBytes(n.childCursor)
     let size1 = int asSigned(size0, c.overflow)
-    update c, size1, 1
+    # `lengcgen` stores these sizes as an unsigned integer, others as a byte array
+    update c, size1, (if size1 in [1, 2, 4, 8]: size1 else: 1)
   of ClosureTupleT:
     # The lowered (fn, env) pair. Its fn slot keeps the `closure` pragma but is
     # a bare function pointer (`closuretypes.addClosureTuple`), so walking the
@@ -260,7 +267,7 @@ proc getSize(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; n: Cursor
   of RangetypeT:
     getSize c, cache, n.childCursor, ptrSize
   of NoType, ErrT, VoidT, VarargsT, OrT, AndT, NotT,
-     ConceptT, StaticT, InvokeT, UarrayT,
+     ConceptT, StaticT, InvokeT,
      AutoT, SymkindT, TypekindT, TypedescT, UntypedT, TypedT, OrdinalT,
      PluginCallT:
     c.overflow = true
