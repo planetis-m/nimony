@@ -1,0 +1,6 @@
+global 1 5
+indirect 1 5
+pointee 2 5
+stack 10 5
+bycopy 1 5
+sink 11 1
