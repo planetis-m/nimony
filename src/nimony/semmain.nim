@@ -80,7 +80,7 @@ proc importedChecksums(c: var SemContext): seq[string] =
   ## left out, they have no index yet: `semcheckCycleGroup` adds their interface.
   result = @[]
   var cyclic = initHashSet[string]()
-  for (suffix, _) in c.deferredCyclicImports: cyclic.incl suffix
+  for (suffix, _, _) in c.deferredCyclicImports: cyclic.incl suffix
   var suffixes: seq[string] = @[]
   for suffix, _ in c.processedModules:
     if suffix notin cyclic: suffixes.add suffix
@@ -188,7 +188,7 @@ proc initProcSections(c: var SemContext; sections: var IndexSections) =
   ## a `{.cyclic.}` group keeps its init proc and is called directly: the
   ## indexes of the other members do not exist yet when this one is written.
   var cyclic = c.cycleGroup
-  for (suffix, _) in c.deferredCyclicImports: cyclic.incl suffix
+  for (suffix, _, _) in c.deferredCyclicImports: cyclic.incl suffix
   var seen = initHashSet[string]()
   for _, i in c.importedModules:
     if i.fromPlugin.len == 0:
@@ -714,7 +714,7 @@ proc resolveCyclicImports(c: var SemContext) =
   ## Populate importTab and iface for deferred cyclic imports by scanning
   ## prog.mem. Call after phase1 (type symbols) and again after phase2 (proc
   ## symbols). Uses addIfAbsent so repeated calls are safe.
-  for (targetSuffix, moduleSym) in c.deferredCyclicImports:
+  for (targetSuffix, moduleSym, filter) in c.deferredCyclicImports:
     let module = addr c.importedModules.mgetOrPut(moduleSym, ImportedModule())
     for symId in prog.mem.symIds:
       let modSuffix = pool.symModule(symId)
@@ -727,7 +727,8 @@ proc resolveCyclicImports(c: var SemContext) =
       # it instantiates from that itself.
       if modSuffix == targetSuffix and not pool.symIsInstantiation(symId):
         let nameId = pool.symNameId(symId)
-        c.importTab.mgetOrPut(nameId, @[]).addIfAbsent(moduleSym)
+        if filterAllows(filter, nameId):
+          c.importTab.mgetOrPut(nameId, @[]).addIfAbsent(moduleSym)
         module.iface.mgetOrPut(nameId, @[]).addIfAbsent(symId)
 
 proc initSemContext(suffix: string; config: ProgramContext; moduleFlags: set[ModuleFlag];
