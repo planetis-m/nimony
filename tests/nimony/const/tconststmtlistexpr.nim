@@ -48,3 +48,26 @@ var blockLen: array[(block: 2), int]
 type BlockR = range[(block: 1)..3]
 var blockR: BlockR = 2
 echo blockLen.len, " ", blockR
+
+# The same places take an `if`, `case` or `try`, also as an operand, where the
+# expected type is that of the whole expression.
+const big = true
+const three: Natural = 3
+when (if big: b == 10 else: false): echo "if"
+when (case e
+  of 7: true
+  else: false): echo "case"
+when (try: true except ErrorCode: false): echo "try"
+when (if big: three else: 4) == 3: echo "operand"
+when (if big: (let x = 3; x == 3) else: false): echo "local"
+const sum = (if big: 3 else: 4) + 1 == 4
+const cut = cast[int8](if big: (let x = 300'i16; x) else: 4'i16)
+var ifLen: array[(if big: three else: 4), int]
+var unsignedLen: array[(if big: 5'u8 else: 4'u8), int]
+echo sum, " ", cut, " ", ifLen.len, " ", unsignedLen.len
+
+proc q[T](x: T) =
+  when (if T is char: true else: false): echo "small"
+  else: echo "large"
+q('a')
+q(1'i32)

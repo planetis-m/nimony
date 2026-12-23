@@ -931,6 +931,12 @@ proc typeBits(typ: Cursor; bits: int): int =
       result = int(b.intVal)
       if result <= 0: result = bits
 
+proc exprType(c: EvalContext; n: Cursor): Cursor =
+  ## The type of `n`, which can declare locals: `(let x = 3; x)`.
+  var types = createTypeCache(c.bits)
+  types.openScope()
+  result = getType(types, n)
+
 proc operandBits(c: var EvalContext; n: Cursor): int =
   ## The bit width of the cast operand `n` before evaluation, from its type, or
   ## -1. The evaluated value has lost it: `0.25'f32` and `0.25` evaluate alike,
@@ -941,8 +947,7 @@ proc operandBits(c: var EvalContext; n: Cursor): int =
     if res.status == LacksNothing and res.decl.symKind in {ConstY, LetY, VarY, GletY, GvarY, EfldY}:
       result = typeBits(toTypeImpl(asLocal(res.decl).typ), c.bits)
   else:
-    var types = createTypeCache(c.bits)
-    result = typeBits(toTypeImpl(getType(types, n)), c.bits)
+    result = typeBits(toTypeImpl(exprType(c, n)), c.bits)
 
 proc evalCast(c: var EvalContext; typ, val, opnd, nOrig: Cursor): Cursor =
   ## `opnd` is the operand before evaluation: a cast is a bit reinterpretation,
@@ -1558,32 +1563,35 @@ proc evalImpl(c: var EvalContext; n: var Cursor): Cursor =
       if n.cursorTagId == nifpools.ErrT:
         result = n
         skip n
-      elif n.stmtKind in {BlockS, StmtsS, IfS, CaseS, TryS} and
-           not cursorIsNil(c.expectedType) and c.c != nil and
-           c.c.executeExpr != nil and not c.noExecute:
-        # Const initialisers such as
-        #   `const x: T = block: ...; var ...; for ...; expr`
-        # cannot be folded by the in-process evaluator. Forward the whole
-        # expression to a sub-compile via `executeExpr`, which builds a tiny
-        # wrapper program that runs the block and serialises its result.
-        let info = n.info
-        var resultBuf = createTokenBuf(12)
-        let exprStart = n
-        let errMsg = c.c.executeExpr(c.c[], exprStart, skipModifier(c.expectedType), resultBuf, info)
-        skip n
-        if errMsg.len == 0:
-          result = cursorAt(resultBuf, 0)
-        else:
-          result = c.error("cannot evaluate expression at compile time: " &
-            asNimCode(exprStart) & "\n\n" & errMsg, info)
-      elif n.stmtKind == BlockS:
-        # `(block: 2 + 2 == 4)`: a label and a value expression; `(expr ...)`
-        # above still refuses a body with statements or a runtime value.
-        n.into:
-          skip n # the label
-          result = propagateError eval(c, n)
       else:
-        cannotEval n
+        let orig = n
+        let canExecute = n.stmtKind in {BlockS, StmtsS, IfS, CaseS, TryS} and
+          c.c != nil and c.c.executeExpr != nil and not c.noExecute
+        if n.stmtKind == BlockS and (cursorIsNil(c.expectedType) or not canExecute):
+          # `(block: 2 + 2 == 4)`: a label and a value expression; `(expr ...)`
+          # above refuses a body with statements or a runtime value.
+          n.into:
+            skip n # the label
+            result = eval(c, n)
+        else:
+          cannotEval n
+        if canExecute and result.isTagLit and result.cursorTagId == nifpools.ErrT:
+          # Const initialisers such as
+          #   `const x: T = block: ...; var ...; for ...; expr`
+          # cannot be folded by the in-process evaluator. Forward the whole
+          # expression to a sub-compile via `executeExpr`, which builds a tiny
+          # wrapper program that runs the block and serialises its result.
+          # `expectedType` can be the type of an expression around this one.
+          var typ = exprType(c, orig)
+          if typ.typeKind == ErrT: typ = c.expectedType
+          if not cursorIsNil(typ):
+            var resultBuf = createTokenBuf(12)
+            let errMsg = c.c.executeExpr(c.c[], orig, skipModifier(typ), resultBuf, orig.info)
+            if errMsg.len == 0:
+              result = cursorAt(resultBuf, 0)
+            else:
+              result = c.error("cannot evaluate expression at compile time: " &
+                asNimCode(orig) & "\n\n" & errMsg, orig.info)
   else:
     cannotEval n
 
