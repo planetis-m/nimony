@@ -1,0 +1,8 @@
+type 1
+proc type 1
+byref param 5
+passive 3 1
+param 1
+bycopy param, byref type 1
+imported 1
+derived 143

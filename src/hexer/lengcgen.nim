@@ -849,8 +849,7 @@ proc maybeByConstRef(c: var EContext; dest: var TokenBuf; n: var Cursor;
   if param.typ.typeKind in {TypedescT, StaticT}:
     # do not produce any code for this as it's a compile-time parameter
     skip n, SkipFull
-  elif forced or passByConstRef(param.typ, param.pragmas, c.bits div 8, c.sizeofCache) or
-      typeprops.isInheritable(param.typ, false):
+  elif forced or passedByPointer(param.typ, param.pragmas, c.bits div 8, c.sizeofCache):
     var paramBuf = createTokenBuf()
     paramBuf.addParLe("param", n.info)
     paramBuf.addSubtree param.name

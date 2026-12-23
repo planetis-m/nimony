@@ -8,7 +8,7 @@ import std / [assertions, tables]
 
 include ".." / lib / nifprelude
 include ".." / lib / compat2
-import nimony_model, decls, programs, xints, semdata, expreval
+import nimony_model, decls, programs, xints, semdata, expreval, typeprops
 
 func align(address, alignment: int): int {.inline.} =
   result = (address + (alignment - 1)) and not (alignment - 1)
@@ -317,6 +317,21 @@ proc passByConstRef*(typ, pragmas: Cursor; ptrSize: int; cache: var SizeofCache)
     result = not hasPragma(pragmas, BycopyP) and typeSectionMode(typ) != BycopyP
   else:
     result = hasPragma(pragmas, ByrefP) or typeSectionMode(typ) == ByrefP
+
+proc passedByPointer*(typ, pragmas: Cursor; ptrSize: int; cache: var SizeofCache): bool =
+  ## Does the parameter arrive as a hidden pointer? An inheritable object does
+  ## whatever its size, for a copy would cut a derived one. A `bycopy` pragma
+  ## asks for the copy: on the parameter, or on the type of a parameter not
+  ## marked `byref`; a type that is not inheritable and over 24 bytes is copied
+  ## even then. An inheritable (not `final`) object with a type header is never
+  ## copied: methods and hooks called through the header need the whole object.
+  if typ.isSymbol and isInheritable(typ) and hasRtti(typ.symId):
+    result = true
+  else:
+    let copied = not hasPragma(pragmas, ByrefP) and
+      (hasPragma(pragmas, BycopyP) or typeSectionMode(typ) == BycopyP)
+    result = not copied and
+      (passByConstRef(typ, pragmas, ptrSize, cache) or isInheritable(typ))
 
 proc passByConstRef*(typ, pragmas: Cursor; ptrSize: int): bool =
   var cache = initTable[SymId, SizeofValue]()

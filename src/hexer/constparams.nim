@@ -39,14 +39,6 @@ when not defined(nimony):
   proc tr(c: var Context; dest: var TokenBuf; n: var Cursor)
     {.ensuresNif: addedAny(dest).}
 
-proc passByConstRef(typ, pragmas: Cursor; ptrSize: int;
-                    cache: var SizeofCache): bool =
-  result = sizeof.passByConstRef(typ, pragmas, ptrSize, cache) or
-           typeprops.isInheritable(typ, false)
-
-proc passByConstRef(c: var Context; typ, pragmas: Cursor): bool =
-  result = passByConstRef(typ, pragmas, c.ptrSize, c.sizeofCache)
-
 type
   ArgRole* = enum
     argPlain        ## nothing to do here beyond walking into it
@@ -98,7 +90,7 @@ proc nextArgRole*(w: var ArgWalker; ptrSize: int; cache: var SizeofCache): ArgRo
     elif pk == VarargsT:
       w.formals = previousFormalParam
       result = argPlain
-    elif passByConstRef(param.typ, param.pragmas, ptrSize, cache):
+    elif passedByPointer(param.typ, param.pragmas, ptrSize, cache):
       result = argConstRef
     elif pk in {TypedescT, StaticT}:
       result = argCompileTime
@@ -116,7 +108,8 @@ proc rememberConstRefParams(c: var Context; params: Cursor) =
     let r = takeLocal(n, SkipFinalParRi)
     let forced = byRefFirst
     byRefFirst = false
-    if r.name.kind == SymbolDef and (forced or passByConstRef(c, r.typ, r.pragmas)):
+    if r.name.kind == SymbolDef and (forced or
+        passedByPointer(r.typ, r.pragmas, c.ptrSize, c.sizeofCache)):
       c.constRefParams.incl r.name.symId
 
 proc trProcDecl(c: var Context; dest: var TokenBuf; n: var Cursor) =

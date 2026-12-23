@@ -227,6 +227,9 @@ const
     # Object slicing into a global, field, element, pointee or register-homed
     # parameter: arkham copies the base part itself, C reads the base member.
     "tests/nimony/object/tslice_store",
+    # A derived object passed by copy to a `pure` base: the slice again, with
+    # array and set fields. Without it the callee read wrong values.
+    "tests/nimony/pragmas/tbycopy_inheritable",
     # Portable intrinsics: `(instr …)` lowers to the target's own instruction —
     # x86-64 `bsf`, AArch64 `rbit`+`clz` — so this is the one test whose point is
     # that the C and native backends agree on results they reach by different
