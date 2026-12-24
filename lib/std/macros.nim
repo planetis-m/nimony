@@ -8,6 +8,7 @@
 ## It provides the NimNode type and operations for AST manipulation.
 
 {.feature: "lenientnils".}
+{.feature: "typedVarargs".}
 import std/[syncio, assertions, strutils, math, formatfloat, cmdline]
 import ../../src/lib/[nifbuilder, nifreader]
 from ../../src/lib/nifpools import pool, globalTags, toString
@@ -186,6 +187,14 @@ iterator items*(n: NimNode): NimNode =
 iterator pairs*(n: NimNode): (int, NimNode) =
   for i in 0 ..< n.kids.len:
     yield (i, n.kids[i])
+
+proc collectVarargs*(input: NimNode; first, after: int): NimNode =
+  ## What a macro sees as its `varargs` parameter: `input[first]` and what
+  ## follows it, without the last `after` children. The compiler calls this in
+  ## the program it generates for a macro.
+  result = newNimNode(nnkStmtList)
+  for i in first ..< input.len - after:
+    result.add input[i]
 
 func strVal*(n: NimNode): string {.inline.} =
   assert n.kind in {nnkIdent, nnkSym, nnkStrLit, nnkRStrLit, nnkTripleStrLit, nnkCommentStmt}

@@ -63,6 +63,7 @@
 
 when defined(nimony):
   {.feature: "lenientnils".}
+  {.feature: "typedVarargs".}
 
 import std / [syncio, strutils, times, os, dirs, paths]
 
@@ -254,6 +255,9 @@ proc substituteLog*(frmt: string; level: Level;
 method log*(logger: Logger; level: Level; args: varargs[string, `$`]) {.base.} =
   ## Override this method in custom loggers. The default implementation does
   ## nothing.
+  ##
+  ## In Nimony the module of the override needs `{.feature: "typedVarargs".}`.
+  ## A method with an `openArray[string]` parameter is no override of this one.
   discard
 
 method log*(logger: ConsoleLogger; level: Level; args: varargs[string, `$`]) =

@@ -48,6 +48,7 @@ propagate to importers. The full list is in
 | `"autoclosures"` | implicit `.closure` for nested routines |
 | `"canraise"` | raising without a `.raises` annotation |
 | `"implicitGenerics"` | a type class as a parameter type, `proc p(x: SomeInteger)` |
+| `"typedVarargs"` | parameters of type `varargs[T]`, `proc p(xs: varargs[int])` |
 
 `{.feature: "v2".}` turns on all compatibility features except
 `canraise`. It is the quickest way to get a module compiling; then remove

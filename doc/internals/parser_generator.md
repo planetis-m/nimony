@@ -30,7 +30,7 @@ declaring each one.**
 ## Surface syntax
 
 ```nim
-template grammar*(rules: varargs[untyped]) {.plugin: "deps/parsegen".}
+template grammar*() {.varargs: untyped, plugin: "deps/parsegen".}
 
 grammar:
   RuleName "<production>":
@@ -1434,7 +1434,7 @@ file in any corpus is rejected by nifler2 alone.
 There is no generated file any more. `src/nifler2/parserrt.nim` declares
 
 ```nim
-template grammar*(rules: varargs[untyped]) {.plugin: "deps/parsegen".}
+template grammar*() {.varargs: untyped, plugin: "deps/parsegen".}
 ```
 
 and `src/nifler2/nimgrammar.nim` *is* the parser module: `import parserrt`,

@@ -143,13 +143,11 @@ func scanfBind*[T](x: var T; d: ScanfUntil; s: string; start: int;
                    until: string): int {.
   error: "type mismatch between pattern '$*' or '$+' and the result variable, which must be a `string`".}
 
-template scanf*(input: string; pattern: static[string];
-                results: varargs[typed]): bool {.
-    plugin: "deps/strscans".}
+template scanf*(input: string; pattern: static[string]): bool {.
+    varargs, plugin: "deps/strscans".}
 
-template scanTuple*(input: untyped; pattern: static[string];
-                    matcherTypes: varargs[untyped]): untyped {.
-    plugin: "deps/strscans".}
+template scanTuple*(input: untyped; pattern: static[string]): untyped {.
+    varargs: untyped, plugin: "deps/strscans".}
 
-template scanp*(input, idx: typed; pattern: varargs[untyped]): bool {.
-    plugin: "deps/strscans".}
+template scanp*(input, idx: typed): bool {.
+    varargs: untyped, plugin: "deps/strscans".}

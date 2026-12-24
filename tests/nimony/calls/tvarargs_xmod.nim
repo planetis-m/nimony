@@ -10,3 +10,7 @@ assert sumWith(7, 1, 1, 1, 1, 1) == 12
 
 type Color = enum Red, Green, Blue
 say("hi", 42, Red, "bye")
+
+# at compile time
+const folded = sumWith(7, 1, 2)
+assert folded == 10

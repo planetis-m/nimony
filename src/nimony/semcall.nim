@@ -38,6 +38,14 @@ proc pickBestMatch(c: var SemContext; m: openArray[Match]; flags: set[SemFlag] =
           other = -1
   if other >= 0: result = -2 # ambiguous
 
+proc macroVarargs(c: SemContext): SymId =
+  ## The `NimNode` that `unpack()` stands for in a compiled macro, `NoSymId`
+  ## elsewhere: the innermost routine with a `varargs` slot decides.
+  var owner = c.routine
+  while owner != nil and owner.varargsSlot == NoSymId: owner = owner.parent
+  result = if owner != nil: owner.varargsSlot else: NoSymId
+  if result != NoSymId and pool.symBasename(result) != MacroVarargsName: result = NoSymId
+
 type MagicCallKind = enum
   NonMagicCall, MagicCall, MagicCallNeedsSemcheck
 
@@ -69,7 +77,8 @@ proc addFn(c: var SemContext; dest: var TokenBuf; fn: FnCandidate; fnOrig: Curso
           if n.exprKind in {DefinedX, DeclaredX, AstToStrX, CompilesX, StaticX, TypeofX,
               LowX, HighX, AddrX, EnumtostrX, DefaultobjX, DefaulttupX, DefaultdistinctX,
               ArratX, DerefX, TupatX, SizeofX, InternalTypeNameX, IsX, ProccallX, DelayX,
-              BindSymX, BindSymNameX, InstantiationinfoX, SupportsCopyMemX}:
+              BindSymX, BindSymNameX, InstantiationinfoX, SupportsCopyMemX} or
+              (n.exprKind == UnpackX and fn.kind == IteratorY and macroVarargs(c) != NoSymId):
             # magic needs semchecking after overloading
             result = MagicCallNeedsSemcheck
           else:
@@ -272,6 +281,9 @@ proc semTemplateCall(c: var SemContext; dest: var TokenBuf; it: var Item; fnId: 
     c.visOwner.add VisOwner(module: pool.symModule(fnId),
                             file: res.decl.info.file.uint32)
     c.templCallInfos.add callInfo
+    let outerSlot = c.routine.varargsSlot
+    if hasVarargsSlot(asRoutine(res.decl)):
+      c.routine.varargsSlot = fnId # an unresolved `unpack()` is the template's
     if outcome == PluginExpanded and c.phase == SemcheckBodies and
         c.currentScope.kind == ToplevelScope and
         (returnType.isDotToken or returnType.typeKind == VoidT):
@@ -286,6 +298,7 @@ proc semTemplateCall(c: var SemContext; dest: var TokenBuf; it: var Item; fnId: 
       semExprMissingPhases c, dest, a, SemcheckBodies
     else:
       semExpr c, dest, a, flags
+    c.routine.varargsSlot = outerSlot
     discard c.templCallInfos.pop()
     case returnType.typeKind
     of UntypedT:

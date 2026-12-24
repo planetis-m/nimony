@@ -67,6 +67,7 @@ Nimony currently lacks these features:
   - `raises: []` is the default and ignored.
 - Tag tracking: `tags` annotations are ignored. Tag mismatches should produce warnings in Nim 3 with the option to turn these warnings into errors.
 - Implicit generics where routines can leave out the `[T]` section but instead are generic as they use a type class such as `SomeInt` are not supported in Nimony unless the module uses `{.feature: "implicitGenerics".}` (or `v2`). It covers a type class as a parameter type, also under `var`/`out`/`sink`; not one inside another type (`seq[SomeInt]`), as a return type, a bare generic type (`seq`), `typedesc`, `distinct SomeInt` or `using`.
+- Parameters of type `varargs[T]` are not supported unless the module that declares them uses `{.feature: "typedVarargs".}` (or `v2`). Use an `openArray[T]` parameter for a proc, or the `varargs` pragma for a template or macro.
 
 
 # Open questions (the ugly)

@@ -72,6 +72,7 @@ proc semInclude*(c: var SemContext; dest: var TokenBuf; it: var Item) =
       if not isRecursive:
         var buf = parseFile(f2, c.g.config)
         c.includeStack.add f2
+        c.ownFiles.add cursorAt(buf, 0).info.file.uint32
         #c.m.includes.add f2
         var n = cursorAt(buf, 0)
         semStmt(c, dest, n, false)

@@ -1,5 +1,5 @@
 # Converters do not apply to the arguments of a `varargs` slot.
-
+{.feature: "typedVarargs".}
 type MyInt = distinct int
 converter toMy(x: int): MyInt = MyInt(x)
 

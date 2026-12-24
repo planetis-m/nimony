@@ -1,5 +1,6 @@
 # A template parameter after a `varargs` slot gets the argument after the
 # slot (llms#824).
+{.feature: "typedVarargs".}
 import std/syncio
 
 template untypedTail(xs: varargs[untyped]; last: int) =

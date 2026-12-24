@@ -41,7 +41,7 @@ func isArgList(n: Cursor): bool =
     n.exprKind in {BracketX, CurlyX, TupX, AtX} + CallKinds or
     n.substructureKind == RangesU
 
-proc hasVarargsSlot(r: Routine): bool =
+proc hasVarargsSlot*(r: Routine): bool =
   ## The template `r` can `unpack()` arguments of its own; `{.varargs.}` adds a
   ## parameter for them, see `addVarargsParameter`.
   result = false

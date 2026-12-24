@@ -1,9 +1,8 @@
 # `scanf`, `scanp` and `scanTuple` code generation.
 #
-# The scanner front end is deliberately a template plugin: Nimony does not
-# support `varargs[untyped]` macro parameters yet, and the plugin receives the
-# pattern AST exactly as written. Runtime helpers live in `std/parseutils` so
-# this file only has to build calls to them.
+# The scanner front end is a template plugin with `{.varargs: untyped.}`: it
+# receives the pattern AST exactly as written. Runtime helpers live in
+# `std/parseutils` so this file only has to build calls to them.
 
 import plugins, nimparser
 import std/[parseutils, strscans]

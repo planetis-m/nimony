@@ -543,8 +543,8 @@ func split*(s: string; r: Regex): seq[string] =
 # The compile-time lexer
 # ---------------------------------------------------------------------------
 
-template lex*(s: string; pos: var int; sections: varargs[untyped]): untyped {.
-    plugin: "deps/regex".}
+template lex*(s: string; pos: var int): untyped {.
+    varargs: untyped, plugin: "deps/regex".}
   ## Matches the patterns of its `of` branches against `s` at `pos`, runs the
   ## branch that wins and leaves `pos` just past the match.
   ##
@@ -576,8 +576,8 @@ template lex*(s: string; pos: var int; sections: varargs[untyped]): untyped {.
   ## program is compiled: what reaches the binary is a `case` statement over the
   ## automaton's states, with no regex engine behind it.
 
-template rematch*(s: string; sections: varargs[untyped]): untyped {.
-    plugin: "deps/regex".}
+template rematch*(s: string): untyped {.
+    varargs: untyped, plugin: "deps/regex".}
   ## Runs the branch whose pattern matches **all** of `s`:
   ##
   ##   ```nim

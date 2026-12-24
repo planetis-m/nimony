@@ -1,3 +1,4 @@
+{.feature: "typedVarargs".}
 proc total(items: varargs[int]): int =
   result = 0
   for item in items:

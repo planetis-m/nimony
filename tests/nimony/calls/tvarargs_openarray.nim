@@ -1,3 +1,4 @@
+{.feature: "typedVarargs".}
 import std/assertions
 import mvarargs
 
