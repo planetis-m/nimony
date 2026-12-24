@@ -393,7 +393,7 @@ proc genInstM(n: var Cursor; ctx: var GenContext) =
     var br: thumb2.Register
     if b.kind == okReg: br = b.reg
     else:
-      br = ctx.scratchM(dr, ar)
+      br = ctx.scratchM([dr, ar])
       ctx.loadToRegM(br, b, start)
     emitter(ctx.buf.data, dr, ar, br)
 
@@ -407,7 +407,7 @@ proc genInstM(n: var Cursor; ctx: var GenContext) =
     var sr: thumb2.Register
     if sOp.kind == okReg: sr = sOp.reg
     else:
-      sr = ctx.scratchM(dr)
+      sr = ctx.scratchM([dr])
       ctx.loadToRegM(sr, sOp, start)
     emitter(ctx.buf.data, dr, dr, sr)
 
@@ -419,7 +419,7 @@ proc genInstM(n: var Cursor; ctx: var GenContext) =
     var sr: thumb2.Register
     if sOp.kind == okReg: sr = sOp.reg
     else:
-      sr = ctx.scratchM(dr)
+      sr = ctx.scratchM([dr])
       ctx.loadToRegM(sr, sOp, start)
     emitter(ctx.buf.data, dr, sr)
 
@@ -439,7 +439,7 @@ proc genInstM(n: var Cursor; ctx: var GenContext) =
     var sr: thumb2.Register
     if sOp.kind == okReg: sr = sOp.reg
     else:
-      sr = ctx.scratchM(dr)
+      sr = ctx.scratchM([dr])
       ctx.loadToRegM(sr, sOp, start)
     emitter(ctx.buf.data, dr, sr)
 
@@ -462,7 +462,7 @@ proc genInstM(n: var Cursor; ctx: var GenContext) =
       var sr: thumb2.Register
       if sOp.kind in {okReg, okArg}: sr = sOp.reg
       else:
-        sr = ctx.scratchM(d.mem.base, d.mem.index)
+        sr = ctx.scratchM([d.mem.base, d.mem.index])
         ctx.loadToRegM(sr, sOp, start)
       ctx.emitMemAccessM(sr, d.mem, width, isLoad = false, n = start)
 
@@ -511,7 +511,7 @@ proc genInstM(n: var Cursor; ctx: var GenContext) =
       var sr: thumb2.Register
       if op.kind == okReg: sr = op.reg
       else:
-        sr = ctx.scratchM(dest.mem.base)
+        sr = ctx.scratchM([dest.mem.base])
         ctx.loadToRegM(sr, op, start)
       ctx.storeFromRegM(sr, dest, start)
     else:
@@ -562,7 +562,7 @@ proc genInstM(n: var Cursor; ctx: var GenContext) =
       var br: thumb2.Register
       if b.kind == okReg: br = b.reg
       else:
-        br = ctx.scratchM(ar)
+        br = ctx.scratchM([ar])
         ctx.loadToRegM(br, b, start)
       thumb2.emitCmpReg(ctx.buf.data, ar, br)
   of TstM:
@@ -573,7 +573,7 @@ proc genInstM(n: var Cursor; ctx: var GenContext) =
     var br: thumb2.Register
     if b.kind == okReg: br = b.reg
     else:
-      br = ctx.scratchM(ar)
+      br = ctx.scratchM([ar])
       ctx.loadToRegM(br, b, start)
     thumb2.emitTstReg(ctx.buf.data, ar, br)
   of OrrM: bin2(thumb2.emitOrr3)
@@ -764,7 +764,7 @@ proc genInstM(n: var Cursor; ctx: var GenContext) =
       var sr: thumb2.Register
       if sOp.kind in {okReg, okArg} and not sOp.isFloat: sr = sOp.reg
       else:
-        sr = ctx.scratchM()
+        sr = ctx.scratchM([])
         ctx.loadToRegM(sr, sOp, start)
       thumb2.emitVmovToFp(ctx.buf.data, d.freg, sr)
     elif sOp.isFloat:
@@ -825,7 +825,7 @@ proc genInstM(n: var Cursor; ctx: var GenContext) =
     var sr: thumb2.Register
     if sOp.kind in {okReg, okArg} and not sOp.isFloat: sr = sOp.reg
     else:
-      sr = ctx.scratchM()
+      sr = ctx.scratchM([])
       ctx.loadToRegM(sr, sOp, start)
     thumb2.emitVmovToFp(ctx.buf.data, d.freg, sr)
     thumb2.emitVcvtToF32(ctx.buf.data, d.freg, d.freg, signed = instTag == ScvtfM)

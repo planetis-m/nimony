@@ -45,7 +45,7 @@ import nimlexer
 export nimlexer
 export nifpools
 
-template grammar*(rules: varargs[untyped]) {.plugin: "deps/parsegen".}
+template grammar*() {.varargs: untyped, plugin: "deps/parsegen".}
   ## The grammar notation of `doc/internals/parser_generator.md`, turned into
   ## one `pRule` proc per rule at compile time.
 

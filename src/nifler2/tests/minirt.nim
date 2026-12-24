@@ -14,7 +14,7 @@ import ".." / ".." / models / nifler_tags
 
 export nifler_tags
 
-template grammar*(rules: varargs[untyped]) {.plugin: "../deps/parsegen".}
+template grammar*() {.varargs: untyped, plugin: "../deps/parsegen".}
 
 type
   TokKind* = enum

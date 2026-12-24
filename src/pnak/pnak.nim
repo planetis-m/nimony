@@ -148,7 +148,7 @@ proc msgStream(k: MsgKind): File =
 proc useColors(s: File): bool =
   isatty(s) and getEnv("NO_COLOR").len == 0
 
-proc say(kind: MsgKind; parts: varargs[string, `$`]) =
+proc say(kind: MsgKind; parts: openArray[string]) =
   ## Single sink for all CLI status messages. Picks stream + ANSI color +
   ## prefix from `kind`. Auto-disables color when the stream isn't a TTY
   ## or `NO_COLOR` is set.
@@ -173,7 +173,7 @@ proc say(kind: MsgKind; parts: varargs[string, `$`]) =
   for p in parts: s.write p
   s.write '\n'
 
-proc fatal(parts: varargs[string, `$`]) {.noreturn.} =
+proc fatal(parts: openArray[string]) {.noreturn.} =
   say mError, parts
   quit 1
 
@@ -342,12 +342,12 @@ proc parseRequiresCmd(n: var Cursor; spec: var NimbleSpec; nimbleFile: string) =
         let r = parseRequirement(s)
         if r.name.len > 0 and r.name != "nim":
           if r.features.len > 0:
-            say mWarn, nimbleFile, ": ignoring the features [", r.features,
-                       "] of ", r.name
+            say mWarn, [nimbleFile, ": ignoring the features [", r.features,
+                       "] of ", r.name]
           spec.requires.add r
       else:
-        say mWarn, nimbleFile,
-                   ": skipping a `requires` that is not a string literal"
+        say mWarn, [nimbleFile,
+                   ": skipping a `requires` that is not a string literal"]
         skip n
 
 proc isRequires(n: Cursor): bool =
@@ -406,8 +406,8 @@ proc parseNimble(nimbleFile: string): NimbleSpec =
       of WhenT, IfT:
         let skipped = countRequires(n)
         if skipped > 0:
-          say mWarn, nimbleFile, ": skipping ", skipped,
-                     " conditional `requires`"
+          say mWarn, [nimbleFile, ": skipping ", $skipped,
+                     " conditional `requires`"]
       else:
         skip n
     else:
@@ -467,21 +467,21 @@ proc checkGitArg(s, what: string) =
   ## but git still reads a word that starts with `-` as an option
   ## (`--upload-pack=<cmd>` runs a command), so such a word is refused.
   if s.startsWith("-"):
-    fatal "refusing ", what, " that starts with '-': ", s
+    fatal ["refusing ", what, " that starts with '-': ", s]
 
 proc checkPkgName(name: string) =
   ## A package name becomes a directory under `deps/`; one that is not a
   ## single plain path component would put the clone somewhere else.
   if name.len == 0 or name == "." or name == ".." or name.startsWith("-") or
       name.contains({'/', '\\', '\0'}):
-    fatal "refusing package name: ", name
+    fatal ["refusing package name: ", name]
 
 proc checkSubdir(url: string) =
   ## The `?subdir=` of a URL must stay inside the clone.
   let subdir = repoSubdir(url)
   if subdir.startsWith("/") or subdir.contains({'\\', ':', '\0'}) or
       ".." in subdir.split('/'):
-    fatal "refusing subdir: ", url
+    fatal ["refusing subdir: ", url]
 
 proc gitFetch(pkgDir, url: string) =
   if not run("git -C " & quoteShell(pkgDir) & " fetch --tags origin"):
@@ -557,8 +557,8 @@ proc gitSync(pkgDir, commit: string) =
   if commit.len == 0:
     let b = gitDefaultBranch(pkgDir)
     if b.len == 0:
-      say mWarn, "cannot determine default branch in ", pkgDir,
-                 "; leaving as-is"
+      say mWarn, ["cannot determine default branch in ", pkgDir,
+                 "; leaving as-is"]
       return
     target = "origin/" & b
   elif looksLikeSha(commit):
@@ -577,7 +577,7 @@ proc gitSync(pkgDir, commit: string) =
   if fileExists(pkgDir / ".gitmodules"):
     if not run("git -C " & quoteShell(pkgDir) &
                " submodule update --init --recursive"):
-      say mWarn, "submodule update failed in ", pkgDir
+      say mWarn, ["submodule update failed in ", pkgDir]
 
 proc gitCurrentCommit(pkgDir: string): string =
   let (output, code) = execCmdEx("git -C " & quoteShell(pkgDir) &
@@ -615,14 +615,14 @@ proc updatePackagesRepo(force: bool) =
   let repo = packagesRepoDir()
   if not dirExists(repo):
     createDir(repo.parentDir)
-    say mInfo, "cloning ", PackagesRepoUrl, " -> ", repo
+    say mInfo, ["cloning ", PackagesRepoUrl, " -> ", repo]
     if not run("git clone --depth 1 " & quoteShell(PackagesRepoUrl) & " " &
                quoteShell(repo)):
       quit "git clone of " & PackagesRepoUrl & " failed"
   elif force:
-    say mInfo, "updating ", repo
+    say mInfo, ["updating ", repo]
     if not run("git -C " & quoteShell(repo) & " pull --ff-only origin"):
-      say mWarn, "git pull failed; using cached copy"
+      say mWarn, ["git pull failed; using cached copy"]
 
 proc curlGet(url: string): string =
   ## Shell out to `curl` for one-off HTTPS GETs (only the optional GitHub
@@ -688,7 +688,7 @@ proc githubSearchOne(term: string; nimOnly: bool; topic: string): seq[PackageEnt
   let body =
     try: curlGet(url)
     except CatchableError as e:
-      say mWarn, "github search failed: ", e.msg
+      say mWarn, ["github search failed: ", e.msg]
       return
   let parsed =
     try: parseJson(body)
@@ -883,9 +883,9 @@ proc startGitFetch(pkgDir: string): Process =
 proc noteCommitConflict(p: PendingNode; prevDepth: int; prevCommit: string) =
   if prevCommit.len > 0 and p.req.commit.len > 0 and
       prevCommit != p.req.commit:
-    say mNote, p.req.name, " pinned to ", prevCommit,
-               " (from depth ", prevDepth, ") — ignoring ",
-               p.parent, "'s request for ", p.req.commit
+    say mNote, [p.req.name, " pinned to ", prevCommit,
+               " (from depth ", $prevDepth, ") — ignoring ",
+               p.parent, "'s request for ", p.req.commit]
 
 proc dedupHit(c: Context; p: PendingNode): bool =
   ## Reproduces the serial path's "shallower-or-equal already claimed"
@@ -911,7 +911,7 @@ proc finalize(c: var Context; queue: var Deque[PendingNode];
   ## requires.
   let nimbleFile = findNimbleFile(info.dir)
   if nimbleFile.len == 0:
-    say mWarn, "no .nimble file in ", info.dir
+    say mWarn, ["no .nimble file in ", info.dir]
     c.resolved[p.req.name] = info
     return
   let spec = parseNimble(nimbleFile)
@@ -929,8 +929,8 @@ proc tryDispatch(c: var Context; queue: var Deque[PendingNode];
   while queue.len > 0:
     var p = queue.popFirst()
     if not resolveUrl(c, p.req):
-      say mWarn, "cannot resolve ", p.req.spec,
-                 " (requested by ", p.parent, ") — skipping"
+      say mWarn, ["cannot resolve ", p.req.spec,
+                 " (requested by ", p.parent, ") — skipping"]
       continue
     if dedupHit(c, p): continue
 
@@ -939,7 +939,7 @@ proc tryDispatch(c: var Context; queue: var Deque[PendingNode];
     let entry = c.depsDir / p.req.name
     if fileExists(entry):
       let target = readLinkFile(entry)
-      say mInfo, "using link ", entry, " -> ", target
+      say mInfo, ["using link ", entry, " -> ", target]
       var info = Resolved(url: p.req.url,
                           commit: gitCurrentCommit(target),
                           depth: p.depth, dir: target, isLink: true)
@@ -950,11 +950,11 @@ proc tryDispatch(c: var Context; queue: var Deque[PendingNode];
     let fresh = not dirExists(entry)
     let process =
       if fresh:
-        say mInfo, (if shallow: "cloning (shallow) " else: "cloning "),
-                   p.req.url, " -> ", entry
+        say mInfo, [(if shallow: "cloning (shallow) " else: "cloning "),
+                   p.req.url, " -> ", entry]
         startGitClone(p.req, entry, shallow)
       else:
-        say mInfo, "updating ", entry
+        say mInfo, ["updating ", entry]
         startGitFetch(entry)
 
     c.inFlight[p.req.name] = (depth: p.depth, commit: p.req.commit)
@@ -988,7 +988,7 @@ proc reap(c: var Context; queue: var Deque[PendingNode];
   gitSync(slots[slot].pkgDir, slots[slot].req.commit)
   let packageDir = slots[slot].pkgDir / repoSubdir(slots[slot].req.url)
   if not dirExists(packageDir):
-    fatal "no such subdir: ", slots[slot].req.url
+    fatal ["no such subdir: ", slots[slot].req.url]
   let head = gitCurrentCommit(slots[slot].pkgDir)
   var info = Resolved(
     url: slots[slot].req.url,
@@ -1057,7 +1057,7 @@ proc emitPath(result: var string; p: string; kind: ConfigKind) =
   # whole line (nimony.paths); a quote or line break in it -- a directory
   # named by a dependency -- would end it and start an option of its own.
   if p.contains({'"', '\n', '\r', '\0'}):
-    fatal "refusing to write path into config: ", p.escape
+    fatal ["refusing to write path into config: ", p.escape]
   case kind
   of NimCfg: result.add "--path:\"" & p & "\"\n"
   of NimonyPaths: result.add p & "\n"
@@ -1101,7 +1101,7 @@ proc patchNimCfg(cfgPath, blockText: string) =
       existing.add '\n'
     existing.add blockText
   writeFile(cfgPath, existing)
-  say mInfo, "patched ", cfgPath
+  say mInfo, ["patched ", cfgPath]
 
 proc writePnakNif(c: Context; path: string) =
   ## Emit a `pnak.nif` lockfile listing every resolved package with its
@@ -1127,7 +1127,7 @@ proc writePnakNif(c: Context; path: string) =
   # (`.indexat` + trailing `.index`) keyed on global SymbolDefs — a lockfile
   # has none, so it would only add an empty, pointless index block.
   writeFile(path, "(.nif27)\n" & buf.toString(includeLineInfo = false) & "\n")
-  say mInfo, "wrote lockfile ", path
+  say mInfo, ["wrote lockfile ", path]
 
 # ---------------------------------------------------------------------------
 # CLI
@@ -1184,34 +1184,34 @@ proc translateCmd(c: var Context; pkg, version: string) =
     req.url = pkg
     req.name = nameFromUrl(pkg)
   if not resolveUrl(c, req):
-    fatal "cannot resolve ", pkg
+    fatal ["cannot resolve ", pkg]
 
   checkPkgName(req.name)
   checkSubdir(req.url)
   let repo = lookupRepoDir(req.name)
   if not dirExists(repo):
-    say mInfo, "cloning ", req.url, " -> ", repo
+    say mInfo, ["cloning ", req.url, " -> ", repo]
     gitClone(repoUrl(req.url), repo, "", shallow = false)
   else:
-    say mInfo, "updating ", repo
+    say mInfo, ["updating ", repo]
     gitFetch(repo, req.url)
     if fileExists(repo / ".git" / "shallow"):
       # We previously cached this as shallow (e.g. via `fetch`); deepen
       # it so `git log` can walk the version history.
       if not run("git -C " & quoteShell(repo) & " fetch --unshallow"):
-        say mWarn, "could not unshallow ", repo, "; history may be incomplete"
+        say mWarn, ["could not unshallow ", repo, "; history may be incomplete"]
 
   let packageDir = repo / repoSubdir(req.url)
   let nimbleFile = findNimbleFile(packageDir)
   if nimbleFile.len == 0:
-    fatal "no .nimble file in ", packageDir
+    fatal ["no .nimble file in ", packageDir]
   let rel = relativePath(nimbleFile, repo, '/')
 
   let (logOut, code) = execCmdEx(
     "git -C " & quoteShell(repo) &
     " log --follow --format=%H -- " & quoteShell(rel))
   if code != 0:
-    fatal "git log failed in ", repo
+    fatal ["git log failed in ", repo]
 
   for h in logOut.splitLines:
     let commit = h.strip()
@@ -1219,7 +1219,7 @@ proc translateCmd(c: var Context; pkg, version: string) =
     if nimbleVersionAt(repo, commit, rel) == version:
       stdout.writeLine commit
       return
-  fatal req.name, " has no commit where version == ", version
+  fatal [req.name, " has no commit where version == ", version]
 
 proc searchCmd(c: var Context; terms: seq[string]) =
   ensurePackages(c)
@@ -1307,7 +1307,7 @@ proc handleCmdLine() =
     var rootSpec: NimbleSpec
     var cfgAnchor: string
     if fileExists(pnakNif):
-      say mInfo, "using lockfile ", pnakNif
+      say mInfo, ["using lockfile ", pnakNif]
       rootSpec = parsePnakNif(pnakNif)
       cfgAnchor = baseDir
       # The lockfile lists dependencies only; the project's own `srcDir`

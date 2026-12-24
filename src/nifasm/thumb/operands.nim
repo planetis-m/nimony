@@ -755,7 +755,7 @@ proc storeFromRegM*(ctx: var GenContext; src: thumb2.Register; dst: OperandM; n:
   let (w, _) = memWidthM(dst.typ)
   ctx.emitMemAccessM(src, dst.mem, w, isLoad = false, n = n)
 
-proc scratchM*(ctx: GenContext; avoid: varargs[thumb2.Register]): thumb2.Register =
+proc scratchM*(ctx: GenContext; avoid: openArray[thumb2.Register]): thumb2.Register =
   ## A register the selector may use as a transient. r12 (IP) is reserved for
   ## exactly this by AAPCS32 — it is call-clobbered and no local is ever bound to
   ## it — so a bridge never has to spill anything. Falls back to lr only if the
