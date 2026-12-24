@@ -215,47 +215,35 @@ proc takeImportedNames(x: var Cursor; kind: ImportFilterKind;
 
 proc cyclicImport(c: var SemContext; dest: var TokenBuf; x: var Cursor;
                   kind: ImportFilterKind) =
-  ## Handle `import foo {.cyclic.}`. Registers the module sym and records
-  ## the import for deferred resolution (after phase1 of all cycle group members).
-  ##
-  ## Caller has already entered the surrounding (import …) / (importexcept …)
-  ## scope, so `x` is positioned at children. We walk those.
+  ## Handle one `foo {.cyclic.}` of an import statement and, for `from` and
+  ## `except`, the names after it. Registers the module sym and records the
+  ## import for deferred resolution (after phase1 of all cycle group members).
   let info = x.info
+  var files: seq[ImportedFilename] = @[]
+  var hasError = false
+  importedFilename(x, files, hasError)
   var filter = ImportFilter(kind: ImportAll)
   var wrongNames = false
   if kind != ImportAll:
-    var names = x
-    skip names # the module
-    filter = takeImportedNames(names, kind, wrongNames)
-  while x.hasMore:
-    if isCyclicImport(x):
-      var files: seq[ImportedFilename] = @[]
-      var hasError = false
-      importedFilename(x, files, hasError)
-      if not hasError:
-        let origin = getFile(info)
-        for f1 in files:
-          let f2 = resolveFile(c.g.config.paths, origin, f1.path)
-          if not semos.fileExists(f2):
-            c.buildErr dest, info, "cannot open file: " & f1.path
-            continue
-          let suffix = moduleSuffix(f2, c.g.config)
-          if suffix in c.cycleGroup:
-            if wrongNames:
-              c.buildErr dest, info,
-                if kind == FromImport: "wrong `from import` statement"
-                else: "wrong `import except` statement"
-            else:
-              # Defer the actual interface loading until after phase1/phase2.
-              deferCyclicModule(c, suffix, f2, f1.name, filter, info)
-          else:
-            # `{.cyclic.}` on an edge that closes no cycle: the build gave the
-            # target a node of its own, so its interface exists already.
-            importSingleFileConsiderExports c, dest, f1, origin, filter, info
-    else:
-      # An imported or excluded name, read above, or a non-cyclic import in the
-      # same statement.
-      skip x
+    filter = takeImportedNames(x, kind, wrongNames)
+  if not hasError:
+    let origin = getFile(info)
+    for f1 in files:
+      let f2 = resolveFile(c.g.config.paths, origin, f1.path)
+      let suffix = moduleSuffix(f2, c.g.config)
+      if not semos.fileExists(f2):
+        c.buildErr dest, info, "cannot open file: " & f1.path
+      elif suffix notin c.cycleGroup:
+        # `{.cyclic.}` on an edge that closes no cycle: the build gave the
+        # target a node of its own, so its interface exists already.
+        importSingleFileConsiderExports c, dest, f1, origin, filter, info
+      elif wrongNames:
+        c.buildErr dest, info,
+          if kind == FromImport: "wrong `from import` statement"
+          else: "wrong `import except` statement"
+      else:
+        # Defer the actual interface loading until after phase1/phase2.
+        deferCyclicModule(c, suffix, f2, f1.name, filter, info)
 
 proc doImports(c: var SemContext; dest: var TokenBuf; files: seq[ImportedFilename]; mode: ImportFilter; info: NifLineInfo) =
   let origin = getFile(info)
@@ -274,16 +262,22 @@ proc semImport*(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let info = it.n.info
   var x = it.n
   skip it.n
-  var files: seq[ImportedFilename] = @[]
   var hasError = false
   x.into:  # (import …)
-    maybeCyclic(c, dest, x, ImportAll)
+    # in list order: it is the order the modules are initialized in
     while x.hasMore:
-      filenameVal(x, files, hasError, allowAs = true)
+      if isCyclicImport(x):
+        cyclicImport(c, dest, x, ImportAll)
+      else:
+        var files: seq[ImportedFilename] = @[]
+        var wrongPath = false
+        filenameVal(x, files, wrongPath, allowAs = true)
+        if wrongPath:
+          hasError = true
+        else:
+          doImports c, dest, files, ImportFilter(kind: ImportAll), info
   if hasError:
     c.buildErr dest, info, "wrong `import` statement"
-  else:
-    doImports c, dest, files, ImportFilter(kind: ImportAll), info
 
   producesVoid c, dest, info, it.typ
 
