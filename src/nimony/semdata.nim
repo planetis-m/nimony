@@ -298,6 +298,7 @@ type
       ## and for `{.untyped.}` generics (whose bodies are published unresolved
       ## and only resolve at the instantiation site). See issue #1988.
     moduleFlags*: set[ModuleFlag]
+    ownFiles*: seq[uint32] ## `FileId`s of the module's file and its includes
     features*: set[Feature]
     processedModules*: Table[string, SymId] # suffix to sym
     usedTypevars*: int

@@ -526,6 +526,23 @@ echoAll("arg: ", 1, "two")
 proc nested in a macro needs the `closure` pragma to use the macro's `unpack()`,
 as for any other local of the macro.
 
+A proc with a variable number of arguments of one type takes an `openArray[T]`
+and is called with brackets: `sum([1, 2, 3])`.
+
+For compatibility with Nim 2 a module can declare a parameter of type
+`varargs[T]`, or `varargs`, if it turns on the feature `typedVarargs`:
+
+```nim
+{.feature: "typedVarargs".}
+
+proc sum(xs: varargs[int]): int =
+  result = 0
+  for x in xs: result += x
+```
+
+The feature is needed where the parameter is declared, not where the routine is
+called: a module can call `sum(1, 2, 3)` from another module without it.
+
 
 
 ## Tuples and object types
@@ -1131,7 +1148,7 @@ decides which types it may be:
 | `var T` | a parameter or a return type |
 | `out T`, `sink T` | a parameter |
 | `lent T` | a return type |
-| `varargs[T]` | a parameter |
+| `varargs[T]` | a parameter, with the [feature](#feature-pragma) `typedVarargs` |
 | `typedesc[T]` | a parameter or a return type |
 | `untyped`, `typed` | a parameter or return type of a template or macro |
 | `void` | a return type, a generic argument, or a parameter of a template or macro |
@@ -5462,6 +5479,7 @@ The following features are available:
 | `"assumeSync"` | Turns off the shared-global check for this module and trusts the module's own globals everywhere: a routine may otherwise access a mutable global only by passing it to a `var`/`ptr` parameter of a `.sync` routine (atomics, lock operations) or inside `{.cast(assumeSync).}:`. For compatibility with Nim 2. |
 | `"staticOverloads"` | When two overloads differ only in whether a parameter is `static[T]` or `T`, prefer the `static` one for a constant argument instead of reporting an ambiguity. For compatibility with Nim 2. |
 | `"ownedRefs"` | Object constructors yield `owned`, so the creator of a cell is its owner. See [Owned references](#owned-references). |
+| `"typedVarargs"` | Allows the declaration of parameters of type `varargs[T]` or `varargs`. For compatibility with Nim 2. See [varargs](#varargs). |
 | `"v2"`  | meta feature: Enable all features that help for compatibility with Nim 2. |
 
 

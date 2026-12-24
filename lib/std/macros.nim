@@ -8,6 +8,7 @@
 ## It provides the NimNode type and operations for AST manipulation.
 
 {.feature: "lenientnils".}
+{.feature: "typedVarargs".}
 import std/[syncio, assertions, strutils, math, formatfloat, cmdline]
 import ../../src/lib/[nifbuilder, nifreader]
 from ../../src/lib/nifpools import pool, globalTags, toString

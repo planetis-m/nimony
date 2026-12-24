@@ -1,6 +1,6 @@
 # nimony#3428: a `template p {.pragma.}` in call syntax, and on a
 # module-level type (whose pragmas are checked before the template is declared)
-
+{.feature: "typedVarargs".}
 import std/syncio
 
 template serde(args: varargs[untyped]) {.pragma.}

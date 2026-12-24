@@ -679,6 +679,7 @@ proc semcheckCore(c: var SemContext; dest: var TokenBuf; n0: Cursor; firstRound:
     assert n0.stmtKind == StmtsS
     let path = getFile(n0.info) # gets current module path, maybe there is a better way
     addSelfModuleSym(c, path)
+    c.ownFiles.add n0.info.file.uint32
 
     if {SkipSystem, IsSystem} * c.moduleFlags == {}:
       let systemFile = ImportedFilename(path: stdlibFile("std/system"), name: "system", isSystem: true)
@@ -818,6 +819,7 @@ proc semcheckCycleGroup(infiles, outfiles: seq[string]; config: sink NifConfig;
     modules[i].c.currentScope = Scope(tab: initTable[StrId, seq[Sym]](), kind: ToplevelScope)
     let path = getFile(modules[i].n0.info)
     addSelfModuleSym(modules[i].c, path)
+    modules[i].c.ownFiles.add modules[i].n0.info.file.uint32
     if {SkipSystem, IsSystem} * moduleFlags == {}:
       let systemFile = ImportedFilename(path: stdlibFile("std/system"), name: "system", isSystem: true)
       importSingleFile(modules[i].c, modules[i].dest, systemFile, "", ImportFilter(kind: ImportAll), modules[i].n0.info)

@@ -1,5 +1,6 @@
 # `{.varargs.}` on a macro (llms#807): `unpack()` is a `NimNode` with the
 # surplus arguments as children.
+{.feature: "typedVarargs".}
 import std/[syncio, macros]
 import deps/mvarargsmacro
 
@@ -57,5 +58,10 @@ macro middle(a: untyped; xs: varargs[untyped]; z: untyped): untyped =
   newCall("echo", a, newIntLitNode(xs.len), z)
 middle(1, 2, 3, 4)
 middle(1, 4)
+
+macro nestedProc(): untyped =
+  proc howMany(xs: varargs[int]): int = xs.len
+  newIntLitNode(howMany(1, 2))
+echo nestedProc()
 
 imported "i", 5, 6

@@ -1,3 +1,4 @@
+{.feature: "typedVarargs".}
 import std / [syncio, assertions]
 
 proc echoSum(args: varargs[int]): int =
@@ -28,3 +29,7 @@ v(o, "a", "b", 1.0)
 # an empty slot before a named argument (llms#826)
 proc countBefore(args: varargs[int]; tail: float): int = args.len
 echo countBefore(tail = 2.0)
+
+# at compile time
+const folded = sumWith(7, 1, 2)
+assert folded == 10

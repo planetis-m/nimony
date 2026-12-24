@@ -264,7 +264,7 @@ func countParams(macroDecl: Cursor): (int, int) =
     skip p
 
 proc buildPluginNif*(macroDecl: Cursor; macroSym: SymId;
-                     info: NifLineInfo): TokenBuf =
+                     info: NifLineInfo; typedVarargs: bool): TokenBuf =
   ## Build a `.p.nif`-shaped TokenBuf for a macro plugin module.
   ##
   ## Shape:
@@ -282,6 +282,12 @@ proc buildPluginNif*(macroDecl: Cursor; macroSym: SymId;
   let (paramCount, slot) = countParams(macroDecl)
 
   result.copyInto(globalTags.registerTag("stmts"), info):
+    if typedVarargs:
+      # the macro's module has the feature: a proc in the body can use it
+      result.copyInto(globalTags.registerTag("pragmas"), info):
+        result.copyInto(globalTags.registerTag("kv"), info):
+          result.addIdent "feature", info
+          result.addStrLit "typedVarargs", info
     emitImportStdMacros(result, info)
     emitImplProc(result, implName, macroDecl, info)
     emitMainProc(result, implName, paramCount, slot, info)
@@ -331,7 +337,8 @@ proc findMacroPluginPath*(nifcachePath, stdcachePath: string;
 
 proc compileMacroPlugin*(nifcachePath: string; macroDecl: Cursor; macroSym: SymId;
                          info: NifLineInfo;
-                         hostCommandLineArgs: seq[string]; stdcacheRoot: string): string =
+                         hostCommandLineArgs: seq[string]; stdcacheRoot: string;
+                         typedVarargs: bool): string =
   ## Build the plugin module straight from NIF (no Nim text round-trip), write
   ## it as a `.p.nif`, and have Nimony compile it through `s` (the NIF-input
   ## entry point — same one CTFE uses in `semos.runEval`).
@@ -358,7 +365,7 @@ proc compileMacroPlugin*(nifcachePath: string; macroDecl: Cursor; macroSym: SymI
     return ""
   let progfile = pluginCache / pluginBaseName.addFileExt(".p.nif")
 
-  var buf = buildPluginNif(macroDecl, macroSym, info)
+  var buf = buildPluginNif(macroDecl, macroSym, info, typedVarargs)
   try:
     # as in `semos.runEval`: no index, which is an output of the plugin's sem
     writeFileIfChanged(progfile, toString(buf, true))

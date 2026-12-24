@@ -1,3 +1,4 @@
+{.feature: "typedVarargs".}
 import std/syncio
 
 template foo(x: varargs[string, `$`]) =

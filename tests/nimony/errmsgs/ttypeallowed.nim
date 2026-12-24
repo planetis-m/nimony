@@ -1,5 +1,5 @@
 # Which types may appear where (doc/language.md, "Type positions").
-
+{.feature: "typedVarargs".}
 type
   C = concept
     proc foo(x: Self)

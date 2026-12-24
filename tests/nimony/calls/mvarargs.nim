@@ -1,3 +1,4 @@
+{.feature: "typedVarargs".}
 import std / syncio
 
 proc echoSum*(args: varargs[int]): int =

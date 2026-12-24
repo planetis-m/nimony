@@ -30,6 +30,7 @@ runnableExamples:
 ## * `parsexml module <parsexml.html>`_ for low-level XML parsing
 ## * `htmlgen module <htmlgen.html>`_ for html code generator
 
+{.feature: "typedVarargs".}
 import std/[assertions, macros, strtabs, strutils]
 
 

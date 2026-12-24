@@ -543,6 +543,22 @@ proc checkDeclaredType(c: var SemContext; dest: var TokenBuf; written, typ: Type
   if kind notin {ResultY, PatternvarY} and result.typeKind != ErrT:
     checkLocalTypeAllowed c, dest, result, typeStart, info, kind
 
+proc checkVarargsFeature(c: var SemContext; dest: var TokenBuf; typeStart: int; name: StrId) =
+  ## A `varargs` parameter this module writes needs the `typedVarargs` feature;
+  ## the one the pragma adds and declarations from other modules do not.
+  let typ = readonlyCursorAt(dest, typeStart)
+  if typ.typeKind == VarargsT and TypedVarargsFeature notin c.features and
+      pool.strings[name] != HiddenVarargsName and typ.info.file.uint32 in c.ownFiles:
+    let info = typ.info
+    var value = typ
+    skip value
+    var valueBuf = createTokenBuf(4)
+    valueBuf.addSubtree value
+    dest.shrink typeStart
+    c.buildErr dest, info, "a `varargs` parameter needs `{.feature: \"typedVarargs\".}`; " &
+      "use the `varargs` pragma for a template or macro, or an `openArray[T]` parameter for a proc"
+    dest.add valueBuf
+
 proc hasStaticInit(n: Cursor): bool =
   ## Whether a global with the initializer `n` starts out as static data and
   ## needs no code at startup. A conservative subset of
@@ -749,6 +765,7 @@ proc semLocal(c: var SemContext; dest: var TokenBuf; n: var Cursor; kind: SymKin
             patchType c, dest, it.typ, beforeType
       if kind == ParamY:
         compatAnnotateVarargsParam c, dest, beforeType
+        checkVarargsFeature c, dest, beforeType, delayed.lit
       if routineGlobal and c.routine.kind notin {TemplateY, MacroY}:
         # a template's parameters are substituted at its expansion
         checkRoutineGlobalInit c, dest, beforeType
@@ -1982,7 +1999,8 @@ proc semProcImpl(c: var SemContext; dest: var TokenBuf; it: var Item; kind: SymK
   elif kind == MacroY and pass == checkBody:
     let macroDecl = cursorAt(dest, declStart)
     let macroBinPath = compileMacroPlugin(c.g.config.nifcachePath, macroDecl, symId, info,
-                                          c.hostCommandLineArgs, c.g.config.stdcacheRoot)
+                                          c.hostCommandLineArgs, c.g.config.stdcacheRoot,
+                                          TypedVarargsFeature in c.features)
     if macroBinPath.len > 0:
       c.compiledMacros[symId] = macroBinPath
 

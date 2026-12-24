@@ -89,6 +89,10 @@ type
       ## `using`, or in a proc literal or proc type. Without the feature these
       ## are errors (v2 implies it).
 
+    TypedVarargsFeature
+      ## Allows parameters of type `varargs[T]` or `varargs`. Without the
+      ## feature these are errors (v2 implies it).
+
 func normalizeFeatureName(s: string): string =
   result = newStringOfCap(s.len)
   for ch in s:
@@ -118,7 +122,8 @@ func parseFeatures*(s: string): set[Feature] =
   of "ownedrefs": {OwnedRefsFeature}
   of "totalwhens": {TotalWhensFeature}
   of "implicitgenerics": {ImplicitGenericsFeature}
-  of "v2": {UntypedFeature, LenientConvertersFeature,
+  of "typedvarargs": {TypedVarargsFeature}
+  of "v2": {TypedVarargsFeature, UntypedFeature, LenientConvertersFeature,
             AutoClosuresFeature, LenientNilsFeature, IgnoreStyleFeature,
             VarToverloadsFeature, LenientFloatsFeature, LenientAliasingFeature,
             RuntimeContractsFeature, AnonBlockBreaksFeature, AssumeSyncFeature,

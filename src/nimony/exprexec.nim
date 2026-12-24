@@ -13,7 +13,7 @@ from std / os import `/`
 import std / [assertions, sets, tables, hashes, syncio]
 import ".." / models / tags
 import nimony_model, decls, programs, xints, semdata, renderer, builtintypes, typeprops,
-  typenav, typekeys, expreval, semos, derefs, sembasics
+  typenav, typekeys, expreval, semos, derefs, sembasics, features
 import ".." / lib / symparser
 
 const
@@ -855,6 +855,12 @@ proc executeExpr*(s: var SemContext; expr: Cursor; expectedType: TypeCursor;
     semCtx: addr s)
 
   c.dest.addParLe StmtsS, info
+  if TypedVarargsFeature in s.features:
+    # the program can hold procs of this module
+    c.dest.copyIntoKind PragmasU, info:
+      c.dest.copyIntoKind KvU, info:
+        c.dest.addIdent "feature", info
+        c.dest.addStrLit "typedVarargs", info
 
   c.dest.copyIntoKind ImportS, info:
     c.dest.copyIntoKind InfixX, info: # std/writenif as `writenif

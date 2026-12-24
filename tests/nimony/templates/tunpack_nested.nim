@@ -1,5 +1,6 @@
 # `unpack()` in a template declared inside another one means the arguments of
 # the nested template, if that takes any.
+{.feature: "typedVarargs".}
 import std/syncio
 
 template typedInner() =
