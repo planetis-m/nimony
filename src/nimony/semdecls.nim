@@ -1500,15 +1500,15 @@ func untypedIsActive(c: SemContext; crucial: CrucialPragma): bool {.inline.} =
   result = UntypedP in crucial.flags or UntypedFeature in c.features
 
 proc hasNimNodeParam(dest: var TokenBuf; beforeParams: int): bool =
-  ## Whether the `(params ...)` at `beforeParams` has a `param` that is not
-  ## `varargs`: the plugin passes it as a `NimNode`. A `static` parameter is
-  ## tagged `staticParam`, so it does not count.
+  ## Whether the `(params ...)` at `beforeParams` has a `param`: the plugin
+  ## passes it as a `NimNode`. A `static` parameter is tagged `staticParam`, so
+  ## it does not count.
   result = false
   var n = cursorAt(dest, beforeParams)
   if n.substructureKind != ParamsU:
     return
   n.loopInto:
-    if n.substructureKind == ParamU and asLocal(n).typ.typeKind != VarargsT:
+    if n.substructureKind == ParamU:
       return true
     skip n
 
@@ -1966,7 +1966,7 @@ proc semProcImpl(c: var SemContext; dest: var TokenBuf; it: var Item; kind: SymK
   if lacksBody and pass == checkBody:
     # nothing to build a plugin from or to expand: neither has forward declarations
     c.buildErr dest, info, "implementation of '" & pool.symBasename(symId) & "' expected"
-  elif kind == MacroY and pass == checkBody:
+  elif kind == MacroY and pass == checkBody and not hasErrorSince(dest, declStart):
     let macroDecl = cursorAt(dest, declStart)
     let macroBinPath = compileMacroPlugin(c.g.config.nifcachePath, macroDecl, symId, info,
                                           c.hostCommandLineArgs, c.g.config.stdcacheRoot)
