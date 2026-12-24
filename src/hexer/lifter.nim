@@ -1223,7 +1223,7 @@ proc unravelRef(c: var LiftingCtx; n: Cursor; paramA, paramB: TokenBuf; ownedEdg
       copyTree c.dest, paramB
   of attachedWasMoved:
     copyIntoKind c.dest, AsgnS, c.info:
-      copyIntoKind c.dest, DerefX, c.info:
+      copyIntoKind c.dest, HderefX, c.info:
         copyTree c.dest, paramA
       copyIntoKind c.dest, NilX, c.info: discard
   of attachedDup:
