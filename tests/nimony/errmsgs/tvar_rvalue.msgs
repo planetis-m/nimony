@@ -3,3 +3,7 @@ tests/nimony/errmsgs/tvar_rvalue.nim(17, 10) Error: cannot pass a * k to var/out
 tests/nimony/errmsgs/tvar_rvalue.nim(18, 10) Error: cannot pass a == k to var/out T parameter
 tests/nimony/errmsgs/tvar_rvalue.nim(19, 8) Error: cannot pass not a < k to var/out T parameter
 tests/nimony/errmsgs/tvar_rvalue.nim(20, 8) Error: cannot pass {'b'} to var/out T parameter
+tests/nimony/errmsgs/tvar_rvalue.nim(32, 8) Error: cannot pass fa to var/out T parameter
+tests/nimony/errmsgs/tvar_rvalue.nim(33, 8) Error: cannot pass fa to var/out T parameter
+tests/nimony/errmsgs/tvar_rvalue.nim(34, 9) Error: cannot pass fa to var/out T parameter
+tests/nimony/errmsgs/tvar_rvalue.nim(35, 8) Error: cannot pass q to var/out T parameter

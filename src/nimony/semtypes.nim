@@ -803,6 +803,10 @@ proc isSymbolicLength(n: Cursor): bool =
   else:
     result = false
 
+proc buildNegativeLengthErr(c: var SemContext; dest: var TokenBuf; info: NifLineInfo;
+                            length: xint; orig: Cursor) =
+  c.buildErr dest, info, "array length cannot be negative, but was " & $length, orig
+
 proc semArrayType(c: var SemContext; dest: var TokenBuf; n: var Cursor; context: TypeDeclContext) =
   let info = n.info
   dest.addParLe(n.cursorTagId, n.info)
@@ -814,6 +818,8 @@ proc semArrayType(c: var SemContext; dest: var TokenBuf; n: var Cursor; context:
   # 2. range expression i.e. `a..b`
   # 3. full ordinal type i.e. `uint8`, `Enum`, `range[a..b]`
   # 4. standalone unresolved expression/type variable, could resolve to 1 or 3
+  let indexStart = dest.len
+  let indexExpr = n
   if isRangeExpr(n):
     semRangeTypeFromExpr c, dest, n, info
   else:
@@ -871,6 +877,9 @@ proc semArrayType(c: var SemContext; dest: var TokenBuf; n: var Cursor; context:
       let length = asSigned(evalOrdinal(c, index), err)
       if err:
         c.buildErr dest, index.info, "invalid array index type: " & typeToString(index), index
+      elif length < 0:
+        # before `length - 1`, which overflows for `low(int)`
+        buildNegativeLengthErr c, dest, info, createXint(length), indexExpr
       else:
         dest.addParLe(RangetypeT, info)
         let ordinal = evalExpr(c, index)
@@ -881,6 +890,11 @@ proc semArrayType(c: var SemContext; dest: var TokenBuf; n: var Cursor; context:
         dest.addIntLit 0, info
         dest.addIntLit length - 1, info
         dest.addParRi()
+  # `lo .. lo-1` is the empty array; NaN (a length still symbolic) is not negative
+  let length = lengthOrd(c, readonlyCursorAt(dest, indexStart))
+  if length.isNegative:
+    dest.shrink indexStart
+    buildNegativeLengthErr c, dest, info, length, indexExpr
   dest.addParRi(n.endInfo)
   n = arrayStart; skip n
 
@@ -932,19 +946,17 @@ proc isNotExpr(n: Cursor): bool =
     let name = takeIdent(n)
     result = name != StrId(0) and (pool.strings[name] == "not")
 
-proc stripNilAnnotation(dest: var TokenBuf; minPos: int) =
-  ## If the last tree in `dest` is a `(notnil)`, `(nil)`, or `(unchecked)` annotation pair,
-  ## remove it. This is needed because semLocalTypeImpl may add a default `(notnil)` annotation
-  ## that must be stripped before adding an explicit annotation.
-  # an empty pair is a single sealed TagLit (jump 0) possibly followed by
-  # line-info suffix tokens; `lastValueStart` finds the head.
-  let start = lastValueStart(dest)
-  if start >= minPos:
-    let last = readonlyCursorAt(dest, start)
-    if last.kind == TagLit and cursorJump(last) == 0:
-      let t = last.substructureKind
-      if t in {NotnilU, NilU, UncheckedU}:
-        dest.shrink start
+proc setNilAnnotation(dest: var TokenBuf; start: int; annotation: NimonyOther; info: NifLineInfo) =
+  ## Replace the nil annotation of the pointer type at `start`. `semLocalTypeImpl`
+  ## has put one in every such type: after the base type of a `ref`/`ptr`, first
+  ## in a `pointer`/`cstring`, where `importc`/`header` attributes can follow.
+  var ann = readonlyCursorAt(dest, start)
+  let hasBase = ann.typeKind in {RefT, PtrT}
+  inc ann
+  if hasBase: skip ann
+  assert ann.isNilAnnotation
+  dest.retagAt(cursorToPosition(dest, ann), annotation, info)
+
 proc handleNotnilType(c: var SemContext; dest: var TokenBuf; nn: var Cursor; context: TypeDeclContext): bool =
   result = false
   let info = nn.info
@@ -958,10 +970,7 @@ proc handleNotnilType(c: var SemContext; dest: var TokenBuf; nn: var Cursor; con
     skip n
     let nd = cursorAt(dest, before)
     if nd.typeKind in {RefT, PtrT, PointerT, CstringT}:
-      dest.reopenLastTree before # reopen the pointer to patch its annotation
-      stripNilAnnotation dest, before
-      dest.addParPair NotnilU, info
-      dest.addParRi()
+      setNilAnnotation dest, before, NotnilU, info
     elif containsGenericParams(nd):
       # keep as is, will be checked later after generic instantiation:
       dest.shrink before
@@ -1059,10 +1068,7 @@ proc handleNilableType(c: var SemContext; dest: var TokenBuf; nn: var Cursor; co
       semLocalTypeImpl c, dest, n, context
       let nd = cursorAt(dest, before)
       if nd.typeKind in {RefT, PtrT, PointerT, CstringT}:
-        dest.reopenLastTree before # reopen the pointer to patch its annotation
-        stripNilAnnotation dest, before
-        dest.addParPair annotation, info
-        dest.addParRi()
+        setNilAnnotation dest, before, annotation, info
       elif nd.typeKind in {ProctypeT, ItertypeT}:
         discard
         # Slot 0 of `(proctype <NilTag> ...)` is the nilability marker, and

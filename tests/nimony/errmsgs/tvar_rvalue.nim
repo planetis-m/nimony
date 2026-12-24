@@ -20,3 +20,16 @@ proc main(k: int) =
   grow({'b'})
 
 main(3)
+
+# Neither is an enum field or a routine: a name without storage.
+type E = enum fa, fb
+
+proc setVar(x: var E) = x = fb
+proc setOut(x: out E) = x = fb
+proc q(a: int) = discard
+proc rebind(x: var proc (a: int) {.nimcall.}) = discard
+
+setVar(fa)
+setOut(fa)
+setVar(E.fa)
+rebind(q)
