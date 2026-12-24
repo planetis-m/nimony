@@ -1066,11 +1066,8 @@ proc evalCast(c: var EvalContext; typ, val, opnd, nOrig: Cursor): Cursor =
     else:
       result = boolValue(c, x != zero())
   elif dtk in {EnumT, HoleyEnumT, AnumT}:
-    let x = getConstOrdinalValue(val)
-    if isNaN(x):
-      cannotEval nOrig
-    else:
-      result = val
+    # the bits an enum of this size keeps, as a cast to its base type does
+    result = evalCast(c, targetType.childCursor, val, opnd, nOrig)
   elif dtk in {PointerT, PtrT, RefT, CstringT}:
     if val.exprKind == NilX:
       result = val

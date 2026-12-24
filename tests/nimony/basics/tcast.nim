@@ -93,6 +93,22 @@ assert chFloat == char(0x9A) # the low byte of 0x3FF199999999999A
 assert chPtr == char(1)
 assert chFits == char(255)
 
+# An enum target keeps the bits of its base type, which its fields decide.
+type
+  E8 = enum ea, eb, ec
+  E16 = enum ew1 = 1, ew300 = 300
+  ENeg = enum eneg = -1, epos = 1
+const enWide = cast[E8](257)
+const enNeg = cast[E8](-254)
+const en16 = cast[E16](0x1_0000 + 300)
+const enSigned = cast[ENeg](0xFFFF_FFFF'u32)
+const enOrd = ord(cast[E8](257))
+assert enWide == eb
+assert enNeg == ec
+assert en16 == ew300
+assert enSigned == eneg
+assert enOrd == 1
+
 # A cast to a larger type zeroes the remaining memory: a signed source is not
 # sign-extended (planetis-m/nimony-bugs-llms#203).
 type Neg = enum
