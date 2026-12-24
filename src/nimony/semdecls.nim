@@ -1864,7 +1864,7 @@ proc semProcImpl(c: var SemContext; dest: var TokenBuf; it: var Item; kind: SymK
           intrinsicSignatureError(c, dest, beforeParams, crucial.intrinsic)
         elif InterruptP in crucial.flags:
           interruptSignatureError(dest, beforeParams)
-        elif (let err = varargsSignatureError(dest, beforeParams); err.len > 0):
+        elif (let err = varargsSignatureError(dest, beforeParams, kind); err.len > 0):
           err
         elif kind == MethodY and pass == checkBody:
           overrideEffectError(c, symId, cursorAt(dest, beforePragmas))

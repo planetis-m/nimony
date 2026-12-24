@@ -1442,7 +1442,7 @@ proc semLocalTypeImpl*(c: var SemContext; dest: var TokenBuf; n: var Cursor;
         dest.shrink typeStart
         c.buildErr dest, crucial.hasVarargs, "`varargs` pragma is only allowed on procs, proc types and templates"
       else:
-        let err = varargsSignatureError(dest, beforeParams)
+        let err = varargsSignatureError(dest, beforeParams, ProcY)
         if err.len > 0:
           dest.shrink typeStart
           c.buildErr dest, info, err
