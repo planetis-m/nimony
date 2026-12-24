@@ -235,6 +235,14 @@ proc semStaticExpr(c: var SemContext; dest: var TokenBuf; it: var Item) =
   it.typ = inner.typ
   skip it.n
 
+proc isMetaSlot(t: TypeCursor): bool =
+  ## `untyped`, `typed`, or the `varargs` of one: the type of a template parameter.
+  if t.typeKind == VarargsT:
+    let elem = sub(t)
+    result = elem.hasMore and elem.typeKind in {UntypedT, TypedT}
+  else:
+    result = t.typeKind in {UntypedT, TypedT}
+
 proc commonType*(c: var SemContext; dest: var TokenBuf; it: var Item; argBegin: int; expected: TypeCursor) =
   if typeKind(expected) == AutoT:
     return
@@ -249,7 +257,7 @@ proc commonType*(c: var SemContext; dest: var TokenBuf; it: var Item; argBegin: 
     # noreturn allowed in expression context
     # maybe use sem flags to restrict this to statement branches
     done = true
-  elif typeKind(arg.typ) == UntypedT:
+  elif typeKind(arg.typ) == UntypedT or (arg.typ.typeKind == VarargsT and isMetaSlot(arg.typ)):
     # `untyped` means "not semantically checked yet" -- a deferred plugin call
     # parked by `deferPluginCall`, for instance. Adopt the expected type, the
     # way an `untyped` template body does when it expands into a typed slot;
@@ -263,6 +271,11 @@ proc commonType*(c: var SemContext; dest: var TokenBuf; it: var Item; argBegin: 
   if done:
     return
 
+  var expected = expected
+  if expected.typeKind == VarargsT:
+    # here it is the type of a value, not of a slot that takes single arguments
+    let inst = openArrayInstanceOf(expected)
+    if not cursorIsNil(inst): expected = inst
   var m = createMatch(addr c)
   let info = arg.n.info
   typematch m, expected, arg
@@ -4168,6 +4181,26 @@ proc semTypeofLoopBody(c: var SemContext; dest: var TokenBuf; n: var Cursor; bod
   n = body.n
   bodyType = body.typ
 
+proc countLoopVars(vars: Cursor): int =
+  result = 0
+  if vars.substructureKind == UnpackflatU:
+    var v = sub(vars)
+    while v.hasMore:
+      inc result
+      skip v
+  else:
+    result = 1
+
+proc hasArgsToUnpack(c: SemContext): bool =
+  ## Inside a template with a `varargs` parameter: `unpack()` means its arguments.
+  result = false
+  var r = c.routine
+  while r != nil and not result:
+    if r.kind == TemplateY:
+      let res = tryLoadSym(r.sym)
+      result = res.status == LacksNothing and hasVarargsSlot(asRoutine(res.decl))
+    r = r.parent
+
 proc semFor(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let info = it.n.info
   var bodyType = c.types.autoType
@@ -4181,10 +4214,20 @@ proc semFor(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let beforeCall = dest.len
   semExpr c, dest, iterCall, {PreferIterators, KeepMagics}
   it.n = iterCall.n
-  if iterCall.typ.typeKind == AutoT and dest[beforeCall].kind == TagLit and
-      dest[beforeCall].tagId == TagId(UnpackTagId):
-    # the loop of a nested template is checked again when the outer one expands
-    iterCall.typ = c.types.untypedType
+  if dest[beforeCall].kind == TagLit and dest[beforeCall].tagId == TagId(UnpackTagId):
+    let msg =
+      if not hasArgsToUnpack(c): "`unpack()` is only valid in a template with a `varargs` parameter"
+      elif countLoopVars(it.n) != 1: "wrong number of variables"
+      else: ""
+    if msg.len > 0:
+      dest.shrink forHeadPos
+      buildErr c, dest, callInfo, msg
+      it.n = forStart; skip it.n
+      producesNoReturn c, dest, info, it.typ
+      return
+    if iterCall.typ.typeKind == AutoT:
+      # the loop of a nested template is checked again when the outer one expands
+      iterCall.typ = c.types.untypedType
   if tryForLoopPlugin(c, dest, it, forHeadPos, beforeCall, info, iterCall.typ, forStart):
     return
   var isMacroLike = false
@@ -4216,17 +4259,8 @@ proc semFor(c: var SemContext; dest: var TokenBuf; it: var Item) =
       isIdentCall(c, dest, beforeCall):
     isMacroLike = true
   else:
-    var vars = 0
-    var varsCursor = it.n
-    if varsCursor.substructureKind == UnpackflatU:
-      varsCursor.into:
-        while varsCursor.hasMore:
-          inc vars
-          skip varsCursor
-    else:
-      vars = 1
     var name = ""
-    case vars
+    case countLoopVars(it.n)
     of 1:
       name = "items"
     of 2:
@@ -4676,23 +4710,27 @@ proc keepUntypedConstr(c: var SemContext; dest: var TokenBuf; it: var Item;
   it.typ = c.types.untypedType
   commonType c, dest, it, exprStart, expected
 
-proc isMetaSlot(t: TypeCursor): bool =
-  ## `untyped`, `typed`, or the `varargs` of one: the type of a template parameter.
-  if t.typeKind == VarargsT:
-    let elem = sub(t)
-    result = elem.hasMore and elem.typeKind in {UntypedT, TypedT}
-  else:
-    result = t.typeKind in {UntypedT, TypedT}
+proc isArgSlot(dest: var TokenBuf; elemStart: int): bool =
+  ## The element is a `varargs[untyped]` or `varargs[typed]` template parameter:
+  ## it stands for any number of elements.
+  result = false
+  let elem = readonlyCursorAt(dest, elemStart)
+  if elem.isSymbol:
+    let res = tryLoadSym(elem.symId)
+    if res.status == LacksNothing and res.decl.symKind == ParamY:
+      let typ = asLocal(res.decl).typ
+      result = typ.typeKind == VarargsT and isMetaSlot(typ)
 
 type ArrayConstrContext = object
   firstKeyType: TypeCursor
   currentIndex: xint
   firstIdx: xint
   hasFirstIdx: bool
+  hasArgSlot: bool
 
 proc staysUntyped(arrCtx: ArrayConstrContext; elemType: TypeCursor): bool =
   ## A key or element typed by a template parameter: checked at expansion.
-  isMetaSlot(arrCtx.firstKeyType) or isMetaSlot(elemType)
+  arrCtx.hasArgSlot or isMetaSlot(arrCtx.firstKeyType) or isMetaSlot(elemType)
 
 proc semArrayConstrElem(c: var SemContext, dest: var TokenBuf, elem: var Item, it: Item, arrCtx: var ArrayConstrContext) =
   if elem.n.substructureKind == KvU:
@@ -4744,7 +4782,9 @@ proc semArrayConstrElem(c: var SemContext, dest: var TokenBuf, elem: var Item, i
       inc arrCtx.currentIndex
     else:
       arrCtx.hasFirstIdx = true
+    let elemStart = dest.len
     semExpr c, dest, elem
+    if isArgSlot(dest, elemStart): arrCtx.hasArgSlot = true
 
 proc semBracket(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[SemFlag]) =
   let exprStart = dest.len
@@ -4917,6 +4957,7 @@ proc semCurly(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[Se
     buildErr c, dest, info, "invalid expected type for set constructor: " & typeToString(it.typ)
   var elemStart = dest.len
   var elemInfo = elem.n.info
+  var hasMeta = false
   while elem.n.hasMore:
     if isRangeExpr(elem.n):
       elem.n.into: # call
@@ -4941,13 +4982,15 @@ proc semCurly(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[Se
           freshElemType = false
         semExpr c, dest, elem
     else:
+      elemStart = dest.len
       semExpr c, dest, elem
+      if isArgSlot(dest, elemStart): hasMeta = true
       if freshElemType:
         # do not save modifier in set type unless it was annotated as such
         # also do not expect it from subsequent elements
         removeModifier(elem.typ)
         freshElemType = false
-  let hasMeta = isMetaSlot(elem.typ)
+  hasMeta = hasMeta or isMetaSlot(elem.typ)
   if hasMeta or containsGenericParams(elem.typ):
     discard
   elif not isOrdinalType(elem.typ, allowEnumWithHoles = true):

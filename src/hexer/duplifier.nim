@@ -38,7 +38,7 @@ include ".." / lib / compat2
 import ".." / lib / [nifindexes, symparser, treemangler]
 import lifter, mover, hexer_context, passes, closuretypes, defaultvalues
 import ".." / finalir / finalir_model
-import ".." / nimony / [nimony_model, programs, decls, typenav, renderer, reporters, builtintypes, typekeys]
+import ".." / nimony / [nimony_model, programs, decls, typenav, renderer, reporters, builtintypes, typekeys, typeprops]
 include ".." / nimony / nif_annotations
 
 type
@@ -1206,7 +1206,7 @@ proc trCall(c: var Context; n: var Cursor; e: Expects)
         let pk = param.typ.typeKind
         if pk == SinkT:
           e2 = WantOwner
-        elif pk == VarargsT:
+        elif takesRemainingArgs(param.typ):
           # do not advance formal parameter:
           fnType = previousFormalParam
       tr c, n, e2

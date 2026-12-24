@@ -77,8 +77,9 @@ proc nextArgRole*(w: var ArgWalker; ptrSize: int; cache: var SizeofCache): ArgRo
   ## extension, which asks the same question a pass earlier to find out what a
   ## coroutine has to keep in its frame. A rule one of them has and the other
   ## lacks does not fail — it silently pairs an argument with the wrong
-  ## parameter from that point on. So the rules live here once: a `varargs`
-  ## formal serves every remaining actual and must not be advanced past; a
+  ## parameter from that point on. So the rules live here once: a bare
+  ## `varargs` formal (`takesRemainingArgs`) serves every remaining actual and
+  ## must not be advanced past; a
   ## closure's environment actual has no formal at all; the first parameter of
   ## a routine returning a location in it (`var T`, `lent T`, a view) arrives
   ## by reference; and the const-ref question is asked before the
@@ -95,7 +96,7 @@ proc nextArgRole*(w: var ArgWalker; ptrSize: int; cache: var SizeofCache): ArgRo
       result = argConstRef
     elif pk in {MutT, OutT, LentT}:
       result = argPlain
-    elif pk == VarargsT:
+    elif takesRemainingArgs(param.typ):
       w.formals = previousFormalParam
       result = argPlain
     elif passByConstRef(param.typ, param.pragmas, ptrSize, cache):

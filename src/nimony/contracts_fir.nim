@@ -4734,7 +4734,7 @@ proc analyseCallArgs(c: var FirContext; n: var Cursor; call: var CallContext) =
       let s = extractSymId(n)
       if s != NoSymId:
         markInit(c, s)
-    elif pk == VarargsT:
+    elif takesRemainingArgs(param.typ):
       fnType = previousFormalParam
     # An argument bound to a `var`/`out` parameter may come back changed. The
     # Final IR marks that with an `(unknown …)` after the call, but only for an
@@ -5066,7 +5066,7 @@ proc collectMutatedArgs(c: var FirContext; n: Cursor; dest: var seq[Cursor]) =
         let previousFormalParam = fnType
         let param = takeLocal(fnType, SkipFinalParRi)
         pk = param.typ.typeKind
-        if pk == VarargsT: fnType = previousFormalParam
+        if takesRemainingArgs(param.typ): fnType = previousFormalParam
       if arg.exprKind == HaddrX:
         dest.add arg.childCursor
       elif pk in {MutT, OutT}:

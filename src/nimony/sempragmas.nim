@@ -1010,6 +1010,31 @@ proc intrinsicSignatureError*(c: var SemContext; dest: var TokenBuf;
                  "instruction's destination"
   endRead n
 
+proc varargsSignatureError*(dest: var TokenBuf; paramsAt: int; kind: SymKind): string =
+  ## The message for a `varargs` parameter that cannot work, or "": no call fills
+  ## two, and a bare one is C's `...`, which ends a parameter list. Only a
+  ## template, a macro, or a C declaration that is not ours may have more after it.
+  result = ""
+  var n = cursorAt(dest, paramsAt)
+  if n.substructureKind == ParamsU:
+    var slots = 0
+    var bareInside = false
+    var p = sub(n)
+    while p.hasMore:
+      let typ = takeLocal(p, SkipFinalParRi).typ
+      if typ.typeKind == VarargsT:
+        inc slots
+        if takesRemainingArgs(typ) and p.hasMore: bareInside = true
+    if slots > 1:
+      result = "only one parameter can be `varargs`"
+    elif bareInside and kind notin {TemplateY, MacroY}:
+      var pragmas = n
+      skip pragmas # params
+      skip pragmas # return type
+      if not hasPragma(pragmas, HeaderP) and not hasPragma(pragmas, NodeclP):
+        result = "a `varargs` parameter without an element type must be the last one; write `varargs[T]`"
+  endRead n
+
 proc interruptSignatureError*(dest: var TokenBuf; paramsAt: int): string =
   ## The mismatch message for `{.interrupt: "…".}`, or "" when the declaration
   ## is the shape a handler must have. Read through cursors only and emitted by

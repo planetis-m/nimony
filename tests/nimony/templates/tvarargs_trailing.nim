@@ -124,3 +124,32 @@ template withStart(xs: varargs[int]; start = 100): int = start + count(xs)
 echo withStart(), " ", withStart(start = 5), " ", withStart(7, 8, 9)
 template viaWithStart(xs: varargs[int]): int = withStart(xs, start = 1)
 echo viaWithStart(), " ", viaWithStart(4, 5)
+
+# A converter for another parameter leaves the slot alone (llms#1235).
+template afterView(r: openArray[int]; xs: varargs[untyped]) =
+  for x in unpack(): echo x
+  echo r.len
+afterView([5], "p", "q")
+type Text = object
+  len: int
+converter toText(x: string): Text = Text(len: x.len)
+template typedAfter(r: Text; xs: varargs[typed]) =
+  for x in unpack(): echo x
+  echo "text ", r.len
+typedAfter("abc", 'p', 2)
+template beforeView(xs: varargs[untyped]; r: openArray[int]) =
+  for x in unpack(): echo x
+  echo r.len
+beforeView("p", "q", [5])
+beforeView("p", "q", r = [5, 6])
+
+# The body after a default is the last argument (llms#1238).
+template sect(xs: varargs[string]; sep = ", "; body: untyped) =
+  echo xs.len, sep
+  body
+sect("a"):
+  echo "body"
+sect("a", "-"):
+  echo "body"
+sect():
+  echo "body"
