@@ -702,13 +702,13 @@ proc indexRangeType*(c: var SemContext; count: int; info: NifLineInfo): TypeCurs
     buf.addIntLit count - 1, info
   result = typeToCursor(c, buf, 0)
 
-proc addOpenArrayBundle*(dest: var TokenBuf; converterSym: SymId;
+proc addOpenArrayBundle*(dest: var TokenBuf; converterFn: Cursor;
                          elemType, rangeType, args: Cursor; count: int;
                          info: NifLineInfo) =
   ## The `openArray` made of the `count` arguments from `args` on that fill a
-  ## `varargs[T]` slot. `converterSym` is `toOpenArraySym()` or an instance of it.
+  ## `varargs[T]` slot. `converterFn` is `toOpenArray` or an instance of it.
   dest.buildTree HcallX, info:
-    dest.addSymUse converterSym, info
+    dest.addSubtree converterFn
     dest.buildTree AconstrX, info:
       dest.buildTree ArrayT, info:
         dest.addSubtree elemType
