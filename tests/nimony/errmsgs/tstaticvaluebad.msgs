@@ -1,0 +1,28 @@
+tests/nimony/errmsgs/tstaticvaluebad.nim(26, 20) Error: 10 does not match constraint 0..9
+tests/nimony/errmsgs/tstaticvaluebad.nim(27, 20) Error: big does not match constraint 0..9
+tests/nimony/errmsgs/tstaticvaluebad.nim(28, 20) Error: 300 does not match constraint uint8
+tests/nimony/errmsgs/tstaticvaluebad.nim(29, 20) Error: wide does not match constraint uint8
+tests/nimony/errmsgs/tstaticvaluebad.nim(31, 20) Error: 4 does not match constraint Meters
+tests/nimony/errmsgs/tstaticvaluebad.nim(32, 20) Error: feet does not match constraint Meters
+tests/nimony/errmsgs/tstaticvaluebad.nim(33, 20) Error: pear does not match constraint Color
+tests/nimony/errmsgs/tstaticvaluebad.nim(34, 20) Error: fruit does not match constraint Color
+tests/nimony/errmsgs/tstaticvaluebad.nim(35, 22) Error: (call sq.0.tstarqqc41 3) does not match constraint int64
+tests/nimony/errmsgs/tstaticvaluebad.nim(39, 4) Error: Type mismatch at [position]
+one(A[]())
+[1] expected: A[] but got: A[] (declared in tests/nimony/errmsgs/tstaticvaluebad.nim(38, 1))
+tests/nimony/errmsgs/tstaticvaluebad.nim(43, 13) Error: <type error> does not match constraint tuple[int64, int64]
+tests/nimony/errmsgs/tstaticvaluebad.nim(44, 12) Error: tuple[int64, int64] does not match constraint tuple[int64, int64]
+tests/nimony/errmsgs/tstaticvaluebad.nim(45, 11) Error: (tupconstr
+ (tuple
+  (i 64)
+  (i 64)
+  (i 64))1 2 3) does not match constraint tuple[int64, int64]
+tests/nimony/errmsgs/tstaticvaluebad.nim(46, 14) Error: (tupconstr
+ (tuple
+  (i 64)
+  (auto))1
+ (err nosuch "undeclared identifier\3A nosuch")) does not match constraint tuple[int64, int64]
+tests/nimony/errmsgs/tstaticvaluebad.nim(50, 8) Error: Type mismatch at [position]
+swapped(Q[]())
+[1] expected: Q[] but got: Q[] (declared in tests/nimony/errmsgs/tstaticvaluebad.nim(49, 1))
+tests/nimony/errmsgs/tstaticvaluebad.nim(30, 24) Error: 300 does not match constraint uint8
