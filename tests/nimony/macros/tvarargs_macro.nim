@@ -24,3 +24,7 @@ with s, add(1), add(2)
 echo s.len
 
 imported "i", 5, 6
+
+# a bare `varargs` need not be the last parameter of a macro
+macro bare(xs: varargs; last: int): untyped = newIntLitNode(xs.len * 10 + last.intVal.int)
+echo bare(1, 2, 3)
