@@ -2235,6 +2235,10 @@ proc buildInnerObjDecl(c: var SemContext; decl: Cursor; sym: var SymId): TokenBu
   if isGlobal: c.makeGlobalSym(objName)
   else: c.makeLocalSym(objName)
   sym = pool.symId(objName)
+  # Compile-time evaluation names the object of a sum type, see `exprexec`;
+  # the backquote keeps the name apart from any a program can write.
+  let nameId = pool.strings.getOrIncl("`" & basename & ".Obj")
+  discard c.typeDeclScope.addNonOverloadable(nameId, Sym(kind: TypeY, name: sym, pos: ImportedPos))
 
   var n = decl
   result.addParLe(n.cursorTagId, n.info) # (type
@@ -2425,10 +2429,6 @@ proc declareSumTypeBranches(c: var SemContext; dest: var TokenBuf; n: var Cursor
         efldBuf.addSubtree efldStart
         programs.publish sym, efldBuf, c.phase
         c.typeDeclScope.addOverloadable(name, Sym(kind: EfldY, name: sym, pos: ImportedPos))
-
-proc isAnumDecl(n: Cursor): bool =
-  ## the declaration of a sum type's synthesized `anum`
-  n.stmtKind == TypeS and asTypeDecl(n).body.typeKind == AnumT
 
 proc isEarlyCheckedType(c: var SemContext; s: SymId): bool =
   ## Checked ahead of its in-order visit by `tryTypeObjectEarly`.

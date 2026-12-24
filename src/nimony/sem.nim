@@ -1512,6 +1512,7 @@ proc semDot(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[SemF
   if it.n.isStringLit:
     innerFlags.incl BypassFieldVis
     accessToken = pool.strings[it.n.strId]
+    if accessToken == AlreadyChecked: innerFlags.incl BypassGuardedCheck
     inc it.n
   it.n = dotStart; skip it.n
   # now interpret the dot expression:
