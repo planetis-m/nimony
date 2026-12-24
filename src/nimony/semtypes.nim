@@ -158,6 +158,8 @@ func sizeToBaseType(c: var SemContext; size: int; signed: bool): Cursor =
 
 proc semEnumType(c: var SemContext; dest: var TokenBuf; n: var Cursor; enumType: SymId; beforeExportMarker: int; pragmaSize: int = 0) =
   let start = dest.len
+  var ownSize = OwnEnumSize(sym: enumType, size: if pragmaSize > 0: pragmaSize else: 1)
+  swap c.ownEnumSize, ownSize
   dest.takeInto n:
     let baseTypeStart = dest.len
     takeTree dest, n
@@ -194,6 +196,12 @@ proc semEnumType(c: var SemContext; dest: var TokenBuf; n: var Cursor; enumType:
       else:
         baseType = c.types.int64Type # according to old codegen
     dest.replace baseType, baseTypeStart
+  swap c.ownEnumSize, ownSize
+  if ownSize.readAt.isValid and
+      typebits(readonlyCursorAt(dest, start).childCursor.childCursor.load) != ownSize.size * 8:
+    dest.shrink start
+    c.buildErr dest, ownSize.readAt, "the size of '" & pool.symBasename(enumType) &
+      "' is not known in the value of its own field"
 
 proc declareConceptSelf(c: var SemContext; dest: var TokenBuf; info: NifLineInfo) =
   let name = pool.strings.getOrIncl("Self")

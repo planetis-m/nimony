@@ -10,7 +10,7 @@ import std / [tables, sets, hashes, syncio, formatfloat, assertions]
 include ".." / lib / nifprelude
 include ".." / lib / compat2
 import nimony_model, symtabs, builtintypes, decls, asthelpers,
-  programs, sigmatch, magics, reporters, nifconfig,
+  programs, sigmatch, magics, reporters, nifconfig, renderer,
   intervals, xints, features,
   semdata, semos, expreval
 import ".." / lib / [symparser, nifindexes]
@@ -484,6 +484,13 @@ proc hasErrorSince*(dest: TokenBuf; start: int): bool =
       break
     inc i
 
+proc firstErrorSince*(dest: TokenBuf; start: int): TokenBuf =
+  ## A copy of the first `(err ...)` node in `dest[start..]`, which has one.
+  var i = start
+  while dest[i].kind != TagLit or dest[i].tagId != nifpools.ErrT: inc i
+  result = createTokenBuf(8)
+  result.addSubtree readonlyCursorAt(dest, i)
+
 const RoutineLikeSyms* = {TypevarY, StaticTypevarY, ProcY, FuncY, ConverterY,
                           MethodY, TemplateY, MacroY, IteratorY, TypeY, EfldY,
                           ConstY}
@@ -690,6 +697,16 @@ proc publish*(c: var SemContext; dest: var TokenBuf; s: SymId; start: int) =
   programs.publish s, buf, c.phase
 
 # -------------------------------------------------------------------------------------------------
+
+proc buildUncheckedTypeErr*(c: var SemContext; dest: var TokenBuf; info: NifLineInfo;
+                            typ: Cursor) =
+  ## The error keeps `typ`, see `isUncheckedTypeErr`.
+  c.buildErr dest, info, "cannot use '" & typeToString(typ) &
+    "' before its type section is checked", typ
+
+proc isUncheckedTypeErr*(err: Cursor): bool =
+  let typ = err.childCursor
+  result = typ.isSymbol and isUncheckedEnum(typ)
 
 proc wantDot*(c: var SemContext; dest: var TokenBuf; n: var Cursor; msg: string) =
   if n.isDotToken:

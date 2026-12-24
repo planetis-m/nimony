@@ -1,0 +1,14 @@
+tests/nimony/errmsgs/tlaterenum.nim(6, 19) Error: cannot use 'E' before its type section is checked
+tests/nimony/errmsgs/tlaterenum.nim(8, 22) Error: cannot use 'E' before its type section is checked
+tests/nimony/errmsgs/tlaterenum.nim(10, 20) Error: cannot use 'E' before its type section is checked
+tests/nimony/errmsgs/tlaterenum.nim(12, 5) Error: cannot use 'E' before its type section is checked
+tests/nimony/errmsgs/tlaterenum.nim(17, 18) Error: cannot use 'F' before its type section is checked
+tests/nimony/errmsgs/tlaterenum.nim(18, 14) Error: cannot use 'F' before its type section is checked
+tests/nimony/errmsgs/tlaterenum.nim(19, 13) Error: cannot use 'F' before its type section is checked
+tests/nimony/errmsgs/tlaterenum.nim(20, 13) Error: cannot use 'F' before its type section is checked
+tests/nimony/errmsgs/tlaterenum.nim(21, 20) Error: cannot evaluate expression at compile time: newSeq(2)
+
+cannot use 'F' before its type section is checked
+tests/nimony/errmsgs/tlaterenum.nim(25, 42) Error: cannot use 'SelfField' before its type section is checked
+tests/nimony/errmsgs/tlaterenum.nim(26, 40) Error: cannot use 'SelfHigh' before its type section is checked
+tests/nimony/errmsgs/tlaterenum.nim(27, 35) Error: the size of 'SelfGrows' is not known in the value of its own field

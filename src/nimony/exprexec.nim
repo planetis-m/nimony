@@ -698,7 +698,10 @@ proc unravel(c: var SynthesizeSerializerCtx; orig: TypeCursor; param: TokenBuf) 
   of IT, UT, FT, CT, BoolT, DistinctT, RangetypeT:
     entryPoint(c, typ, readonlyCursorAt(param, 0))
   of EnumT, OnumT, AnumT:
-    unravelEnum c, typ, param
+    if asEnumDecl(typ).isUnchecked:
+      c.errorMsg = "cannot use '" & asNimCode(orig) & "' before its type section is checked"
+    else:
+      unravelEnum c, typ, param
   of SetT:
     unravelSet c, typ, param
   of NoType, ErrT, AtT, AndT, OrT, NotT, ProcT, FuncT, IteratorT, ConverterT, MethodT, MacroT, TemplateT,
