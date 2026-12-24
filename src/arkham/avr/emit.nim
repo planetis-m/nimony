@@ -552,8 +552,10 @@ proc genTypeBodyAvr*(g: var CodeGen; c: var Cursor) =
             var f = c
             f.into:
               let fname = f.symId; inc f
-              skip f                            # the field's pragmas
+              let al = declAlign(f); skip f     # the field's pragmas
               g.ab.fldDef fname:
+                if al > 0:
+                  g.ab.tree AlignX: g.ab.intLit al.int64
                 g.genTypeBodyAvr(f)
               while f.hasMore: skip f
             skip c

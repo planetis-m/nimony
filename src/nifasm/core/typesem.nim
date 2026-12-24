@@ -231,8 +231,8 @@ proc parseObjectBody*(n: var Cursor; scope: sink Scope; ctx: var GenContext): Ty
 
     # Align field to its natural alignment, then record its offset — unless the
     # object is packed, where the alignment IS 1 and the offset is the running
-    # byte sum.
-    let fieldAlign = if packed: 1 else: asmAlignOf(ftype)
+    # byte sum. `(align N)` raises either.
+    let fieldAlign = max((if packed: 1 else: asmAlignOf(ftype)), fr.align)
     offset = alignTo(offset, fieldAlign)
     flds.add (name, ftype, offset)
 
@@ -657,15 +657,14 @@ proc parseUnionBody*(n: var Cursor; scope: sink Scope; ctx: var GenContext): Typ
         let ftype = parseType(typC, scope, ctx)
         flds.add (symName(fr.name), ftype, 0)
         if asmSizeOf(ftype) > maxSize: maxSize = asmSizeOf(ftype)
-        if asmAlignOf(ftype) > maxAlign: maxAlign = asmAlignOf(ftype)
+        maxAlign = max(maxAlign, max((if packed: 1 else: asmAlignOf(ftype)), fr.align))
         skip c
       else:
         error("union member must be an object branch or a field", c)
   skip n # advance past the whole (union …) node
 
   # Round up size to be a multiple of the union's alignment — a packed one has
-  # alignment 1, so it is exactly the widest member with no tail padding.
-  if packed: maxAlign = 1
+  # alignment 1 unless a member's `(align N)` raises it.
   let finalSize = alignTo(maxSize, maxAlign)
   result = Type(kind: UnionT, fields: flds, size: finalSize, align: maxAlign)
 

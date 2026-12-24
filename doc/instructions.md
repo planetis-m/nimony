@@ -106,7 +106,7 @@ and not as a table because `gen_instructions` reads *every* line beginning with
 | `(irq N S)`            | NifasmDecl                  | Cortex-M: one interrupt-table entry — slot number, then the handler symbol. Its address is baked with the Thumb bit, like every other code address on this target |
 | `(arch x64/arm64)`     | NifasmDecl                  | architecture pragma: `x64`, `linux_arm64`, `arm64`, `win_x64`, `win_arm64`, `cortex_m`, `riscv32` |
 | `(s)`                  | X64Flag                 | stack slot location tag |
-| `(align N)`            | NifasmExpr                  | stack-slot alignment annotation (child of `(s)`) |
+| `(align N)`            | NifasmExpr                  | alignment annotation: of a stack slot (child of `(s)`), or of a field (between the name and the type of a `(fld ...)`), where it raises the natural alignment, or the 1 of a `(packed)` body |
 | `(ssize)` / `(ssize N)` | NifasmExpr                 | stack size expression; the optional `N` adds N bytes at THIS site only (the prologue folds its 16-alignment pad in) |
 | `(csize)`              | NifasmExpr                  | call stack size expression |
 | `(dataload)`           | NifasmExpr                  | Cortex-M: flash address the `.data` initializer image is loaded from |

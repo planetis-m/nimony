@@ -430,8 +430,8 @@ type
     nr*: uint32
     flags*: uint32
     resv2*: uint64
-    data* {.align: 64.}: uint64
-    tags* {.align: 64.}: uint64
+    data*: uint64
+    tags*: uint64
 
   RsrcUpdate* = object
     offset*: uint32

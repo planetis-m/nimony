@@ -184,8 +184,9 @@ iterator fields*(c: Cursor): Cursor {.sideEffect.} =
 
 type
   Field* = object
-    ## One `(fld :Name FieldPragmas? Type)` entry.
+    ## One `(fld :Name (align N)? Type)` entry.
     name*: Cursor   ## the `SymbolDef`
+    align*: int     ## the `N` of `(align N)`, 0 without one
     typ*: Cursor    ## the type slot (after tolerating an optional pragmas slot)
 
 proc takeField*(c: var Cursor; atTypeStart: proc (c: Cursor): bool {.nimcall.}): Field =
@@ -197,6 +198,8 @@ proc takeField*(c: var Cursor; atTypeStart: proc (c: Cursor): bool {.nimcall.}):
   into c:
     result.name = c
     skip c
-    if not atTypeStart(c): skip c   # tolerate FieldPragmas
+    if not atTypeStart(c):          # tolerate FieldPragmas
+      if atTag(c, AlignTagId): result.align = int(intVal(sub(c)))
+      skip c
     result.typ = c
     skip c
