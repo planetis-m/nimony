@@ -989,6 +989,9 @@ proc semConvArg(c: var SemContext; dest: var TokenBuf; destType: Cursor; arg: It
       dest.addSubtree arg.n
     else:
       c.buildErr dest, info, "Only string literals and const strings can be converted to cstring. Use `toCString` for safe conversion."
+  elif isStringType(destBase) and srcBase.typeKind == CstringT:
+    # a `cstring` has no conversion to `string`, `$` copies its text
+    c.typeMismatch dest, info, arg.typ, destType
   elif (skipRangeBase(destBase).typeKind in IntegralTypes and
         skipRangeBase(srcBase).typeKind in IntegralTypes) or
      (destBase.isSomeStringType and srcBase.isSomeStringType) or
@@ -1495,7 +1498,7 @@ proc semDot(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[SemF
   let lhsOrig = it.n
   var lhsBuf = createTokenBuf(4)
   var lhs = Item(n: it.n, typ: c.types.autoType)
-  semExpr c, lhsBuf, lhs, {AllowModuleSym}
+  semExpr c, lhsBuf, lhs, {AllowModuleSym, KeepAmbiguous}
   it.n = lhs.n
   lhs.n = cursorAt(lhsBuf, 0)
   let fieldNameCursor = it.n
@@ -2278,7 +2281,7 @@ proc semExprSym(c: var SemContext; dest: var TokenBuf; it: var Item; s: Sym; sta
       dest.shrink identStart
       let ident = cursorAt(orig, 0)
       if s.name != SymId(0):
-        c.buildErr dest, ident.info, "undeclared identifier: " & pool.symString(s.name), ident
+        c.buildErr dest, ident.info, "undeclared identifier: " & pool.symBasename(s.name), ident
       else:
         let s = getIdent(ident)
         if s != StrId(0):
@@ -2320,6 +2323,8 @@ proc semExprSym(c: var SemContext; dest: var TokenBuf; it: var Item; s: Sym; sta
         dest.addSymUse(sym, info)
         semExprSym c, dest, it, fetchSym(c, sym), start, flags
         return
+      elif KeepAmbiguous in flags:
+        discard "the call around the operand resolves the choice"
       else:
         # the choice goes into the error, as the undeclared identifier above
         # does: an error next to it would be one child too many for whatever
@@ -2566,10 +2571,25 @@ proc semDotAsgn(c: var SemContext; dest: var TokenBuf; it: var Item; info: NifLi
     # XXX original compiler also checks if the call fails and tries a dotcall for the LHS
     it.typ = call.typ
 
+proc isVoidResult(c: var SemContext; n: Cursor): bool =
+  ## `n` is the `result` that a generic body declared for its return type `T`,
+  ## in an instance with `T = void` (see `processBodyStatements`).
+  let returnType = c.routine.returnType
+  result = n.isSymbol and n.symId == c.routine.resId and
+    classifyType(c, returnType) == VoidT
+
 proc semAsgn(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let info = it.n.info
   let asgnStart = it.n
   it.n = sub(it.n)
+  if isVoidResult(c, it.n):
+    # The checked generic body stores its value `x` as `result = x`. A `void`
+    # `x` is a statement.
+    inc it.n
+    semStmt c, dest, it.n, false
+    it.n = asgnStart; skip it.n
+    producesVoid c, dest, info, it.typ
+    return
   case it.n.exprKind
   of AtX:
     semSubscriptAsgn c, dest, it, info, asgnStart
@@ -4322,6 +4342,9 @@ proc semReturn(c: var SemContext; dest: var TokenBuf; it: var Item) =
           inc it.n # skips the dot
         else:
           takeTree dest, it.n
+      elif isVoidResult(c, it.n):
+        dest.addDotToken info
+        inc it.n
       else:
         var a = Item(n: it.n, typ: c.routine.returnType)
         # `return` within a template refers to the caller, so
@@ -7260,8 +7283,12 @@ proc semExpr*(c: var SemContext; dest: var TokenBuf; it: var Item; flags: set[Se
       semFailed c, dest, it
     of ParX:
       if sub(it.n).hasMore:
+        # the consumer of `(x)` resolves a choice as it does for `x`
+        let keep: set[SemFlag] =
+          if flags * {KeepChoices, KeepAmbiguous, KeepMagics} != {}: {KeepAmbiguous}
+          else: {}
         it.n.into:
-          semExpr c, dest, it
+          semExpr c, dest, it, keep
       else:
         # Nifler emits `()` in a type section as an empty `par`; as an
         # expression it is the empty tuple (a macro may take it as `untyped`)

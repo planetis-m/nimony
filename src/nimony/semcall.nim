@@ -1452,6 +1452,10 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
           let res = tryLoadSym(m[i].fn.sym)
           if res.status == LacksNothing:
             errorMsg.add " (declared in " & res.decl.info.infoToStr & ")"
+    elif cs.source == DotCall and cs.args[0].n.exprKind in {OchoiceX, CchoiceX}:
+      # no call picked a candidate, and the receiver has no type to name:
+      buildErr c, dest, cs.args[0].n.info, "ambiguous identifier", erroredN
+      return
     elif cs.source in {DotCall, DotAsgnCall} and cs.fnName != StrId(0):
       errorMsg = "undeclared field: '"
       if cs.fnName != StrId(0):
@@ -1605,7 +1609,7 @@ proc semCall(c: var SemContext; dest: var TokenBuf; it: var Item; flags: set[Sem
     var lhsBuf = createTokenBuf(4)
     let lhsOrig = cs.fn.n
     var lhs = Item(n: cs.fn.n, typ: c.types.autoType)
-    semExpr c, lhsBuf, lhs, {AllowModuleSym}
+    semExpr c, lhsBuf, lhs, {AllowModuleSym, KeepAmbiguous}
     cs.fn.n = lhs.n
     lhs.n = cursorAt(lhsBuf, 0)
     let fieldNameCursor = cs.fn.n

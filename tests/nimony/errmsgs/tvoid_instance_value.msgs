@@ -1,0 +1,4 @@
+tests/nimony/errmsgs/tvoid_instance_value.nim(7, 12) Trace: instantiation from here
+tests/nimony/errmsgs/tvoid_instance_value.nim(2, 22) Error: expression of type `int64` must be discarded
+tests/nimony/errmsgs/tvoid_instance_value.nim(8, 11) Trace: instantiation from here
+tests/nimony/errmsgs/tvoid_instance_value.nim(5, 7) Error: undeclared identifier: result
