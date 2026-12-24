@@ -1910,6 +1910,49 @@ proc memRowCountArg*(ops: seq[Cursor]; op: IntrinsicOp): Cursor =
   let nLoc = memLocOperands(op)
   result = if ops.len > nLoc: ops[nLoc] else: default(Cursor)
 
+type
+  MemRowForm* = enum
+    ## What a row without a loop is lowered to. `memRowForm` alone decides it; the
+    ## analyser reads off it which operands need an address (`memRowAddressed`), and
+    ## `emitMemInstr` of each back end selects its code by it.
+    mrNothing    ## no byte
+    mrWhole      ## `D = 0` or `D = S`, the assignment of the whole location
+    mrMask       ## some bytes of an integer variable: a mask if `D` is in a register;
+                 ## if it is in memory, the same as `mrMemory`
+    mrCompare    ## a compare of two values in registers
+    mrMemory     ## moves or compares of the bytes in memory
+
+proc constFold*(p: var Program; c: Cursor): (bool, int64)
+
+proc memRowForm*(p: var Program; ops: seq[Cursor]; op: IntrinsicOp;
+                 slot: AsmSlot): tuple[form: MemRowForm, size: int] =
+  ## The form and the byte count of a row whose first location has the type `slot`.
+  let countArg = memRowCountArg(ops, op)
+  var size = slot.size
+  if not cursorIsNil(countArg):
+    let (ok, v) = constFold(p, countArg)
+    assert ok, "arkham: a block-memory row's constant count did not fold"
+    size = int(v)
+  # Not a scalar wider than a register (a 64-bit value on a 32-bit target).
+  let scalar = slot.kind in {AInt, AUInt, AFloat} and slot.size in [1, 2, 4, 8] and
+               slot.size <= wordSize()
+  let form =
+    if size == 0: mrNothing
+    elif op == CmpMemOp:
+      if scalar and size <= slot.size: mrCompare else: mrMemory
+    elif size == slot.size and (scalar or (op == CopyMemOp and slot.kind == AMem)): mrWhole
+    elif scalar and not slot.isFloat and size < slot.size and
+         memRowLoc(ops[0]).kind == Symbol: mrMask
+    else: mrMemory
+  result = (form: form, size: size)
+
+proc memRowAddressed*(form: MemRowForm; op: IntrinsicOp): int =
+  ## The first location operand that must have an address, and so every one after it.
+  case form
+  of mrMemory: 0
+  of mrMask: 1                                  # `D` may stay in its register
+  of mrNothing, mrWhole, mrCompare: memLocOperands(op)
+
 proc memRowIsLoop*(instr: Cursor; op: IntrinsicOp): bool =
   ## A row whose byte count is a runtime value: lowered as a loop, a call point.
   let n = memRowCountArg(memRowOperands(instr), op)
