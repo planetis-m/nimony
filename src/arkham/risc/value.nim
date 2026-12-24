@@ -1847,10 +1847,13 @@ proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
   if dstAggr and isAggrCopySrc(rhs):                         # the ONE whole-aggregate copy path
     g.genAggrCopyStore(rhs, dst, aggrSize)
     return
-  if dstAggr and rhs.kind == TagLit and rhs.exprKind in {OconstrC, AconstrC} and
-     constrReadsDst(rhs, dst, ordered = constrIsOrdered(g.prog, rhs)):
+  if dstAggr and rhs.kind == TagLit and
+     ((dst.kind == InRegPair and rhs.exprKind in {OconstrC, AconstrC, CallC}) or
+      (rhs.exprKind in {OconstrC, AconstrC} and
+       constrReadsDst(rhs, dst, ordered = constrIsOrdered(g.prog, rhs)))):
     # A constructor that reads its own destination (`v = V(x: p, y: v.x / p)`):
-    # see the x64 twin. Build into an `aggtmp` slot, then copy it whole.
+    # see the x64 twin. A register pair has no address to build into either.
+    # Build into an `aggtmp` slot, then copy it whole.
     let pos = g.posOf(rhs)
     let home = g.lengSym(synth("aggtmp") & $pos & ".0")
     g.emTypedStackVar(home, g.getType(rhs))

@@ -1,0 +1,39 @@
+(.nif27)
+(.indexat 1290            )
+(stmts
+ (type :P.0 .
+  (object .
+   (fld :aP.0 . (i 64))
+   (fld :bP.0 . (i 64))))
+ (proc :exit.0
+  (params
+   (param :code.0 .
+    (i 32))).
+  (pragmas
+   (importc "exit"))
+  (stmts .))
+ (proc :mkP.0
+  (params (param :i.0 . (i 64))) P.0 .
+  (stmts (ret (oconstr P.0 (kv aP.0 (add (i 64) i.0 0)) (kv bP.0 (add (i 64) i.0 1))))))
+ (proc :swap.0
+  (params (param :p.0 . (i 64)) (param :x.0 . P.0) (param :q.0 . (i 64))) (i 64) .
+  (stmts
+   (asgn x.0 (oconstr P.0 (kv aP.0 (dot x.0 bP.0)) (kv bP.0 (dot x.0 aP.0))))
+   (ret (add (i 64) (add (i 64) (mul (i 64) (dot x.0 aP.0) 3) (dot x.0 bP.0)) (sub (i 64) p.0 q.0)))))
+ (proc :fromCall.0
+  (params (param :p.0 . (i 64)) (param :x.0 . P.0) (param :q.0 . (i 64))) (i 64) .
+  (stmts
+   (asgn x.0 (call mkP.0 (add (i 64) (dot x.0 bP.0) q.0)))
+   (ret (add (i 64) (add (i 64) (mul (i 64) (dot x.0 aP.0) 3) (dot x.0 bP.0)) p.0))))
+ (proc :main.0
+  (params) (i 32)
+  (pragmas (exportc "main"))
+  (stmts
+   (var :v0.0 . P.0 (call mkP.0 1))
+   (var :v1.0 . P.0 (call mkP.0 1))
+   (var :r0.0 . (i 64) (call swap.0 9 v0.0 4))
+   (if (elif (neq r0.0 12) (stmts (call exit.0 1))))
+   (var :r1.0 . (i 64) (call fromCall.0 9 v1.0 4))
+   (if (elif (neq r1.0 34) (stmts (call exit.0 2))))
+   (call exit.0 42)
+   (ret 0))))(.index)

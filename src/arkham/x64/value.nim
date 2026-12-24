@@ -2154,6 +2154,18 @@ proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
   if dstAggr and isAggrCopySrc(rhs):                     # the ONE whole-aggregate copy path
     g.genAggrCopyStore(rhs, dst, aggrSize)
     return
+  if dst.kind == InRegPair and rhs.kind == TagLit and
+     rhs.exprKind in {OconstrC, AconstrC, CallC}:
+    # A register pair has no address to build into: build the value in a fresh
+    # `pairtmp` slot, then load its words (`x = B2(a: x.b, b: x.a)` reads the old ones).
+    let home = g.lengSym(synth("pairtmp") & $cursorToPosition(g.buf[], rhs) & ".0")
+    let tcur = g.getType(rhs)
+    g.emTypedStackVar(home, tcur)
+    g.varType[home] = tcur.symId
+    g.genStore(rhs, namedStackLoc(home, g.exprSlot(rhs)))
+    for i in 0 ..< aggrWordCount(g.prog, tcur.symId):
+      g.ab.tree MovX64: (g.emReg pairWord(dst, i); g.emWordAtSlot(home, i * 8))
+    return
   if dstAggr and rhs.kind == TagLit and rhs.exprKind in {OconstrC, AconstrC} and
      constrReadsDst(rhs, dst, ordered = constrIsOrdered(g.prog, rhs)):
     # `v = V(x: p, y: v.x / p)`: the constructor is evaluated before the store,
