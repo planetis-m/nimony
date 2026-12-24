@@ -408,7 +408,7 @@ type
       ## call. `semmain.initProcSections` asks that when the module is checked
       ## and not `semLocal` at the declaration: a hook can be registered after
       ## the global, by a template that expands to it.
-    deferredCyclicImports*: seq[(string, SymId)] # (module suffix, module sym) for cyclic imports to resolve after phase1
+    deferredCyclicImports*: seq[(string, SymId, ImportFilter)] # (module suffix, module sym, filter) for cyclic imports to resolve after phase1
     cycleGroup*: HashSet[string]
       ## Module suffixes of this `{.cyclic.}` group, including this module.
       ## Any import of a member is deferred like an explicit `{.cyclic.}`

@@ -41,6 +41,11 @@ proc runJob(job, dir: string) =
     when defined(posix):
       discard posix.kill(posix.getpid(), SIGTERM)
     quit "FAILURE: signal job survived"
+  of "compile":
+    # Like a C compiler: writes the object and says what it read.
+    writeFile(dir / "k.d", readFile(dir / "rules"))
+    writeFile(dir / "k.o", "")
+    return
   of "groupA", "groupB":
     # Writes `x` and `y`; notes whether the other build's node ran meanwhile.
     let other = dir / (if job == "groupA": "groupB" else: "groupA") & ".started"
@@ -151,6 +156,36 @@ for scenario in ["serial", "parallel", "failure", "signal", "keepgoing"]:
       require(output.contains("total=2") and not fileExists(dir / "after"),
               "launched a job after a failure:\n" & output)
   echo "nifmake: ", scenario, " execution passed"
+
+for (scenario, rules) in [
+    ("depfile-mp", "k.o: \\\r\n k.c \\\r\n a\\ b.h\r\na\\ b.h:\r\n"), # `-MP`
+    ("depfile-rules", "k.o: k.c\nk.o: a\\ b.h\n")]:                  # one per file
+  # A depfile of several rules: only what follows their colons are files.
+  let dir = cache / scenario
+  if dirExists(dir): removeDir(dir)
+  createDir(dir)
+  writeFile(dir / "k.c", "")
+  writeFile(dir / "a b.h", "")
+  writeFile(dir / "rules", rules)
+  writeFile(dir / "build.nif", "(.nif27)\n(stmts\n(cmd :compile " &
+    nifString(getAppFilename()) & " \"--job:compile\" " & nifString("--dir:" & dir) &
+    ")\n(do compile (input \"k.c\") (output \"k.o\") (depfile \"k.d\")))\n")
+  proc build(state: string; jobs: int) =
+    let (output, code) = execCmdEx(absolutePath(bindir / "nifmake".addFileExt(ExeExt)).quoteShell &
+                                   " --report run build.nif", workingDir = dir)
+    require(code == 0 and output.contains("total=" & $jobs),
+            scenario & ", " & state & ": expected total=" & $jobs & ", got:\n" & output)
+    sleep 20 # a new mtime for the next edit
+  build "new", 1
+  build "unchanged", 0
+  writeFile(dir / "a b.h", "edited")
+  build "edited header", 1
+  build "after the edit", 0
+  removeFile(dir / "a b.h")
+  writeFile(dir / "rules", "k.o: k.c\n")
+  build "deleted header", 1
+  build "after the deletion", 0
+  echo "nifmake: ", scenario, " passed"
 
 block:
   # `--lock`: two builds whose nodes write the same files but list them in
