@@ -126,12 +126,6 @@ proc genProc(g: var CodeGen; info: ProcInfo) =
     g.noReturnProcs = noReturnProcs(g.prog)
     g.prog.memIntrinsics = memIntrinsicProcs(g.prog)
     g.cleanSigComputed = true
-  let an = analyseProc(g.buf[], info.decl,
-                       cleanCallees = g.cleanSigProcs,
-                       procIsClean = isCleanSigProc(g.prog, info.decl),
-                       noReturnCallees = g.noReturnProcs,
-                       memCallees = g.prog.memIntrinsics,
-                       facts = g.prog.facts)
   g.varType.clear()                           # reuse the backing storage across procs
   g.symType.clear()
   g.retAggrSym = NoTypeSym; g.retIndirect = false; g.retIsFloat = false
@@ -167,6 +161,12 @@ proc genProc(g: var CodeGen; info: ProcInfo) =
       skip pc                                      # pragmas
       if pc.stmtKind == StmtsS: g.recordSymTypes(pc)
       while pc.hasMore: skip pc                    # drain (body + any trailing)
+  let an = analyseProc(g.buf[], info.decl, g.typeCtx,
+                       cleanCallees = g.cleanSigProcs,
+                       procIsClean = isCleanSigProc(g.prog, info.decl),
+                       noReturnCallees = g.noReturnProcs,
+                       memCallees = g.prog.memIntrinsics,
+                       facts = g.prog.facts)
   if g.prog.strictLeng:                         # `--strict`, see `lengcheck`
     checkOperandTypes(g.typeCtx, info.decl)
   # The pre-pass allocates HOMES only (decl walk); every expression decision is

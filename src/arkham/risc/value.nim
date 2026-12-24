@@ -3730,13 +3730,11 @@ proc lowMask(n: int): int64 =
 
 proc emitMemInstr*(g: var CodeGen; c: Cursor; op: IntrinsicOp; dest: var Location) =
   ## A block-memory row: an instruction like any other, chosen from the operands'
-  ## TYPE and the byte count N — see the x86-64 twin. The byte-order compare of a
+  ## TYPE and the byte count N (`memRowForm`) — see the x86-64 twin. The byte-order compare of a
   ## scalar uses `rev` on AArch64 and a byte at a time elsewhere; a scalar wider
   ## than a register (a 64-bit value on a 32-bit target) takes the memory form.
   let ops = memRowOperands(c)
-  let countArg = memRowCountArg(ops, op)
-  let present = not cursorIsNil(countArg)
-  if present and not isConstCount(countArg):
+  if memRowIsLoop(c, op):
     # A runtime count: the inline loop a call to the importc'd C function of that
     # name gets (the `memIntrin` arm of `emitCall`) — the analyser records it as a
     # call point for that reason.
@@ -3759,24 +3757,18 @@ proc emitMemInstr*(g: var CodeGen; c: Cursor; op: IntrinsicOp; dest: var Locatio
   let l0 = memRowLoc(ops[0])
   let l1 = if memLocOperands(op) > 1: memRowLoc(ops[1]) else: l0
   let slot = g.exprSlot(l0)
-  var n = slot.size
-  if present:
-    let (ok, v) = g.tryConstFold(countArg)
-    assert ok, "arkham risc: a block-memory row's constant count did not fold"
-    n = int(v)
-  let scalar = slot.kind in {AInt, AUInt, AFloat} and slot.size in [1, 2, 4, 8] and
-               slot.size <= wordSize()
+  let (form, n) = memRowForm(g.prog, ops, op, slot)
   if op != CmpMemOp: dest = Location(kind: Undef)
-  if n == 0 and op != CmpMemOp: return
+  if form == mrNothing and op != CmpMemOp: return
   case op
   of ZeroMemOp:
     let d = g.memLvalDest(l0)
-    if scalar and n == slot.size:
+    if form == mrWhole:
       var lits = createTokenBuf(2, sharedPool = c.pool, sharedTags = c.tags)
       if slot.isFloat: lits.addFloatLit 0.0
       else: lits.addIntLit 0
       g.genStore(cursorAt(lits, 0), d)          # `D = 0`
-    elif scalar and n < slot.size and d.kind == InReg:
+    elif form == mrMask and d.kind == InReg:
       g.bridgeStep("a partial zero", bdTransient)
       let m = g.takeBridge()
       g.movImm(m, not lowMask(n))
@@ -3793,9 +3785,9 @@ proc emitMemInstr*(g: var CodeGen; c: Cursor; op: IntrinsicOp; dest: var Locatio
       g.dropBridge p
   of CopyMemOp:
     let d = g.memLvalDest(l0)
-    if n == slot.size and (scalar or slot.kind == AMem):
+    if form == mrWhole:
       g.genStore(l1, d)                         # `D = S`, the assignment
-    elif scalar and n < slot.size and d.kind == InReg:
+    elif form == mrMask and d.kind == InReg:
       g.bridgeStep("a partial copy", bdTwoInRegs)
       let t = g.takeBridge()
       var tv = regLoc(t, ScalarSlot)
@@ -3818,9 +3810,9 @@ proc emitMemInstr*(g: var CodeGen; c: Cursor; op: IntrinsicOp; dest: var Locatio
     let ta = g.takeMemTmp("a memory compare")
     let tb = g.takeMemTmp("a memory compare")
     let done = g.freshLabel()
-    if n == 0:
+    if form == mrNothing:
       g.movImm(ta, 0)                           # no byte differs
-    elif scalar and n <= slot.size:
+    elif form == mrCompare:
       for (t, v) in [(ta, l0), (tb, l1)]:
         if slot.isFloat:
           var fv = Location(kind: Undef, typ: slot)
