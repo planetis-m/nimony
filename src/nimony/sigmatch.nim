@@ -121,7 +121,7 @@ type
     varargsEndPosition*: int
     bundledVarargs*: bool
     slotLastArg: bool ## the argument is the last one of the varargs slot
-    varargsCount*: int ## the arguments the varargs slot took
+    varargsCount*: int ## the arguments the varargs slot takes; -1: not known yet
     varargsSlot*: FilledParam ## the varargs parameter and its first argument
     filled*: seq[FilledParam] ## one entry per tree in `args`
     varargsElem*: Cursor ## the element type of the typed varargs slot the
@@ -138,7 +138,7 @@ type
 proc createMatch*(context: ptr SemContext; expected: TypeCursor = default(Cursor)): Match =
   Match(context: context, expected: expected,
         args: initTokenBuf(), typeArgs: initTokenBuf(),
-        firstVarargPosition: -1, varargsEndPosition: -1)
+        firstVarargPosition: -1, varargsEndPosition: -1, varargsCount: -1)
 
 func error(m: var Match; k: MatchErrorKind; expected, got: Cursor)
 
@@ -3184,16 +3184,34 @@ proc isMatchForIs*(m: Match; formal: TypeCursor): bool =
   of IntLitMatch, IntConvMatch, ConvertibleMatch:
     return isTypeclassConstraint(formal)
 
-func varargsSlotEnd*(param: Cursor; i, argsLen: int): int =
+proc varargsSlotEnd*(m: Match; param: Cursor; i, argsLen: int): int =
   ## The varargs parameter at `param`, reached at argument `i`, takes
-  ## `args[i ..< result]`: the arguments the parameters after it leave over.
-  var after = param
-  skip after
-  var trailingParams = 0
-  while after.hasMore:
-    inc trailingParams
+  ## `args[i ..< result]`: the arguments the parameters after it leave over,
+  ## but at least one if those with a default can do without it.
+  if m.varargsCount >= 0:
+    result = i + m.varargsCount
+  else:
+    var after = param
     skip after
-  result = max(i, argsLen - trailingParams)
+    var trailing = 0
+    var required = 0
+    while after.hasMore:
+      inc trailing
+      if asLocal(after).val.isDotToken: inc required
+      skip after
+    result = max(argsLen - trailing, i + ord(argsLen - i > required))
+
+func leftToDefault*(param: Cursor; argsLeft: int): bool =
+  ## After a varargs slot the arguments fill the parameters from the right: with
+  ## fewer arguments than parameters left, `param` uses its default if it has one.
+  result = false
+  if not asLocal(param).val.isDotToken:
+    var p = param
+    var params = 0
+    while p.hasMore:
+      inc params
+      skip p
+    result = argsLeft < params
 
 proc sigmatchLoop(m: var Match; f: var Cursor; args: openArray[CallArg]) =
   var i = 0
@@ -3218,7 +3236,7 @@ proc sigmatchLoop(m: var Match; f: var Cursor; args: openArray[CallArg]) =
           m.error(InvalidMatch, ftyp, if i < args.len: args[i].typ else: ftyp)
           break
         slotSeen = true
-        slotEnd = varargsSlotEnd(f, i, args.len)
+        slotEnd = varargsSlotEnd(m, f, i, args.len)
         m.varargsCount = slotEnd - i
         m.varargsSlot = FilledParam(decl: decl, arg: m.pos)
         if m.firstVarargPosition < 0:
@@ -3231,7 +3249,9 @@ proc sigmatchLoop(m: var Match; f: var Cursor; args: openArray[CallArg]) =
         skip f
         continue
     m.filled.add FilledParam(decl: decl, arg: m.pos)
-    if args[i].n.isDotToken:
+    let useDefault = slotSeen and slotEnd < 0 and leftToDefault(decl, args.len - i)
+    if useDefault: m.insertedParam = true
+    if useDefault or args[i].n.isDotToken:
       # default parameter
       if not param.val.isDotToken:
         m.args.addDotToken(param.val.info)
@@ -3253,8 +3273,9 @@ proc sigmatchLoop(m: var Match; f: var Cursor; args: openArray[CallArg]) =
         else:
           m.error0 NotAConstantArg
           break
-    inc m.pos
-    inc i
+    if not useDefault:
+      inc m.pos
+      inc i
 
 
 iterator genericParams*(sym: SymId): tuple[symId: SymId, kind: SymKind, elemType: Cursor] {.sideEffect.} =
@@ -3289,10 +3310,14 @@ func collectDefaultValues(m: var Match; f: Cursor): seq[CallArg] =
   result = @[]
   while isParamLike(f.symKind):
     let param = asLocal(f)
-    if param.val.isDotToken: break
-    m.insertedParam = true
-    # add dot token
-    result.add CallArg(n: emptyNode(m.context[]), typ: m.context.types.autoType)
+    if param.typ.typeKind == VarargsT:
+      m.varargsCount = 0
+    elif param.val.isDotToken:
+      break
+    else:
+      m.insertedParam = true
+      # add dot token
+      result.add CallArg(n: emptyNode(m.context[]), typ: m.context.types.autoType)
     skip f
 
 proc notATypeArg(e: Cursor): bool =
@@ -3697,6 +3722,7 @@ proc orderArgs*(m: var Match; paramsCursor: Cursor; args: openArray[CallArg]): s
     inc ai
 
   result = newSeqOfCap[CallArg](args.len)
+  m.varargsCount = 0
   fi = 0
   while fi < params.len:
     ai = positions[fi]
@@ -3719,6 +3745,7 @@ proc orderArgs*(m: var Match; paramsCursor: Cursor; args: openArray[CallArg]): s
           inc arg.orig
           skip arg.orig
         result.add arg
+        if params.isVarargs[fi]: inc m.varargsCount
         if cont.len != 0 and cont[ai]:
           inc ai
           assert ai < args.len

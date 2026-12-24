@@ -142,3 +142,14 @@ template beforeView(xs: varargs[untyped]; r: openArray[int]) =
   echo r.len
 beforeView("p", "q", [5])
 beforeView("p", "q", r = [5, 6])
+
+# The body after a default is the last argument (llms#1238).
+template sect(xs: varargs[string]; sep = ", "; body: untyped) =
+  echo xs.len, sep
+  body
+sect("a"):
+  echo "body"
+sect("a", "-"):
+  echo "body"
+sect():
+  echo "body"
