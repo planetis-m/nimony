@@ -145,6 +145,11 @@ const
     # emits no frame for such a proc (nim-lang/nativenif#260).
   ]
 
+  NativeTestSkipMacos* = [
+    # Only the ELF object writer can store the address of an extern so far.
+    "tests/nimony/foreignnarrow/texternvalue"
+  ]
+
   NativeBlacklistLinuxX64* = [
     # The discovered suite's known failures (see `nativeSuiteDiscovers`): tests
     # that do not ask for C (`usesCBackend`) and still do not compile or run
@@ -197,7 +202,9 @@ const
     # AArch64: the upper bits of a narrow stack parameter come from C, undefined.
     "tests/nimony/foreignnarrow/tnarrowstack",
     # x86-64: C reads an object above 16 bytes from the stack, not through a pointer.
-    "tests/nimony/foreignnarrow/tbigobject"
+    "tests/nimony/foreignnarrow/tbigobject",
+    # The address of a C function, as a value and in static data.
+    "tests/nimony/foreignnarrow/texternvalue"
   ]
 
   NativeTestFiles* = [
@@ -463,6 +470,9 @@ proc nativeBlacklisted*(file: string): bool =
     if stem == f: return true
   when defined(windows):
     for f in NativeTestSkipWindows:
+      if stem == f: return true
+  when defined(macosx):
+    for f in NativeTestSkipMacos:
       if stem == f: return true
   when nativeSuiteDiscovers:
     for f in NativeBlacklistLinuxX64:

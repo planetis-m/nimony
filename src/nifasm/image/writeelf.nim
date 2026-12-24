@@ -76,6 +76,19 @@ proc rejectExternCall(name: string) {.noreturn.} =
        "executable cannot bind; link with the system linker (--emit-obj; " &
        "`nimony n -d:useLibc` on Linux)"
 
+proc rejectExternAddrs*(a: GenContext) =
+  ## Only `writeElfObject` can store the address of an extern; every other writer
+  ## would leave a wrong one.
+  template check(s: Symbol) =
+    if s.kind == skExtProc:
+      if a.target.format == ImageFormat.Elf: rejectExternCall(s.extName)
+      quit "nifasm: the address of the external symbol `" & s.extName &
+           "` is not supported on this target; wrap the call in a proc"
+  for (_, sym) in a.gvarSites: check sym
+  for it in a.bssSymInits: check it.sym
+  for it in a.rodataSymInits: check it.sym
+  for it in a.rodataRebases: check it.target
+
 proc rejectExternCalls(a: GenContext) =
   ## A static executable has no loader to bind an extern: a call to one (an
   ## `(extproc …)` that is not a syscall) needs the system linker, i.e. a

@@ -1905,7 +1905,12 @@ proc genInstX64(n: var Cursor; ctx: var GenContext) =
       if op.gvarSym != nil:
         # Global in .bss (a different segment): emit a placeholder RIP-relative lea
         # and record the site; writeElf patches the disp32 against the .bss vaddr.
-        let pos = x86.emitLeaRipPlaceholder(ctx.buf, dest)
+        # An extern's address is loaded from its GOT slot, as C code does.
+        let pos =
+          if op.gvarSym.kind == skExtProc:
+            x86.emitMovRipPlaceholder(ctx.buf, dest, 64, signed = false, isLoad = true)
+          else:
+            x86.emitLeaRipPlaceholder(ctx.buf, dest)
         ctx.gvarSites.add (pos, op.gvarSym)
       elif op.kind == okLabel:
         x86.emitLea(ctx.buf, dest, op.label)
