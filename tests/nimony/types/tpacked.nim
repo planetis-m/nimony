@@ -138,3 +138,63 @@ type
     j: int
 const cd = Derived(c: 'a', i: 1, j: 2)
 echo "base:    ", cd.c, cd.i, cd.j
+
+# A packed object with a `case` part: constants, locals and globals agree on
+# where a branch field is. The size of such a type is not asserted, only that
+# what follows it starts right behind it.
+type
+  Var1 {.packed.} = object
+    h: char
+    case k: uint8
+    of 0'u8:
+      c: char
+      x: int
+    of 1'u8:
+      y: int                       # a wide first field, at an odd offset
+    of 2'u8:
+      z: array[27, char]           # the widest, not a multiple of the alignment
+    else: discard
+    t: char
+  HoldsVar {.packed.} = object
+    v: Var1
+    t: char
+const cv = [Var1(h: 'h', k: 0'u8, c: 'c', x: 5, t: 't'),
+            Var1(h: 'i', k: 1'u8, y: 6, t: 'u')]
+let lv = Var1(h: 'h', k: 0'u8, c: 'c', x: 7, t: 'v')
+var gv = HoldsVar(v: cv[0], t: 'g')
+var ga = [cv[1], cv[0], cv[1]]
+assert cast[uint](addr gv.t) - cast[uint](addr gv) == uint(sizeof(Var1))
+assert cast[uint](addr ga[j]) - cast[uint](addr ga) == uint(2 * sizeof(Var1))
+echo "variant: ", cv[i - 1].c, cv[i - 1].x, cv[i - 1].t, " ",
+     cv[i].y, cv[i].t, " ", lv.x, lv.t
+proc variants(k: int) =
+  const local = Var1(h: 'h', k: 0'u8, c: 'c', x: 8, t: 'w')
+  var a = [cv[k], Var1(h: 'h', k: 1'u8, y: k, t: 'x')]
+  a[k - 1].t = 'z'
+  echo "locals:  ", local.x, local.t, " ", a[k].y, a[k].t, " ", a[k - 1].y, a[k - 1].t
+variants(1)
+
+# A pointer in such a branch. Apple's linker refuses a pointer at an unaligned
+# address in static data, so `pad` and the unpacked `Aligned` put `s` at a
+# multiple of 8, wherever the constant itself is.
+type
+  VarPtr {.packed.} = object
+    h: char
+    pad: array[6, char]
+    case k: bool
+    of true:
+      c: char
+      x: int
+      s: cstring
+    of false: discard
+  Aligned = object
+    n: int
+    v: VarPtr
+const cp = [Aligned(n: 1, v: VarPtr(h: 'h', k: true, c: 'c', x: 5, s: cstring"str")),
+            Aligned(n: 2, v: VarPtr(h: 'i', k: true, c: 'd', x: 6, s: cstring"two"))]
+let lp = Aligned(n: 3, v: VarPtr(h: 'h', k: true, c: 'e', x: 7, s: cstring"let"))
+proc pointers(k: int) =
+  const local = [Aligned(n: 4, v: VarPtr(h: 'h', k: true, c: 'f', x: 8, s: cstring"loc"))]
+  echo "cstring: ", cp[k - 1].v.c, cp[k - 1].v.x, cp[k - 1].v.s, " ", cp[k].v.x, cp[k].v.s, " ",
+       lp.v.c, lp.v.x, lp.v.s, " ", local[k - 1].v.x, local[k - 1].v.s
+pointers(1)

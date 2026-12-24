@@ -2091,12 +2091,12 @@ proc layoutObjBody(p: var Program; bodyc: Cursor; base: int;
     "arkham: object layout requires an object body, got " &
     toString(bodyc, includeLineInfo = false)
   var oc = bodyc
-  var off = base
+  var off = 0                                 # relative: `base` may be unaligned
   oc.into:
     if oc.kind == Symbol:                     # inherited base: its fields come
       layoutObjBody(p, resolveType(p, oc), base, res,        # first, at their base
                     typeSymIsPacked(p, oc.symId))
-      off = base + aggrByteSize(p, oc.symId)  # offsets (base sits at offset 0)
+      off = aggrByteSize(p, oc.symId)         # offsets (base sits at offset 0)
     skip oc                                   # base / inheritance slot
     while oc.hasMore:
       if oc.kind == TagLit and oc.typeKind == UnionT:
@@ -2106,6 +2106,8 @@ proc layoutObjBody(p: var Program; bodyc: Cursor; base: int;
         # this case the `(union …)` node fell into the `(fld …)` arm below and
         # `symName` asserted on its first child, an `(object …)` TagLit: any
         # variant type reaching the aggregate-ABI path killed arkham outright.
+        # `packed` places the union but does not reach into it: a branch is a
+        # struct of its own, laid out naturally, as in C.
         let (usz, ual) = unionSizeAlign(p, oc)
         off = align(off, (if packed: 1 else: ual))
         var u = oc
@@ -2113,7 +2115,7 @@ proc layoutObjBody(p: var Program; bodyc: Cursor; base: int;
           while u.hasMore:
             let br = unionBranchBody(u)
             if br.kind != DotToken:           # `.` ⇒ branch declares no fields
-              layoutObjBody(p, br, off, res, packed)
+              layoutObjBody(p, br, base + off, res)
             skip u
         off += usz
         skip oc
@@ -2127,7 +2129,7 @@ proc layoutObjBody(p: var Program; bodyc: Cursor; base: int;
           # This walk and `objSizeAlign`'s must agree or a field's address lands
           # outside its own object; both consult the same flag.
           off = align(off, (if packed: 1 else: fal))
-          res.add (name: fn, off: off, size: fsz)
+          res.add (name: fn, off: base + off, size: fsz)
           off += fsz
 
 proc objBodyHasUnion(p: var Program; bodyc: Cursor): bool =

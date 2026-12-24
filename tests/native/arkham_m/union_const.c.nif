@@ -1,0 +1,61 @@
+(.nif27)
+(stmts
+ (type :Arr5.0 .
+  (array
+   (u 8)5))
+ (type :U.0 .
+  (union
+   (fld :x.0 .
+    (u 8))
+   (fld :y.0 .
+    (i 32))
+   (fld :z.0 . Arr5.0)))
+ (type :H.0 .
+  (object .
+   (fld :u.0 . U.0)
+   (fld :t.0 .
+    (i 32))))
+ (gvar :g.0 . H.0
+  (oconstr H.0
+   (kv u.0
+    (oconstr U.0
+     (kv y.0 4000)))
+   (kv t.0 5)))
+ (gvar :h.0 . H.0
+  (oconstr H.0
+   (kv u.0
+    (oconstr U.0
+     (kv z.0
+      (aconstr Arr5.0 1 2 3 4 20))))
+   (kv t.0 7)))
+ (proc :exit.0
+  (params
+   (param :code.0 .
+    (i 32))).
+  (pragmas
+   (importc "exit"))
+  (stmts .))
+ (proc :main.0
+  (params)
+  (i 32)
+  (pragmas
+   (exportc "main"))
+  (stmts
+   (call exit.0
+    (add
+     (i 32)
+     (add
+      (i 32)
+      (div
+       (i 32)
+       (dot
+        (dot g.0 u.0 0)y.0 0)400)
+      (dot g.0 t.0 0))
+     (add
+      (i 32)
+      (conv
+       (i 32)
+       (at
+        (dot
+         (dot h.0 u.0 0)z.0 0)4))
+      (dot h.0 t.0 0)))))))
