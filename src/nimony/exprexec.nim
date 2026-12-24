@@ -110,27 +110,48 @@ proc instantiationTypevars(sym: SymId): Cursor =
         result = tv
 
 proc emitSymAsIdent(buf: var TokenBuf; sym: SymId; info: NifLineInfo;
-                    thisMod: string)
+                    s: SemContext)
 
-proc emitTreeAsIdents(buf: var TokenBuf; n: var Cursor; thisMod: string) =
+proc isSumTypeDiscriminator(n: Cursor): bool =
+  let typ = asLocal(n).typ
+  result = false
+  if typ.isSymbol:
+    let res = tryLoadSym(typ.symId)
+    result = res.status == LacksNothing and isAnumDecl(res.decl)
+
+proc splitSumType(s: SemContext; sym: SymId): Cursor =
+  ## The object of the sum type `type T = ref object` if `sym` is the `T.Obj`
+  ## that `semTypeSection` split off it, a nil cursor otherwise.
+  result = default(Cursor)
+  if s.refObjOwners.hasKey(sym):
+    let res = tryLoadSym(sym)
+    if res.status == LacksNothing and res.decl.symKind == TypeY:
+      let obj = asTypeDecl(res.decl).body
+      if obj.typeKind == ObjectT:
+        var n = sub(obj)
+        skip n # parent type
+        while n.hasMore and n.substructureKind != CaseU: skip n
+        if n.hasMore and isSumTypeDiscriminator(n.childCursor): result = obj
+
+proc emitTreeAsIdents(buf: var TokenBuf; n: var Cursor; s: SemContext) =
   ## Copies the subtree at `n`, rewriting every `Symbol` to an ident (or
   ## `(at ...)` form for instantiations) via `emitSymAsIdent`.
   case n.kind
   of Symbol:
-    emitSymAsIdent(buf, n.symId, n.info, thisMod)
+    emitSymAsIdent(buf, n.symId, n.info, s)
     inc n
   of TagLit:
     buf.addParLe(n.cursorTagId, n.info)
     n.into:
       while n.hasMore:
-        emitTreeAsIdents(buf, n, thisMod)
+        emitTreeAsIdents(buf, n, s)
     buf.addParRi()
   else:
     buf.addSubtree n
     inc n
 
 proc emitSymAsIdent(buf: var TokenBuf; sym: SymId; info: NifLineInfo;
-                    thisMod: string) =
+                    s: SemContext) =
   ## Strip an instantiated/non-instantiated Symbol to its basename Ident.
   ## For an instantiated Symbol, also emit the surrounding `(at <basename>
   ## <typeArgs>)` so the sub-compile can re-instantiate from the generic
@@ -163,29 +184,58 @@ proc emitSymAsIdent(buf: var TokenBuf; sym: SymId; info: NifLineInfo;
     var tv = typevars
     tv.into: # past `invok` tag
       # Origin sym → recurse (it may also be instantiated, e.g. nested generics).
-      emitSymAsIdent(buf, tv.symId, info, thisMod)
+      emitSymAsIdent(buf, tv.symId, info, s)
       inc tv
       # Type args: each arg is a subtree (may contain Symbols).
       while tv.hasMore:
         var argCur = tv
-        emitTreeAsIdents(buf, argCur, thisMod)
+        emitTreeAsIdents(buf, argCur, s)
         skip tv
     buf.addParRi()
     return
   let owner = pool.symModule(sym)
-  if owner.len > 0 and owner != thisMod:
+  if owner.len > 0 and owner != s.thisModuleSuffix:
     let res = tryLoadSym(sym)
     if res.status == LacksNothing and res.decl.symKind == TypeY:
       # Foreign type — keep as Symbol so visibility is bypassed.
       buf.addSymUse(sym, info)
       return
   var basename = pool.symBasename(sym)
+  if not cursorIsNil(splitSumType(s, sym)):
+    basename = "`" & basename # as `buildInnerObjDecl` enters it
   buf.addIdent(pool.strings.getOrIncl(basename), info)
 
-proc rewriteTreeToIdents(newDest: var TokenBuf; n: var Cursor; thisMod: string) =
+proc rewriteTreeToIdents(newDest: var TokenBuf; n: var Cursor; s: SemContext)
+
+proc rewriteTypeDecl(newDest: var TokenBuf; n: var Cursor; s: SemContext) =
+  ## A sum type becomes what the user wrote, its `anum` and split-off object
+  ## parts of it: the sub-compile synthesizes both again.
+  let decl = asTypeDecl(n)
+  var obj = default(Cursor)
+  if decl.body.typeKind in {RefT, PtrT}:
+    var inner = decl.body.childCursor
+    if inner.typeKind == InvokeT: inc inner
+    if inner.isSymbol: obj = splitSumType(s, inner.symId)
+  if isAnumDecl(n) or not cursorIsNil(splitSumType(s, decl.name.symId)):
+    skip n
+  else:
+    newDest.addParLe(n.cursorTagId, n.info)
+    n.into:
+      while n.hasMore:
+        if cursorIsNil(obj) or n.typeKind notin {RefT, PtrT}:
+          rewriteTreeToIdents(newDest, n, s)
+        else:
+          newDest.addParLe(n.cursorTagId, n.info)
+          var body = obj
+          rewriteTreeToIdents(newDest, body, s)
+          newDest.addParRi()
+          skip n
+    newDest.addParRi()
+
+proc rewriteTreeToIdents(newDest: var TokenBuf; n: var Cursor; s: SemContext) =
   case n.kind
   of Symbol:
-    emitSymAsIdent(newDest, n.symId, n.info, thisMod)
+    emitSymAsIdent(newDest, n.symId, n.info, s)
     inc n
   of SymbolDef:
     # SymbolDefs only appear at decl sites; always strip to basename
@@ -198,30 +248,41 @@ proc rewriteTreeToIdents(newDest: var TokenBuf; n: var Cursor; thisMod: string) 
       # eliminate the choice: keep only its first alternative, rewritten
       n.peekInto:
         if n.isSymbol:
-          emitSymAsIdent(newDest, n.symId, n.info, thisMod)
+          emitSymAsIdent(newDest, n.symId, n.info, s)
         else:
-          rewriteTreeToIdents(newDest, n, thisMod)
+          rewriteTreeToIdents(newDest, n, s)
     elif n.exprKind in {DotX, DdotX}:
       # The sub-compile runs under a synthesized module suffix, so a private
       # field's access token can no longer name a module the check would
       # recognise. Replace it with `AlreadyChecked`: this access was validated
       # before serialization and must stay accepted. The token follows the
       # object and the field, so a string literal object (`"ab".f`) stays.
-      newDest.addParLe(n.cursorTagId, n.info)
+      # An access without one gets it, too: a pattern has already guarded it if
+      # the field belongs to a sum type's branch.
+      let info = n.info
+      newDest.addParLe(n.cursorTagId, info)
       n.into:
-        rewriteTreeToIdents(newDest, n, thisMod)
+        rewriteTreeToIdents(newDest, n, s)
+        let checked = n.isSymbol
         while n.hasMore:
-          if n.isStringLit:
-            newDest.addStrLit(AlreadyChecked, n.info)
-            inc n
-          else:
-            rewriteTreeToIdents(newDest, n, thisMod)
+          if n.isStringLit: inc n
+          else: rewriteTreeToIdents(newDest, n, s)
+        if checked: newDest.addStrLit(AlreadyChecked, info)
       newDest.addParRi()
+    elif n.stmtKind == TypeS and n.childCursor.isSymbolDef:
+      rewriteTypeDecl(newDest, n, s)
+    elif n.symKind == FldY and isSumTypeDiscriminator(n):
+      # as written: the sub-compile synthesizes the `anum` again
+      newDest.addParLe(n.cursorTagId, n.info)
+      newDest.addEmpty3 n.info
+      newDest.addEmpty2 n.info
+      newDest.addParRi()
+      skip n
     else:
       newDest.addParLe(n.cursorTagId, n.info)
       n.into:
         while n.hasMore:
-          rewriteTreeToIdents(newDest, n, thisMod)
+          rewriteTreeToIdents(newDest, n, s)
       newDest.addParRi()
   else:
     newDest.addSubtree n
@@ -236,7 +297,7 @@ proc rewriteSymsToIdents*(c: var SynthesizeSerializerCtx) =
   ## This allows the compiled code to go through the full nimony pipeline.
   var newDest = createTokenBuf(c.dest.len)
   var n = beginRead(c.dest)
-  rewriteTreeToIdents(newDest, n, c.thisModuleSuffix)
+  rewriteTreeToIdents(newDest, n, c.semCtx[])
   c.dest = ensureMove newDest
 
 proc generateName(c: var SynthesizeSerializerCtx; key: string): string =
@@ -671,6 +732,11 @@ proc entryPoint(c: var SynthesizeSerializerCtx; orig: TypeCursor; arg: Cursor) =
     primitiveCall(c, "writeNifFloat", arg)
   of BoolT:
     primitiveCall(c, "writeNifBool", arg)
+  of AnumT:
+    # synthesized with its sum type, it has no name to declare a parameter with
+    var param = createTokenBuf(8)
+    param.addSubtree arg
+    unravelEnum(c, typ, param)
   else:
     let procId = requestProc(c, orig)
     c.dest.copyIntoKind CallS, c.info:
