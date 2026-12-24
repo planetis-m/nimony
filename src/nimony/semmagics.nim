@@ -25,7 +25,7 @@ include ".." / lib / compat2
 import ".." / lib / symparser
 import nimony_model, builtintypes, decls, asthelpers, programs, sigmatch,
   nifconfig, typeprops, semdata, sembasics, semchecks, derefs,
-  renderer, langmodes, semimport, typeallowed, semos
+  renderer, langmodes, semimport, typeallowed, semos, expreval
 
 # --- thin shims forwarding into the sem core via SemContext callbacks ---
 
@@ -134,6 +134,21 @@ proc isDeclaredInModule(c: var SemContext; dot: Cursor; found: var bool): bool =
   else:
     result = false
 
+proc isBoundDecl(c: var SemContext; n: Cursor): bool =
+  ## `n` was bound to a declaration when an `{.untyped.}` template was declared:
+  ## to a local of the template that the expansion has checked by now, or to a
+  ## symbol of another module. The scope at the expansion can see neither.
+  result = false
+  if n.isSymbol:
+    let owner = pool.symModule(n.symId)
+    result = knowsSym(n.symId) or (owner != "" and owner != c.thisModuleSuffix)
+  elif n.exprKind in {OchoiceX, CchoiceX}:
+    var it = n
+    it.into:
+      while it.hasMore:
+        if isBoundDecl(c, it): result = true
+        skip it
+
 proc semDeclared*(c: var SemContext; dest: var TokenBuf; it: var Item) =
   var info = NoLineInfo
   var orig = default(Cursor)
@@ -152,6 +167,10 @@ proc semDeclared*(c: var SemContext; dest: var TokenBuf; it: var Item) =
       skip it.n
     elif it.n.isTagLit and it.n.exprKind == DotX:
       valid = isDeclaredInModule(c, it.n, found)
+      skip it.n
+    elif isBoundDecl(c, it.n):
+      found = true
+      valid = true
       skip it.n
     else:
       nameId = takeIdent(it.n)
@@ -561,7 +580,7 @@ proc semEnumToStr*(c: var SemContext; dest: var TokenBuf; it: var Item) =
       var typ = x.typ.skipModifier
       if typ.typeKind == RangetypeT:
         inc typ # a subrange is rendered by its base enum's `$`
-      if typ.kind != Symbol:
+      if typ.kind != Symbol and not hasErrorSince(dest, beforeExpr):
         shrink dest, beforeExpr
         c.buildErr dest, info,
           "'$' is not available for type <" & typeToString(x.typ) & ">"
@@ -583,6 +602,9 @@ proc buildLowValue(c: var SemContext; dest: var TokenBuf; typ: Cursor; info: Nif
     of EnumT, HoleyEnumT, AnumT:
       # first field
       let edecl = asEnumDecl(decl.body)
+      if edecl.isUnchecked:
+        buildUncheckedTypeErr c, dest, info, typ
+        return
       var field = edecl.body
       inc field, SkipTag
       skip field, SkipType
@@ -677,6 +699,9 @@ proc buildHighValue(c: var SemContext; dest: var TokenBuf; typ: Cursor; info: Ni
     of EnumT, HoleyEnumT, AnumT:
       # last field
       let edecl = asEnumDecl(decl.body)
+      if edecl.isUnchecked:
+        buildUncheckedTypeErr c, dest, info, typ
+        return
       var field = edecl.body
       var lastField = field
       field.into:
@@ -905,15 +930,25 @@ proc semSizeof*(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let expected = it.typ
   let info = it.n.info
   var err = default(TypeError)
+  var typeStart = 0
   copyInto dest, it.n:
     # handle types
-    let typeStart = dest.len
+    typeStart = dest.len
     semLocalTypeImpl c, dest, it.n, InLocalDecl
     err = checkTypeAllowed(cursorAt(dest, typeStart), PosSizeof, ProcY)
   if not cursorIsNil(err.bad):
     # a type class, `void`, `var T`, ...: no size (nimony-bugs-llms#750)
     dest.shrink beforeExpr
     c.buildErr dest, info, err.msg
+  else:
+    let typ = typeToCursor(c, dest, typeStart)
+    if isUncheckedEnum(typ):
+      dest.shrink beforeExpr
+      if typ.isSymbol and typ.symId == c.ownEnumSize.sym:
+        dest.addIntLit c.ownEnumSize.size, info
+        c.ownEnumSize.readAt = info
+      else:
+        buildUncheckedTypeErr c, dest, info, typ
   it.typ = c.types.intType
   commonType c, dest, it, beforeExpr, expected
 
@@ -1126,10 +1161,15 @@ proc semIs*(c: var SemContext; dest: var TokenBuf; it: var Item) =
   skip rhsExpr
   var lhs = Item(typ: c.types.autoType)
   var rhs = default(TypeCursor)
+  var lhsErr = createTokenBuf(0)
   it.n.into:
     lhs.n = it.n
     semExpr c, dest, lhs
     it.n = lhs.n
+    if lhs.typ.typeKind == AutoT and hasErrorSince(dest, beforeExpr):
+      # `E.b is T` has no answer yet; a type that is an error matches nothing
+      let err = firstErrorSince(dest, beforeExpr)
+      if isUncheckedTypeErr(readonlyCursorAt(err, 0)): lhsErr = err
     if lhs.typ.typeKind == TypedescT:
       inc lhs.typ
 
@@ -1139,7 +1179,9 @@ proc semIs*(c: var SemContext; dest: var TokenBuf; it: var Item) =
     else:
       rhs = semLocalType(c, dest, it.n, InGenericConstraint) # a type class, as a constraint
   dest.shrink beforeExpr # delete LHS and RHS
-  if containsGenericParams(lhs.typ) or containsGenericParams(rhs):
+  if lhsErr.len > 0:
+    dest.add lhsErr
+  elif containsGenericParams(lhs.typ) or containsGenericParams(rhs):
     # Keep the unpreprocessed operand expressions so template/generic
     # instantiation can substitute formals and re-run `semIs`. Defer whenever
     # `inGeneric > 0` too: in template bodies operands can still be `untyped`,

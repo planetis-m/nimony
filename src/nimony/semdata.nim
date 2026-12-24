@@ -150,6 +150,13 @@ type
     requestFrom*: seq[NifLineInfo]
     depth*: int ## generic routine instantiation nesting; see `MaxInstantiationDepth`
 
+  OwnEnumSize* = object
+    ## `sizeof(E)` in a field value of the enum `E` itself: `size` is assumed,
+    ## and `semEnumType` checks it against the size the finished enum has.
+    sym*: SymId
+    size*: int
+    readAt*: NifLineInfo ## a place that used `size`
+
   ProcInstance* = object
     targetSym*: SymId
     procType*: TypeCursor
@@ -265,6 +272,7 @@ type
     types*: BuiltinTypes
     typeMem*: Table[string, TokenBuf]
     instantiatedTypes*: Table[string, SymId]
+    ownEnumSize*: OwnEnumSize
     typesInProgress*: seq[SymId]
       ## Type declarations and inlined aliases whose bodies are being semchecked;
       ## reaching one of them again through aliases is an illegal recursion.

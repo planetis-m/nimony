@@ -1,0 +1,1 @@
+const shadowedSize* = 2

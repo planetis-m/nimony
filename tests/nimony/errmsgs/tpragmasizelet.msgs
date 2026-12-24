@@ -1,0 +1,4 @@
+tests/nimony/errmsgs/tpragmasizelet.nim(3, 16) Error: cannot evaluate at compile time: inferred
+tests/nimony/errmsgs/tpragmasizelet.nim(6, 16) Error: cannot evaluate at compile time: withType
+tests/nimony/errmsgs/tpragmasizelet.nim(9, 11) Error: cannot evaluate at compile time: changing
+tests/nimony/errmsgs/tpragmasizelet.nim(11, 16) Error: undeclared identifier: later

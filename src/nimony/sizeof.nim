@@ -88,8 +88,15 @@ proc getSizeObject(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; ite
       var cCase = createSizeofValue(c.strict)
       n.into CaseU:
         # selector
-        let field = takeLocal(n, SkipFinalParRi)
-        getSize c, cache, field.typ, ptrSize
+        if n.isDotToken:
+          c.overflow = true # a sum type that is not checked yet
+        else:
+          let field = takeLocal(n, SkipFinalParRi)
+          getSize c, cache, field.typ, ptrSize
+        if c.overflow:
+          # no size without the selector's, and an unchecked branch need not
+          # be a `(stmts ...)`
+          while n.hasMore: skip n
         while n.hasMore:
           case n.substructureKind
           of OfU:
@@ -176,23 +183,11 @@ proc getSize(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; n: Cursor
     getSize c, cache, n.childCursor, ptrSize
   of EnumT, HoleyEnumT, AnumT:
     let base = n.childCursor
-    if not base.isDotToken:
+    if base.isDotToken:
+      c.overflow = true # its fields are not checked yet
+    else:
       # sem chose it from the `size` pragma or the field values
       getSize c, cache, base, ptrSize
-    else:
-      # an enum declared later in the type section: not checked yet
-      let b = enumBounds(n)
-      if b.lo < 0:
-        update c, 4, 4 # always int32
-      else:
-        if b.hi < (1 shl 8):
-          update c, 1, 1
-        elif b.hi < (1 shl 16):
-          update c, 2, 2
-        elif b.hi < (1'i64 shl 32):
-          update c, 4, 4
-        else:
-          update c, 8, 8
   of ObjectT:
     if c.strict or (IncompleteStructP in pragmas.pragmas):
       # mark as invalid as we pretend to not to know the alignment the backend ends up using etc.

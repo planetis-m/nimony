@@ -1331,8 +1331,10 @@ proc mustBeCalled(c: var SemContext; dest: var TokenBuf; info: NifLineInfo;
 proc semExprSym(c: var SemContext; dest: var TokenBuf; it: var Item; s: Sym; start: int;
                 flags: set[SemFlag]; nearestIsUnique = false)
 
-proc findEnumField(decl: EnumDecl; name: StrId): SymId =
-  result = SymId(0)
+proc findEnumField(decl: EnumDecl; name: StrId): Cursor =
+  ## The name of the field `name`: a symbol, or still an identifier if `decl`
+  ## is unchecked. `default(Cursor)` if there is none.
+  result = default(Cursor)
   var f = decl.body
   f.into:
     skip f, SkipType
@@ -1340,11 +1342,8 @@ proc findEnumField(decl: EnumDecl; name: StrId): SymId =
       skip f, AnyType
     while f.hasMore:
       let field = takeLocal(f, SkipFinalParRi)
-      let symId = field.name.symId
-      let basename = pool.symBasename(symId)
-      let strId = pool.strings.getOrIncl(basename)
-      if name == strId:
-        return symId
+      if name == getIdent(field.name):
+        return field.name
 
 proc tryBuiltinDot(c: var SemContext; dest: var TokenBuf; it: var Item; lhs: Item; fieldName: StrId;
                    info: NifLineInfo; flags: set[SemFlag];
@@ -1466,9 +1465,19 @@ proc tryBuiltinDot(c: var SemContext; dest: var TokenBuf; it: var Item; lhs: Ite
           tval = decl.body
       # A qualified enum field `Foo.Bar`, or a sum type's branch `T.Branch`,
       # which a call turns into `T`'s constructor:
-      let field =
-        if tval.typeKind in {EnumT, OnumT, AnumT}: findEnumField(asEnumDecl(tval), fieldName)
-        else: findSumTypeBranch(t.childCursor, fieldName)
+      var field = SymId(0)
+      if tval.typeKind in {EnumT, OnumT, AnumT}:
+        let fieldDef = findEnumField(asEnumDecl(tval), fieldName)
+        if not cursorIsNil(fieldDef):
+          if fieldDef.isSymbolDef:
+            field = fieldDef.symId
+          else:
+            dest.shrink exprStart
+            buildUncheckedTypeErr c, dest, info, t.childCursor
+            it.typ = t.childCursor # known without a value: `typeof(E.b)`
+            return InvalidDot
+      else:
+        field = findSumTypeBranch(t.childCursor, fieldName)
       if field != SymId(0):
         result = MatchedDotSym
         recordSymUses c, lhs.n # `Foo` in `Foo.Bar` vanishes; idetools need it
@@ -2281,7 +2290,11 @@ proc semExprSym(c: var SemContext; dest: var TokenBuf; it: var Item; s: Sym; sta
         c.buildErr dest, ident.info, "undeclared identifier: " & pool.symString(s.name), ident
       else:
         let s = getIdent(ident)
-        if s != StrId(0):
+        if s != StrId(0) and c.phase == SemcheckBodies and c.deferredLocals.hasKey(s):
+          # a constant expression of the signature phase reads a module-level
+          # let/var that has no type before the body phase
+          c.buildErr dest, ident.info, "cannot evaluate at compile time: " & pool.strings[s], ident
+        elif s != StrId(0):
           c.buildErr dest, ident.info, "undeclared identifier: " & pool.strings[s], ident
         else:
           c.buildErr dest, ident.info, "undeclared identifier", ident
@@ -3191,6 +3204,9 @@ proc checkExhaustiveness(c: var SemContext; dest: var TokenBuf; info: NifLineInf
   if typ.typeKind in {EnumT, HoleyEnumT, AnumT}:
     # check if all values are handled:
     let edecl = asEnumDecl(typ)
+    if edecl.isUnchecked:
+      buildUncheckedTypeErr c, dest, info, selectorType
+      return
     var field = edecl.body
     var missing = ""
     field.into:
@@ -3280,7 +3296,8 @@ proc findSumTypeBranch(sumType: TypeCursor; name: StrId): SymId =
   if sumInfo.valid and sumInfo.discrimType.isSymbol:
     let anum = getTypeSection(sumInfo.discrimType.symId)
     if anum.kind == TypeY and anum.body.typeKind == AnumT:
-      result = findEnumField(asEnumDecl(anum.body), name)
+      let branch = findEnumField(asEnumDecl(anum.body), name)
+      if not cursorIsNil(branch): result = branch.symId
 
 type
   SumTypeBranchField = object
