@@ -436,8 +436,8 @@ proc arkhamWinTraceTableTests() =
 
 proc arkhamWinStdcallTests() =
   ## The OTHER Win64 boundary: a `{.stdcall.}` proc DEFINITION, which the OS calls
-  ## INTO. `isForeignAbiProctype` had long marshalled a call OUT through a stdcall
-  ## proctype the Windows way; the definition it points at was still generated with
+  ## INTO. A call OUT through a stdcall proctype had long been marshalled the
+  ## Windows way (`cConvMachine`); the definition it points at was still generated with
   ## arkham's own SysV arrival registers, so a callback read its first argument
   ## from rdi while Windows had put it in rcx. Nothing diagnosed it — a proc
   ## definition and a proctype are different nodes, and only the latter was asked.

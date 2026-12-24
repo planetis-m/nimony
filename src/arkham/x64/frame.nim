@@ -232,7 +232,7 @@ proc emitSysvExtprocDecl*(g: var CodeGen; asmName: SymId; extName: string; decl:
     g.ab.tree ExtprocD:
       g.ab.symDef asmName
       g.ab.str extName
-      let paramRegs = g.emitParamsAndResult(c, byRef = false, x64Machine, tail)
+      let paramRegs = g.emitParamsAndResult(c, byRef = false, sysvCOf(x64Machine), tail)
       g.emitAbiClobber(paramRegs)
     while c.hasMore: skip c                       # drain the importc decl's pragmas + body
 

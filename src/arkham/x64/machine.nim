@@ -217,6 +217,12 @@ let
     intCallerSavedSet: {RAX, RDI, RSI, RDX, RCX, R8, R9, R10, R11},
     convClobbersGpr: @x64ClobbersGpr)
 
+proc sysvCOf*(md: MachineDesc): MachineDesc =
+  ## `md` with the convention C code uses on SysV. It is arkham's own but for an
+  ## aggregate argument above 16 bytes (`bigAggrOnStack`).
+  result = md
+  result.bigAggrOnStack = true
+
 proc win64EntryOf*(md: MachineDesc): MachineDesc =
   ## `md` with WINDOWS' incoming argument registers — the machine a `stdcall` proc
   ## DEFINITION receives its parameters under (`isWin64AbiProc`).
