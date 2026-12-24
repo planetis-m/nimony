@@ -1211,9 +1211,9 @@ proc findObjFieldAux(c: var SemContext; t: Cursor; name: StrId; bindings: Table[
       # maybe error
       result = ObjField(level: -1)
 
-proc visibilityModule(c: SemContext; info: NifLineInfo): string =
-  ## The module the code at `info` was written in — what private field
-  ## visibility is judged against.
+proc visibilityModule(c: SemContext; info: NifLineInfo; owner: SymId): string =
+  ## The module the code at `info` was written in — what the visibility of a
+  ## private field of `owner` is judged against.
   ##
   ## Inside an expansion the tree mixes two provenances: the expanded routine's
   ## body (which came from `frame.file`) and the call-site arguments
@@ -1227,14 +1227,19 @@ proc visibilityModule(c: SemContext; info: NifLineInfo): string =
   ## expansion's tokens would stop matching the owner's raw id. Only then is
   ## the comparison lifted to the *real* file (see `comesfrom`), which costs a
   ## string compare per frame and is why the id path stays.
+  ##
+  ## A routine that a template declares belongs to the calling module, its code
+  ## to the template's: it may use the private fields of both. So a routine's
+  ## frame that is not `owner`'s module does not end the walk.
   result = c.thisModuleSuffix
   if c.visOwner.len > 0 and info.file.isValid:
+    let ownerModule = pool.symModule(owner)
     if not c.g.config.inlineFrames:
       var i = c.visOwner.len - 1
       while i >= 0:
         if c.visOwner[i].file == info.file.uint32:
           result = c.visOwner[i].module
-          break
+          if result == ownerModule or not c.visOwner[i].isDecl: break
         dec i
     else:
       let infoFile = realFile(pool.filenames[info.file])
@@ -1243,7 +1248,7 @@ proc visibilityModule(c: SemContext; info: NifLineInfo): string =
         let ownerId = FileId(c.visOwner[i].file)
         if ownerId.isValid and realFile(pool.filenames[ownerId]) == infoFile:
           result = c.visOwner[i].module
-          break
+          if result == ownerModule or not c.visOwner[i].isDecl: break
         dec i
 
 proc findObjFieldConsiderVis(c: var SemContext; decl: TypeDecl; name: StrId;
@@ -1283,7 +1288,7 @@ proc findObjFieldConsiderVis(c: var SemContext; decl: TypeDecl; name: StrId;
           # the first time at a call site that cannot see the field (#1988).
           let visMod =
             if tokenModule.len > 0: tokenModule
-            else: visibilityModule(c, info)
+            else: visibilityModule(c, info, owner)
           let ownerModule = pool.symModule(owner)
           visible = ownerModule == "" or ownerModule == visMod
       if not visible:
@@ -1425,7 +1430,7 @@ proc tryBuiltinDot(c: var SemContext; dest: var TokenBuf; it: var Item; lhs: Ite
                   # every instance declares its own copy of the type, in its own
                   # module: the originating module is not comparable there
                   AlreadyChecked
-                else: visibilityModule(c, info)
+                else: visibilityModule(c, info, field.rootOwner)
               dest.addStrLit(token, info)
             it.typ = field.typ # will be fit later with commonType
             it.kind = FldY
