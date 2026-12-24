@@ -1010,6 +1010,22 @@ proc intrinsicSignatureError*(c: var SemContext; dest: var TokenBuf;
                  "instruction's destination"
   endRead n
 
+proc varargsSignatureError*(dest: var TokenBuf; paramsAt: int): string =
+  ## The message for a `varargs` parameter that cannot work, or "": no call fills
+  ## two.
+  result = ""
+  var n = cursorAt(dest, paramsAt)
+  if n.substructureKind == ParamsU:
+    var slots = 0
+    var p = sub(n)
+    while p.hasMore:
+      let typ = takeLocal(p, SkipFinalParRi).typ
+      if typ.typeKind == VarargsT:
+        inc slots
+    if slots > 1:
+      result = "only one parameter can be `varargs`"
+  endRead n
+
 proc interruptSignatureError*(dest: var TokenBuf; paramsAt: int): string =
   ## The mismatch message for `{.interrupt: "…".}`, or "" when the declaration
   ## is the shape a handler must have. Read through cursors only and emitted by

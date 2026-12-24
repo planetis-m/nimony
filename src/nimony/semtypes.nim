@@ -1441,6 +1441,11 @@ proc semLocalTypeImpl*(c: var SemContext; dest: var TokenBuf; n: var Cursor;
       if varargsIter:
         dest.shrink typeStart
         c.buildErr dest, crucial.hasVarargs, "`varargs` pragma is only allowed on procs, proc types and templates"
+      else:
+        let err = varargsSignatureError(dest, beforeParams)
+        if err.len > 0:
+          dest.shrink typeStart
+          c.buildErr dest, info, err
     of InvokeT:
       semInvoke c, dest, n, context
     of PluginCallT:
