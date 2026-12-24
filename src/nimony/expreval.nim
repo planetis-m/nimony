@@ -1261,8 +1261,9 @@ proc evalImpl(c: var EvalContext; n: var Cursor): Cursor =
         if isNaN(x) or isNaN(lo): cannotEval nOrig
         elif x < lo or getConstOrdinalValue(bound) < x: error "value out of range: " & asNimCode(nOrig), nOrig.info
         else: result = val
-      elif targetType.typeKind == TupleT:
-        # tuple types are structural: `annotateConstantType` gives the value the target's field types
+      elif targetType.typeKind in {TupleT, ArrayT, SetT, ObjectT}:
+        # the value keeps its shape (`string` and `seq` are objects):
+        # `annotateConstantType` gives it the target's type
         result = val
       elif isDistinct:
         # a distinct of a type without a conversion here keeps the operand
