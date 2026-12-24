@@ -2290,7 +2290,11 @@ proc semExprSym(c: var SemContext; dest: var TokenBuf; it: var Item; s: Sym; sta
         c.buildErr dest, ident.info, "undeclared identifier: " & pool.symString(s.name), ident
       else:
         let s = getIdent(ident)
-        if s != StrId(0):
+        if s != StrId(0) and c.phase == SemcheckBodies and c.deferredLocals.hasKey(s):
+          # a constant expression of the signature phase reads a module-level
+          # let/var that has no type before the body phase
+          c.buildErr dest, ident.info, "cannot evaluate at compile time: " & pool.strings[s], ident
+        elif s != StrId(0):
           c.buildErr dest, ident.info, "undeclared identifier: " & pool.strings[s], ident
         else:
           c.buildErr dest, ident.info, "undeclared identifier", ident
