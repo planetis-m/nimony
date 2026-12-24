@@ -89,6 +89,11 @@ type
       ## `using`, or in a proc literal or proc type. Without the feature these
       ## are errors (v2 implies it).
 
+func featureName*(f: Feature): string =
+  ## The name `parseFeatures` knows `f` by.
+  let s = $f
+  result = s.substr(0, s.len - len("Feature") - 1)
+
 func normalizeFeatureName(s: string): string =
   result = newStringOfCap(s.len)
   for ch in s:

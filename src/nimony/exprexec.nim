@@ -13,7 +13,7 @@ from std / os import `/`
 import std / [assertions, sets, tables, hashes, syncio]
 import ".." / models / tags
 import nimony_model, decls, programs, xints, semdata, renderer, builtintypes, typeprops,
-  typenav, typekeys, expreval, semos, derefs, sembasics
+  typenav, typekeys, expreval, semos, derefs, sembasics, features
 import ".." / lib / symparser
 
 const
@@ -885,6 +885,12 @@ proc executeExpr*(s: var SemContext; expr: Cursor; expectedType: TypeCursor;
     # buffer-level `add` keeps the seals intact; a token-by-token `add`
     # loop would push open tags whose closes are elided under vpr:
     c.dest.add s.importSnippets
+
+  # the bodies in the program mean what they mean in the module:
+  for f in s.features:
+    c.dest.copyIntoKind PragmasS, info:
+      c.dest.copyIntoKind FeatureP, info:
+        c.dest.addStrLit featureName(f), info
 
   c.dest.copyIntoKind CallS, info:
     c.dest.addSymUse pool.symId("setup.0." & writeNifModuleSuffix), info
