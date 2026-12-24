@@ -3649,6 +3649,11 @@ proc cmpMatches*(a, b: Match; preferIterators = false): DisambiguationResult =
       # Fewer converted arguments win a tie (nimony-bugs-llms#331).
       if a.convertedArgs < b.convertedArgs: result = FirstWins
       elif a.convertedArgs > b.convertedArgs: result = SecondWins
+      elif a.convertedArgs == 0:
+        # `p(1)`: a parameter of its own beats a place in a `varargs` slot
+        let diff = max(a.varargsCount, 0) - max(b.varargsCount, 0)
+        if diff < 0: result = FirstWins
+        elif diff > 0: result = SecondWins
 
 type
   ParamsInfo = object
