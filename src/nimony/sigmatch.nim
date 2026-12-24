@@ -3003,9 +3003,8 @@ proc varargsMatch(m: var Match; f: var Cursor; arg: CallArg) =
   #     preserving the raw pre-sem AST for template bodies.
   #   * the arg is already an `openArray[T]` — it occupies the whole
   #     varargs slot, including when forwarded from another routine
-  # The `varargs[T, conv]` converter form is still handled by the
-  # converter-retry path in `resolveOverloads` — it kicks in only when
-  # the direct element match below has set `m.err`
+  # The `conv` of a `varargs[T, conv]` is applied by `resolveOverloads`: to
+  # the elements of the winner, or in the converter retry.
   if m.bundledVarargs:
     m.error(InvalidMatch, f, arg.typ)
     return
