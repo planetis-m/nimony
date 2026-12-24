@@ -49,6 +49,17 @@ share: Nimony's objects of `.compile`d files live in a cross-project cache,
 and without it two builds compiling the same object at once write into the
 same file, and a third one may link a half-written object.
 
+`--rerun` does not force an `(atomic)` node: builds with other options share
+its outputs, so their names must encode the command that made them. `--force`
+does force it.
+
+### `(depfile "x.d")`
+
+`(depfile "x.d")` in a `(do ...)` block adds an output in which the command
+lists the files it read, in make syntax (`-MD -MF` of gcc and clang). Those
+files are inputs of the node too: it runs again when one is newer than its
+oldest output or missing. Nimony's C compiler nodes use it for headers.
+
 ## Scheduling
 
 A parallel run is scheduled by dataflow: a node starts as soon as *its own*

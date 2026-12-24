@@ -942,6 +942,7 @@ proc operandBits(c: var EvalContext; n: Cursor): int =
       result = typeBits(toTypeImpl(asLocal(res.decl).typ), c.bits)
   else:
     var types = createTypeCache(c.bits)
+    types.openScope() # for the locals the operand declares
     result = typeBits(toTypeImpl(getType(types, n)), c.bits)
 
 proc evalCast(c: var EvalContext; typ, val, opnd, nOrig: Cursor): Cursor =
