@@ -931,6 +931,12 @@ proc typeBits(typ: Cursor; bits: int): int =
       result = int(b.intVal)
       if result <= 0: result = bits
 
+proc exprType(c: EvalContext; n: Cursor): Cursor =
+  ## The type of `n` before evaluation.
+  var types = createTypeCache(c.bits)
+  types.openScope() # for the locals `n` declares
+  result = skipModifier(getType(types, n))
+
 proc operandBits(c: var EvalContext; n: Cursor): int =
   ## The bit width of the cast operand `n` before evaluation, from its type, or
   ## -1. The evaluated value has lost it: `0.25'f32` and `0.25` evaluate alike,
@@ -941,9 +947,7 @@ proc operandBits(c: var EvalContext; n: Cursor): int =
     if res.status == LacksNothing and res.decl.symKind in {ConstY, LetY, VarY, GletY, GvarY, EfldY}:
       result = typeBits(toTypeImpl(asLocal(res.decl).typ), c.bits)
   else:
-    var types = createTypeCache(c.bits)
-    types.openScope() # for the locals the operand declares
-    result = typeBits(toTypeImpl(getType(types, n)), c.bits)
+    result = typeBits(toTypeImpl(exprType(c, n)), c.bits)
 
 proc evalCast(c: var EvalContext; typ, val, opnd, nOrig: Cursor): Cursor =
   ## `opnd` is the operand before evaluation: a cast is a bit reinterpretation,
@@ -1562,14 +1566,18 @@ proc evalImpl(c: var EvalContext; n: var Cursor): Cursor =
         #   `const x: T = block: ...; var ...; for ...; expr`
         # cannot be folded by the in-process evaluator. Forward the whole
         # expression to a sub-compile via `executeExpr`, which builds a tiny
-        # wrapper program that runs the block and serialises its result.
+        # wrapper program that runs the block and serialises its result. The
+        # expression can be an operand (`float(if a: 1 else: 2)`), so its own
+        # type counts, not `expectedType`, which is the whole constant's.
         let info = n.info
         var resultBuf = createTokenBuf(12)
         let exprStart = n
-        let errMsg = c.c.executeExpr(c.c[], exprStart, skipModifier(c.expectedType), resultBuf, info)
+        let errMsg = c.c.executeExpr(c.c[], exprStart, exprType(c, exprStart), resultBuf, info)
         skip n
         if errMsg.len == 0:
-          result = cursorAt(resultBuf, 0)
+          # a range or distinct value arrives as a `conv`, an enum value as a field
+          var value = cursorAt(resultBuf, 0)
+          result = eval(c, value)
         else:
           result = c.error("cannot evaluate expression at compile time: " &
             asNimCode(exprStart) & "\n\n" & errMsg, info)
