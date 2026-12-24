@@ -1,0 +1,52 @@
+(.nif27)
+(stmts
+ (type :W.0 .
+  (object .
+   (fld :a.0 .
+    (u 8))
+   (fld :b.0
+    (pragmas
+     (align 16))
+    (u 8))))
+ (type :O.0 .
+  (object .
+   (fld :h.0 .
+    (u 8))
+   (fld :w.0 . W.0)
+   (fld :t.0 .
+    (i 32))))
+ (gvar :g.0 . O.0
+  (oconstr O.0
+   (kv h.0 1)
+   (kv w.0
+    (oconstr W.0
+     (kv a.0 2)
+     (kv b.0 3)))
+   (kv t.0 4)))
+ (proc :exit.0
+  (params
+   (param :code.0 .
+    (i 32))).
+  (pragmas
+   (importc "exit"))
+  (stmts .))
+ (proc :main.0
+  (params)
+  (i 32)
+  (pragmas
+   (exportc "main"))
+  (stmts
+   (var :o.0 . O.0 g.0)
+   (var :r.0 .
+    (i 32)
+    (add
+     (i 32)
+     (sizeof O.0)
+     (add
+      (i 32)
+      (conv
+       (i 32)
+       (dot
+        (dot o.0 w.0 0)b.0 0))
+      (dot o.0 t.0 0))))
+   (call exit.0 r.0))))

@@ -1447,6 +1447,20 @@ proc unionBranchBody*(c: Cursor): Cursor =
 
 proc typeSizeAlign*(p: var Program; c: Cursor): (int, int)
 
+proc declAlign*(pragmas: Cursor): int =
+  ## The `N` of an `(align N)` in a declaration's pragma slot, 0 without one.
+  result = 0
+  if pragmas.kind == TagLit:
+    var pc = pragmas
+    pc.into:
+      while pc.hasMore:
+        if pc.kind == TagLit and pc.pragmaKind == AlignP: result = int(intVal(sub(pc)))
+        skip pc
+
+proc fieldAlign(pragmas: Cursor; natural: int; packed: bool): int =
+  ## As in C, `align` raises a field's alignment, and `packed` leaves it standing.
+  max((if packed: 1 else: natural), declAlign(pragmas))
+
 proc unionSizeAlign(p: var Program; unionc: Cursor; packed = false): (int, int) =
   ## A union's branches OVERLAP: size = max(branch size), align = max(branch align).
   ## A `{.union.}`'s children are `(object …)` / `(fld …)` nodes directly; an object
@@ -1467,13 +1481,15 @@ proc unionSizeAlign(p: var Program; unionc: Cursor; packed = false): (int, int) 
         if bodyc.kind == TagLit and bodyc.substructureKind == FldU:
           var fc = bodyc
           fc.into:
-            inc fc; skip fc                     # name, field-pragmas
+            inc fc                              # name
+            let prag = fc; skip fc              # field-pragmas
             (bsz, bal) = typeSizeAlign(p, fc); skip fc
+            bal = fieldAlign(prag, bal, packed)
             while fc.hasMore: skip fc           # trailing extras (offsets etc.)
         else:
           (bsz, bal) = typeSizeAlign(p, bodyc)  # an (object …) branch
         if bsz > maxSz: maxSz = bsz
-        if not packed and bal > maxAl: maxAl = bal
+        if bal > maxAl: maxAl = bal
       skip uc
   result = (align(maxSz, maxAl), maxAl)
 
@@ -1544,10 +1560,11 @@ proc objSizeAlign(p: var Program; bodyc: Cursor; packed = false): (int, int) =
         skip oc
       else:
         oc.into:                              # (fld :name pragmas type)
-          inc oc; skip oc                     # name, field-pragmas
+          inc oc                              # name
+          let prag = oc; skip oc              # field-pragmas
           let (fsz, fal) = typeSizeAlign(p, oc)
           skip oc                             # consume the field type
-          let fa = if packed: 1 else: fal
+          let fa = fieldAlign(prag, fal, packed)
           off = align(off, fa) + fsz
           if fa > maxAl: maxAl = fa
   # Packed: every field at the running byte sum, alignment 1, and NO tail
@@ -2122,13 +2139,14 @@ proc layoutObjBody(p: var Program; bodyc: Cursor; base: int;
       else:
         oc.into:                              # (fld :name pragmas type)
           let fn = oc.symId; inc oc
-          skip oc                             # field-pragmas
+          let prag = oc; skip oc              # field-pragmas
           let (fsz, fal) = typeSizeAlign(p, oc)
           skip oc
-          # `packed` ⇒ alignment 1, so the field sits at the running byte sum.
+          # `packed` ⇒ alignment 1, so the field sits at the running byte sum
+          # unless its own `align` raises that.
           # This walk and `objSizeAlign`'s must agree or a field's address lands
           # outside its own object; both consult the same flag.
-          off = align(off, (if packed: 1 else: fal))
+          off = align(off, fieldAlign(prag, fal, packed))
           res.add (name: fn, off: base + off, size: fsz)
           off += fsz
 

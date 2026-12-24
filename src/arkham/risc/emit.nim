@@ -1076,8 +1076,10 @@ proc genFldDef*(g: var CodeGen; c: var Cursor) =
   ## One `(fld :name pragmas type)` as an asm-NIF field declaration.
   c.into:
     let fn = c.symId; inc c
-    skip c                                  # field pragmas (dropped)
+    let al = declAlign(c); skip c
     g.ab.fldDef(fn):
+      if al > 0:
+        g.ab.tree AlignX: g.ab.intLit al.int64
       g.genTypeBody(c)
 
 proc genUnionBody*(g: var CodeGen; c: var Cursor; packed = false) =

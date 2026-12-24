@@ -15,18 +15,17 @@ func align(address, alignment: int): int {.inline.} =
 
 type
   SizeofValue* = object
-    size, maxAlign: int   # when maxAlign == 0, it is packed and fields of the object are placed without paddings.
+    size, maxAlign: int
+    packed: bool   # only an `align` pragma places a field with padding
     overflow, strict: bool
 
 func update(c: var SizeofValue; size, align: int) =
-  if c.maxAlign == 0:
-    c.size += size
-  else:
-    c.maxAlign = max(c.maxAlign, align)
-    c.size = align(c.size, align) + size
+  let align = if c.packed: 1 else: align
+  c.maxAlign = max(c.maxAlign, align)
+  c.size = align(c.size, align) + size
 
 func combine(c: var SizeofValue; inner: SizeofValue) =
-  if c.maxAlign != 0:
+  if not c.packed:
     c.maxAlign = max(c.maxAlign, inner.maxAlign)
   c.size = c.size + inner.size
   c.overflow = c.overflow or inner.overflow
@@ -37,11 +36,10 @@ func combineCaseObject(c: var SizeofValue; inner: SizeofValue) =
   c.overflow = c.overflow or inner.overflow
 
 func createSizeofValue(strict: bool, packed = false): SizeofValue =
-  SizeofValue(size: 0, maxAlign: if packed: 0 else: 1, overflow: false, strict: strict)
+  SizeofValue(size: 0, maxAlign: 1, packed: packed, overflow: false, strict: strict)
 
 func finish(c: var SizeofValue) =
-  if c.maxAlign != 0:
-    c.size = align(c.size, c.maxAlign)
+  c.size = align(c.size, c.maxAlign)
 
 #[Structs and tuples currently share the same layout algorithm, noted as the "Universal" layout algorithm in the compiler implementation.
 The algorithm is as follows:
@@ -80,6 +78,14 @@ func `<`(x: xint; b: int64): bool = x < createXint(b)
 
 proc getSize(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; n: Cursor; ptrSize: int)
 
+proc getSizeField(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; field: Local; ptrSize: int) =
+  let value = extractPragma(field.pragmas, AlignP)
+  if not cursorIsNil(value) and value.isIntLit:
+    let fieldAlign = max(int(value.intVal), 1)
+    c.maxAlign = max(c.maxAlign, fieldAlign)
+    c.size = align(c.size, fieldAlign)
+  getSize c, cache, field.typ, ptrSize
+
 proc getSizeObject(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; iter: var ObjFieldIter; n: var Cursor; ptrSize: int; pragmas: TypePragmas): bool =
   result = nextField(iter, n, keepCase = true)
   if result:
@@ -89,7 +95,7 @@ proc getSizeObject(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; ite
       n.into CaseU:
         # selector
         let field = takeLocal(n, SkipFinalParRi)
-        getSize c, cache, field.typ, ptrSize
+        getSizeField c, cache, field, ptrSize
         while n.hasMore:
           case n.substructureKind
           of OfU:
@@ -125,11 +131,11 @@ proc getSizeObject(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; ite
     else:
       let field = takeLocal(n, SkipFinalParRi)
       if UnionP in pragmas.pragmas:
-        var c2 = createSizeofValue(c.strict)
-        getSize c2, cache, field.typ, ptrSize
+        var c2 = createSizeofValue(c.strict, c.packed)
+        getSizeField c2, cache, field, ptrSize
         combineCaseObject(c, c2)
       else:
-        getSize c, cache, field.typ, ptrSize
+        getSizeField c, cache, field, ptrSize
 
 proc getSize(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; n: Cursor; ptrSize: int) =
   var counter = 20

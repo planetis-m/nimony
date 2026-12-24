@@ -4,6 +4,8 @@ import std/[assertions, syncio]
 
 for n in [1, 16, 1024, 65536, 1024 * 1024, 32 * 1024 * 1024 + 1]:
   var p = cast[ptr UncheckedArray[byte]](alloc0(n))
+  # big blocks too: their offset comes from an `align` field of the chunk header
+  assert n < 16 or cast[uint](p) mod 16 == 0
   for i in 0..<n:
     assert p[i] == 0
     p[i] = byte(i mod 251)

@@ -312,6 +312,10 @@ const
     # which surfaced as `std/ioring`'s epoll backend HANGING: `epoll_event` is 12
     # bytes and every entry past the first was read from the wrong address.
     "tests/nimony/types/tpacked",
+    # `align` on object fields, for the same reason; the allocator's chunk header
+    # has such a field, and without it big blocks were only 8-aligned.
+    "tests/nimony/types/talign_fields",
+    "tests/nimony/sysbasics/talloclifecycle",
     # The I/O ring, on the default backend (io_uring) — the whole of `std/ioring`
     # plus `std/posix/io_uring` through the freestanding syscall path. Native by
     # nature: these reach the kernel with structs whose layout the C compiler

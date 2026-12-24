@@ -717,7 +717,7 @@ type
     KilobytesX = (ord(KilobytesTagId), "kilobytes")  ## Cortex-M: a size, times 1024
     MegabytesX = (ord(MegabytesTagId), "megabytes")  ## Cortex-M: a size, times 1024*1024
     SlotsX = (ord(SlotsTagId), "slots")  ## Cortex-M: how many stack slots the region holds
-    AlignX = (ord(AlignTagId), "align")  ## stack-slot alignment annotation (child of `(s)`)
+    AlignX = (ord(AlignTagId), "align")  ## alignment annotation: of a stack slot (child of `(s)`), or of a field (between the name and the type of a `(fld ...)`), where it raises the natural alignment, or the 1 of a `(packed)` body
     SsizeX = (ord(SsizeTagId), "ssize")  ## stack size expression; the optional `N` adds N bytes at THIS site only (the prologue folds its 16-alignment pad in)
     CsizeX = (ord(CsizeTagId), "csize")  ## call stack size expression
     DataloadX = (ord(DataloadTagId), "dataload")  ## Cortex-M: flash address the `.data` initializer image is loaded from
