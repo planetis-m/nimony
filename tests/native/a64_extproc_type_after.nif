@@ -1,0 +1,25 @@
+(.nif27)
+(stmts
+ (arch linux_arm64)
+ (extproc :callIt.0 "callIt"
+  (params
+   (param :p0.0 (x0)
+    (proctype
+     (params
+      (param :p0.0 (regs (x0)) T.0))
+     (result :ret.0 (x0) (i 32))
+     (clobber))))
+  (result :ret.0 (x0) (i 32))
+  (clobber))
+ (type :T.0
+  (object
+   (fld :a.0 (i 32))
+   (fld :b.0 (i 32))))
+ (proc :main.0
+  (params)
+  (result)
+  (clobber)
+  (stmts
+   (mov (x0) 0)
+   (mov (x8) 93)
+   (svc 0))))

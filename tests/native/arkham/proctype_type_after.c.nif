@@ -1,0 +1,92 @@
+(.nif27)
+(stmts
+ (type :Callback.0 .
+  (proctype .
+   (params
+    (param :x.0 . Pair.0))
+   (i 32).))
+ (type :Node.0 .
+  (object .
+   (fld :cb.0 .
+    (proctype .
+     (params
+      (param :n.0 . Node.0)
+      (param :k.0 . Kind.0))
+     (i 32).))
+   (fld :v.0 .
+    (i 32))))
+ (type :Pair.0 .
+  (object .
+   (fld :a.0 .
+    (i 32))
+   (fld :b.0 .
+    (i 32))))
+ (type :Kind.0 .
+  (enum
+   (u 8)
+   (efld :k0.0 0)
+   (efld :k1.0 1)))
+ (proc :exit.0
+  (params
+   (param :code.0 .
+    (i 32))).
+  (pragmas
+   (importc "exit"))
+  (stmts .))
+ (proc :diff.0
+  (params
+   (param :x.0 . Pair.0))
+  (i 32)
+  (pragmas)
+  (stmts
+   (ret
+    (sub
+     (i 32)
+     (dot x.0 a.0 0)
+     (dot x.0 b.0 0)))))
+ (proc :value.0
+  (params
+   (param :n.0 . Node.0)
+   (param :k.0 . Kind.0))
+  (i 32)
+  (pragmas)
+  (stmts
+   (ret
+    (add
+     (i 32)
+     (dot n.0 v.0 0)
+     (conv
+      (i 32) k.0)))))
+ (proc :apply.0
+  (params
+   (param :f.0 . Callback.0)
+   (param :y.0 . Pair.0))
+  (i 32)
+  (pragmas)
+  (stmts
+   (ret
+    (call f.0 y.0))))
+ (proc :main.0
+  (params)
+  (i 32)
+  (pragmas
+   (exportc "main"))
+  (stmts
+   (var :inp.0 . Pair.0
+    (oconstr Pair.0
+     (kv a.0 13)
+     (kv b.0 2)))
+   (var :node.0 . Node.0
+    (oconstr Node.0
+     (kv cb.0 value.0)
+     (kv v.0 30)))
+   (var :r1.0 .
+    (i 32)
+    (call apply.0 diff.0 inp.0))
+   (var :r2.0 .
+    (i 32)
+    (call
+     (dot node.0 cb.0 0) node.0 (conv Kind.0 1)))
+   (call exit.0
+    (add
+     (i 32) r1.0 r2.0)))))
