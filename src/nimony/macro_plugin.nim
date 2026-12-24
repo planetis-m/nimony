@@ -112,7 +112,7 @@ proc emitNimNodeRetType(dest: var TokenBuf; info: NifLineInfo) =
 proc copyParamsRewritingMetatypes(dest: var TokenBuf; params: Cursor;
                                   info: NifLineInfo) =
   ## Copy a `(params (param ...)*)` subtree but rewrite the type slot
-  ## (`untyped`, `typed`, `int`, ...) of each `param` that is not `varargs`
+  ## (`untyped`, `typed`, `int`, ...) of each `param`
   ## to the ident `NimNode` (a `static` parameter is a `staticParam`). The
   ## user's macro signature type (`untyped` for "any AST, don't sem-check") is
   ## meaningful at the macro call site, but inside the macro body we want the
@@ -121,6 +121,8 @@ proc copyParamsRewritingMetatypes(dest: var TokenBuf; params: Cursor;
   ##
   ## Param shape per `(param :name pragmas TYPE default)`. We pass through
   ## name/pragmas/default verbatim and only swap the type slot.
+  ##
+  ## A `varargs` parameter is one `NimNode` whose children are the arguments.
   assert params.substructureKind == ParamsU
   var n = params
   copyInto dest, n:
@@ -134,9 +136,9 @@ proc copyParamsRewritingMetatypes(dest: var TokenBuf; params: Cursor;
           dest.takeTree n
           # Slot 2: pragmas
           dest.takeTree n
-          # Slot 3: type — a `param` (a `static` one is a `staticParam`) that
-          # is not `varargs` gets its argument's AST, so its type becomes NimNode
-          if isNode and n.typeKind != VarargsT:
+          # Slot 3: type — a `param` (a `static` one is a `staticParam`) gets
+          # its argument's AST, so its type becomes NimNode
+          if isNode:
             dest.addIdent "NimNode", info
             skip n
           else:
@@ -154,8 +156,8 @@ proc emitImplProc(dest: var TokenBuf; implName: string; macroDecl: Cursor;
   dest.copyInto(globalTags.registerTag("proc"), info):
     dest.addIdent implName, info
     dest.addEmpty3 info                       # exported, pattern, typevars
-    # params: copy verbatim, but swap the type of each `param` that is not
-    # `varargs` for NimNode so the body can call NimNode methods on them
+    # params: copy verbatim, but swap the type of each `param` for
+    # NimNode so the body can call NimNode methods on them
     # without losing the call-site semantics of the declared type
     # (`untyped`: don't sem-check the arg).
     if r.params.isDotToken:
@@ -167,7 +169,7 @@ proc emitImplProc(dest: var TokenBuf; implName: string; macroDecl: Cursor;
     dest.addEmpty2 info                       # pragmas, effects
     spliceBodyWithoutResult(dest, r.body)
 
-proc emitMainProc(dest: var TokenBuf; implName: string; paramCount: int;
+proc emitMainProc(dest: var TokenBuf; implName: string; paramCount, slot: int;
                   info: NifLineInfo) =
   ## Emit:
   ##   proc main =
@@ -175,6 +177,8 @@ proc emitMainProc(dest: var TokenBuf; implName: string; paramCount: int;
   ##     let arg0 = input[0]; let arg1 = input[1]; ...
   ##     let output = <implName>(arg0, arg1, ...)
   ##     saveOutput(output)
+  ## `slot` is the position of the `varargs` parameter or -1. It gets
+  ## `collectVarargs(input, slot, k)`; the `k` parameters after it `input[^k]`.
   let procTag = globalTags.registerTag("proc")
   let letTag = globalTags.registerTag("let")
   let callTag = globalTags.registerTag("call")
@@ -209,9 +213,21 @@ proc emitMainProc(dest: var TokenBuf; implName: string; paramCount: int;
         dest.copyInto(letTag, info):
           dest.addIdent "arg" & $i, info
           dest.addEmpty3 info
-          dest.copyInto(bracketExprTag, info):
-            dest.addIdent "input", info
-            dest.addIntLit i, info
+          if i == slot:
+            dest.copyInto(callTag, info):
+              dest.addIdent "collectVarargs", info
+              dest.addIdent "input", info
+              dest.addIntLit i, info
+              dest.addIntLit paramCount - i - 1, info
+          else:
+            dest.copyInto(bracketExprTag, info):
+              dest.addIdent "input", info
+              if slot >= 0 and i > slot:
+                dest.copyInto(globalTags.registerTag("prefix"), info):
+                  dest.addIdent "^", info
+                  dest.addIntLit paramCount - i, info
+              else:
+                dest.addIntLit i, info
 
       # let output = implName(arg0, arg1, ...)
       dest.copyInto(letTag, info):
@@ -227,15 +243,17 @@ proc emitMainProc(dest: var TokenBuf; implName: string; paramCount: int;
         dest.addIdent "saveOutput", info
         dest.addIdent "output", info
 
-func countParams(macroDecl: Cursor): int =
-  result = 0
+func countParams(macroDecl: Cursor): (int, int) =
+  ## The number of parameters and the position of the `varargs` one, or -1.
+  result = (0, -1)
   let r = asRoutine(macroDecl, SkipInclBody)
   if r.params.isDotToken or r.params.substructureKind != ParamsU:
-    return 0
+    return
   var p = r.params
   p.loopInto:
     if isParamLike(p.substructureKind):
-      inc result
+      if asLocal(p).typ.typeKind == VarargsT: result[1] = result[0]
+      inc result[0]
     skip p
 
 proc buildPluginNif*(macroDecl: Cursor; macroSym: SymId;
@@ -254,12 +272,12 @@ proc buildPluginNif*(macroDecl: Cursor; macroSym: SymId;
   result = createTokenBuf(128)
   let macroName = cleanSymbolName(pool.symString(macroSym))
   let implName = macroName & "Impl"
-  let paramCount = countParams(macroDecl)
+  let (paramCount, slot) = countParams(macroDecl)
 
   result.copyInto(globalTags.registerTag("stmts"), info):
     emitImportStdMacros(result, info)
     emitImplProc(result, implName, macroDecl, info)
-    emitMainProc(result, implName, paramCount, info)
+    emitMainProc(result, implName, paramCount, slot, info)
     # call main()
     result.copyInto(globalTags.registerTag("call"), info):
       result.addIdent "main", info
