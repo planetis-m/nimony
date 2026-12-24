@@ -394,20 +394,27 @@ proc forget(sc: var StatCache; dag: Dag; node: Node) =
     sc.phases[phaseId].known = false
 
 proc depfileEntries(path: string): seq[string] =
-  ## The prerequisites in a gcc/clang depfile (`-MD -MF`); `@[""]` (a
-  ## missing file) if it cannot be read.
+  ## The prerequisites of every rule in a gcc/clang depfile (`-MD -MF`);
+  ## `-MP` adds a rule without any for each header. `@[""]` (a missing file)
+  ## if it cannot be read.
   let s = try: vfsRead(path) except IOError, OSError: return @[""]
-  var i = 0
-  while i < s.len and not (s[i] == ':' and (i+1 == s.len or s[i+1] in Whitespace)): inc i
   result = @[]
   var cur = ""
-  inc i
+  var inTargets = true
+  var i = 0
   while i <= s.len:
     if i < s.len - 1 and s[i] == '\\' and s[i+1] in {' ', '#'}: inc i; cur.add s[i]
     elif i < s.len - 1 and s[i] == '$' and s[i+1] == '$': inc i; cur.add '$'
-    elif i == s.len or s[i] in Whitespace or (s[i] == '\\' and i+1 < s.len and s[i+1] in Newlines):
-      if cur.len > 0: result.add cur
+    elif inTargets and i < s.len and s[i] == ':' and (i+1 == s.len or s[i+1] in Whitespace):
+      inTargets = false
       cur = ""
+    elif i == s.len or s[i] in Whitespace or (s[i] == '\\' and i+1 < s.len and s[i+1] in Newlines):
+      if cur.len > 0 and not inTargets: result.add cur
+      cur = ""
+      if i < s.len and s[i] in Newlines: inTargets = true
+      elif i < s.len and s[i] == '\\':
+        inc i # the rule goes on after the newline, CR LF on Windows
+        if s[i] == '\r' and i+1 < s.len and s[i+1] == '\n': inc i
     else: cur.add s[i]
     inc i
 
