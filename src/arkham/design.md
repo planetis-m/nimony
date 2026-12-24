@@ -632,12 +632,15 @@ expression evaluator:
   are exhausted. An argument that does not fit the *remaining* arg registers goes
   entirely on the stack. On x86-64 a later, smaller argument can still take a
   register it left free (SysV); on AArch64 every later integer argument goes on the
-  stack too (AAPCS64 rule C.13). On the callee side a
+  stack too (AAPCS64 rule C.13). A >16-byte aggregate travels as a pointer, but on
+  x86-64 a C-convention proc or proctype (SysV) wants its bytes themselves on the
+  stack, never a register (`bigAggrOnStack`). On the callee side a
   stack-passed scalar or >16-byte aggregate (a pointer) is loaded from the
   incoming-args region above the frame into its callee-saved home in the
-  prologue, before SP moves; a stack-passed ≤16-byte by-value aggregate is left
-  in place and its home holds the *address* of those incoming bytes, so the body
-  reads its fields through that pointer with no copy.
+  prologue, before SP moves. For a stack-passed by-value aggregate AArch64 leaves
+  the bytes in place: its home holds their *address*, so the body reads its fields
+  through that pointer with no copy. x86-64 (`emitStackParamLoadsX64`) copies them
+  into a local `(s)` slot.
 
 ## Testing the pool-dry arms
 

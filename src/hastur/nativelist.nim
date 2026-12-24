@@ -202,7 +202,9 @@ const
     # AArch64: an integer after an object that went to the stack is there as well.
     "tests/nimony/foreignnarrow/tstackobject",
     # AArch64: the upper bits of a narrow stack parameter come from C, undefined.
-    "tests/nimony/foreignnarrow/tnarrowstack"
+    "tests/nimony/foreignnarrow/tnarrowstack",
+    # x86-64: C reads an object above 16 bytes from the stack, not through a pointer.
+    "tests/nimony/foreignnarrow/tbigobject"
   ]
 
   NativeTestFiles* = [

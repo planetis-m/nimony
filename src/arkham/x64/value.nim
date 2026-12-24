@@ -423,9 +423,9 @@ proc emitStoreFLoc(g: var CodeGen; loc: Location; src: FReg; bits: int) =
 # ── by-value aggregate marshalling (SysV) ────────────────────────────────────
 # A ≤16-byte aggregate of full 8-byte fields travels in 1–2 GPRs (word i ↔ the
 # field at byte offset 8·i); a >16-byte aggregate is passed/returned by reference
-# (a pointer). This is self-consistent arkham↔arkham — NOT strict SysV, which
-# would pass a >16B argument as a stack copy (MEMORY class) and return it via a
-# hidden pointer in the first integer arg. A ≤16B result travels in rax:rdx.
+# (a pointer). For an argument that is arkham↔arkham only: C code gets and sends
+# a stack copy (SysV's MEMORY class, `bigAggrOnStack`). A ≤16B result travels in
+# rax:rdx.
 
 # ── stack frame: callee-saved save/restore + incoming stack parameters ───────
 # x86-64 has no pair store, so each used callee-saved GPR is a single `push`/`pop`.
@@ -4303,10 +4303,9 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
       fnptrReg = stagedFnptr
     else:
       fnptrReg = fnptrLoc.r
-    let foreignAbi = isForeignAbiProctype(g.prog, proctype)
     let foreignResult = isCConvProctype(g.prog, proctype)
     if targetCur.kind == Symbol and g.rb.boundName(fnptrReg) == targetCur.symId:
-      tgt = CallTarget(asmName: targetCur.symId, retType: retType, foreignAbi: foreignAbi,
+      tgt = CallTarget(asmName: targetCur.symId, retType: retType,
                        foreignResult: foreignResult)
     else:
       let nm = g.rb.freshTmpName(g.prog.pool, "fntmp")
@@ -4317,7 +4316,7 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
         g.ab.rawReg fnptrReg
       g.rb.bindScratch(fnptrReg, nm, isPtr = false)
       fnTargetName = nm
-      tgt = CallTarget(asmName: nm, retType: retType, foreignAbi: foreignAbi,
+      tgt = CallTarget(asmName: nm, retType: retType,
                        foreignResult: foreignResult)
   else:
     tgt = g.directCallTarget(fsym)
@@ -4934,7 +4933,7 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
         # the incoming parameters of a proc C calls. An indirect call through a
         # C-convention proctype is the same boundary: a `cdecl` pointer that
         # `dlsym` filled in returned -9996 as 4294957300 (nimony#3304).
-        if (tgt.extern or tgt.foreignAbi or tgt.foreignResult) and
+        if (tgt.extern or tgt.foreignResult) and
             resSlot.kind in {AInt, AUInt, ABool} and
             resSlot.size < 8:
           g.extendTo(RAX, resSlot.size * 8, signed = resSlot.kind == AInt)

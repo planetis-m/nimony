@@ -70,11 +70,10 @@ type
                              ## an error only for a CALL — a declaration nothing calls
                              ## (another OS's API, folded away) is harmless and nifasm
                              ## does not import it. See `checkImportLib`.
-    foreignAbi*: bool        ## the callee is FOREIGN code reached through a pointer, so
-                             ## the call marshals by the platform convention rather than
-                             ## arkham's own. Only a C-convention proctype on Windows sets
-                             ## it (see `isForeignAbiProctype`) — how `winlean`'s
-                             ## `dynlib` imports are called.
+    foreignAbi*: bool        ## the callee has a C convention (`isCConvProc`,
+                             ## `isCConvProctype`), so the call marshals by the
+                             ## platform's rather than arkham's own (x86-64's
+                             ## `cConvMachine`).
     foreignResult*: bool     ## the callee may be FOREIGN code (an indirect call through
                              ## a C-convention proctype, `isCConvProctype`), so a narrow
                              ## integer result has undefined upper bits and is re-extended.
@@ -168,7 +167,7 @@ type
     efi*: bool                             ## UEFI application (bare-metal x86-64): SysV
                                             ## inside, like every arkham image, with Win64
                                             ## at the firmware boundary in both directions
-                                            ## (`isForeignAbiProctype`, `isWin64AbiProc`).
+                                            ## (`isCConvProctype`, `isWin64AbiProc`).
                                             ## Thread-locals are Linux's FS block (nifasm's
                                             ## stub sets the base with `wrmsr`), the entry
                                             ## returns its status, and there is nothing to
@@ -748,31 +747,15 @@ proc isCConvProc*(p: Program; decl: Cursor): bool =
     if c.hasMore and hasCConvPragma(c): return true
     while c.hasMore: skip c
 
-proc isForeignAbiProctype*(p: Program; c: Cursor): bool =
-  ## Does a call THROUGH this `(proctype . Params RetType Pragmas)` leave the image?
-  ##
-  ## Only on Windows, and only for a C-convention proctype (`isCConvProctype`). It
-  ## matters because arkham's own convention is SysV whatever the OS (see
-  ## `generateX64`), so a pointer to foreign code is the one indirect call that must
-  ## be marshalled the Win64 way. `std/windows/winlean` reaches its `dynlib` imports
-  ## exactly like this: each is a function-pointer global that `GetProcAddress`
-  ## fills in, so the call site has only the proctype to go on.
-  ##
-  ## This used to ask for `stdcall` only. A `cdecl` proctype is the same thing on
-  ## x86-64 — the platform ABI — and is how a library loaded by hand is called:
-  ## `cast[proc (…) {.cdecl.}](GetProcAddress(…))` put its arguments in rdi/rsi
-  ## while the DLL read rcx/rdx (nim-lang/nimony#3304).
-  (p.windows or p.efi) and isCConvProctype(p, c)
-
 proc isWin64AbiProc*(p: Program; decl: Cursor): bool =
   ## Does the OS call INTO this `(proc :name Params RetType Pragmas Body)`?
   ##
-  ## The mirror of `isForeignAbiProctype`, and the half that was missing: that one
-  ## answers "arkham calls OUT through this pointer, so marshal Win64", this one
-  ## answers "something outside the image calls this proc, so RECEIVE Win64". A
+  ## The mirror of a call through a C-convention proctype (`isCConvProctype`): that
+  ## one leaves the image, so it marshals Win64 (`cConvMachine`); here something
+  ## outside the image calls this proc, so it must RECEIVE Win64. A
   ## C-convention proc DEFINITION is that shape — `CreateThread`'s start routine, a
   ## window procedure, a `qsort` comparator, any callback handed to foreign code.
-  ## It must agree with `isForeignAbiProctype`, or a callback stored in a `cdecl`
+  ## It must agree with `isCConvProctype`, or a callback stored in a `cdecl`
   ## proctype would be sent one convention and receive the other.
   ##
   ## Without it such a proc was generated like every other: its parameters read out
@@ -1174,12 +1157,11 @@ proc collect*(buf: var TokenBuf; inputPath: string; tags: TagPool;
           let asmN = if entry: result.lengSym("main.0") else: pname
           result.callTarget[pname] = CallTarget(asmName: asmN, extern: false,
                                                 retFloat: retFloat, retType: retType, sigType: sigType,
-                                                # A `stdcall` DEFINITION receives Windows'
-                                                # convention (`isWin64AbiProc`), so a call to
-                                                # it from inside the image must send that —
-                                                # the same flag an indirect call through a
-                                                # `stdcall` proctype already sets.
-                                                foreignAbi: isWin64AbiProc(result, procStart))
+                                                # A DEFINITION with a C convention receives
+                                                # the platform's, so a call to it from inside
+                                                # the image must send that — the same flag an
+                                                # indirect call through such a proctype sets.
+                                                foreignAbi: isCConvProc(result, procStart))
           result.procs.add ProcInfo(asmName: asmN, decl: procStart, isEntry: entry,
                                     isAsm: asmProc, isNaked: nakedProc, irqName: irqN)
       else:
@@ -1361,7 +1343,7 @@ proc foreignCallTarget*(p: var Program; sym: SymId): CallTarget =
   else:
     result = CallTarget(asmName: sym, extern: false, retFloat: retFloat,
                         retType: retType, sigType: sigType,
-                        foreignAbi: isWin64AbiProc(p, declCur))
+                        foreignAbi: isCConvProc(p, declCur))
 
 proc instrTargetOf*(p: var Program; sym: SymId): InstrTarget =
   ## The row an `(instr SYM …)` names, resolving across modules. A same-module

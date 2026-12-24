@@ -265,6 +265,10 @@ type
                                      ## SIMD register, the other left unused — and an
                                      ## aggregate goes by value only at exactly 1, 2, 4
                                      ## or 8 bytes (see `passesByRef`)
+    bigAggrOnStack*: bool            ## SysV's class MEMORY, which C code expects: an
+                                     ## aggregate argument above `aggrByRefThreshold`
+                                     ## is itself in the stack-argument area. Between
+                                     ## arkham's own procs it is a pointer instead.
 
     # ── register ROLES ────────────────────────────────────────────────────────
     # Registers the EMITTER needs BY NAME rather than by drawing them from a
