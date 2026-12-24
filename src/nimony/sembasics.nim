@@ -716,6 +716,18 @@ proc addOpenArrayBundle*(dest: var TokenBuf; converterFn: Cursor;
       var arg = args
       for _ in 0 ..< count: dest.takeTree arg
 
+proc openArrayInstanceOf*(varargsType: Cursor): Cursor =
+  ## The `openArray` instance that `compatAnnotateVarargsParam` stored in a
+  ## `varargs[T]` type, or a nil cursor: a generic or a bare `varargs` has none.
+  result = default(Cursor)
+  var c = sub(varargsType)
+  while c.hasMore:
+    if c.isStringLit:
+      var buf = createTokenBuf(1)
+      buf.addSymUse pool.symId(pool.strings[c.strId]), c.info
+      result = cursorAt(buf, 0)
+    skip c
+
 proc wantDot*(c: var SemContext; dest: var TokenBuf; n: var Cursor; msg: string) =
   if n.isDotToken:
     dest.takeTree n
