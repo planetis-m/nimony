@@ -1316,6 +1316,58 @@ proc incrementalTests*() =
     discard runCyc("cyclic-error", fails = true)
     discard runCyc("cyclic-error-again", fails = true)
 
+  # Phase 24: the exports of a module are part of its interface. `app` reaches
+  # `names` through `outer` and `facade`, and its nimsem node depends on the
+  # index of `outer` alone: an edit of only the `export` line of `facade` used
+  # to leave `app` as it was. The order in which the index lists the names must
+  # not depend on the other identifiers of the module, or a body-only edit
+  # would change the interface.
+  block:
+    inc phases
+    let root = absolutePath("nimcache" / "incremental-exports")
+    let cmd = absolutePath(nimony).quoteShell & " c -r --silentMake --report --nimcache:cache app.nim"
+    var output = ""
+    proc runExp(label, facade, expected: string): seq[ReportEntry] =
+      ## Builds with `facade` as the re-exporting module; the frontend's report.
+      let file = root / "facade.nim"
+      if not fileExists(file) or readFile(file) != facade: writeFile file, facade
+      output = execCmdEx(cmd, workingDir = root).output
+      expect expected in output,
+             label & ": expected '" & expected & "', got: " & output.strip
+      let r = parseNifmakeReports(output)
+      result = if r.len > 0: r[0] else: @[]
+
+    removeDir root
+    createDir root
+    var names = ""
+    var list: seq[string] = @[]
+    for i in 0..13:
+      list.add "name" & $i
+      names.add "proc name" & $i & "*(x: int): string = \"int" & $i & "\"\n"
+    writeFile root / "names.nim", names
+    writeFile root / "outer.nim", "import facade\nexport facade\n"
+    writeFile root / "other.nim", "proc name0*(x: float): string = \"float\"\n"
+    writeFile root / "app.nim", "import std/syncio\nimport outer, other\necho \"got \", name0(1)\n"
+    discard runExp("export-cold", "import names\nexport names except name0\n", "got float")
+    discard runExp("export-more", "import names\nexport names\n", "got int0")
+    let settled = runExp("export-settle", "import names\nexport names\n", "got int0")
+    expect reportField(settled, "total") == 0,
+           "export-settle: re-ran " & $reportField(settled, "total") & " commands"
+    writeFile root / "app.nim", "import std/syncio\nimport outer\necho \"got \", name0(1)\n"
+    discard runExp("export-all", "import names\nexport names\n", "got int0")
+    discard runExp("export-fewer", "import names\nexport names except name0\n",
+                   "undeclared identifier: 'name0'")
+
+    let exports = "import names\nexport " & list.join(", ") & "\n"
+    var locals = ""
+    for i in 0..8: locals.add "  let local" & $i & " = " & $i & "\n  discard local" & $i & "\n"
+    discard runExp("export-list", "proc body*(): int =\n  result = 1\n" & exports, "got int0")
+    let semmed = runExp("export-body", "proc body*(): int =\n" & locals & "  result = 1\n" & exports,
+                        "got int0")
+    expect reportField(semmed, "nimsem") == 1,
+           "export-body: nimsem ran " & $reportField(semmed, "nimsem") &
+           " times (expected 1: a body-only edit is no interface change)"
+
   let dt = epochTime() - t0
   if failures.len > 0:
     for f in failures: stderr.writeLine "incremental: " & f
