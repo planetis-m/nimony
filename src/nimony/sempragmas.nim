@@ -431,7 +431,13 @@ proc semPragma*(c: var SemContext; dest: var TokenBuf; n: var Cursor; crucial: v
     toPragmaArgs()
     let valueStart = dest.len
     if hasParRi and n.hasMore:
-      semConstIntExpr(c, dest, n, SemcheckBodies)
+      if pk == SizeP and c.phase == SemcheckTopLevelSyms and c.inGenericDefinition == 0:
+        # The module's constants and routines are not declared yet: keep the
+        # argument as written, the signature phase evaluates it. An enum, the
+        # type `size` is for, has no generic params.
+        dest.takeTree n
+      else:
+        semConstIntExpr(c, dest, n, SemcheckBodies)
     else:
       buildErr c, dest, n.info, "expected int literal"
     if pk == SizeP and dest[valueStart].kind == IntLit:

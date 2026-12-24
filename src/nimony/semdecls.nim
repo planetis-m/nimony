@@ -866,7 +866,6 @@ proc resolveDeferredLocal(c: var SemContext; ident: StrId): bool =
   # `getOrDefault` (not `[]`) to avoid the raising `Table.[]` in effect-checked
   # code; `hasKey` above already guarantees the key is present.
   var decl = c.deferredLocals.getOrDefault(ident, default(Cursor))
-  c.deferredLocals.del ident  # resolve at most once
   # A plain `if` (not `case`) because this is a partial map over the handful of
   # local-decl kinds; `case n.stmtKind` would demand an `else`, which the source
   # validator forbids (it enforces exhaustive enumeration for tag discriminators).
@@ -891,6 +890,7 @@ proc resolveDeferredLocal(c: var SemContext; ident: StrId): bool =
   skip typ  # export marker
   skip typ  # pragmas
   if typ.isDotToken: return false  # inferred: needs the init value
+  c.deferredLocals.del ident  # resolve at most once
   if not typeSymsAvailable(c, typ): return false
   var scratch = createTokenBuf()
   # Force the signature phase so `semLocal` takes its value-verbatim path
