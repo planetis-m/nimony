@@ -732,6 +732,35 @@ proc incrementalTests*() =
       expect mainDirs.len == 1,
              "eval-pair: backend directories " & $mainDirs & " (expected the main module's alone)"
 
+  # Phase 17b: only the body of a routine changes that an importer evaluates at
+  # compile time: directly, through a helper of its own, through a third
+  # module and in an evaluation that fails before the edit. The interface
+  # files stay as they are, so the importer kept the old values. An importer
+  # that evaluates no routine must still not be re-semmed.
+  let bodyDep = "tests/incremental/evalbodydep.nim"
+  let bodyCache = "nimcache" / "incremental-evalbody"
+  if fileExists(bodyDep):
+    inc phases
+    let originalBody = readFile(bodyDep)
+    removeDir bodyCache
+    proc runBody(label, file, expected: string; nimsems: int) =
+      let (output, ec) = execCmdEx(nimony.quoteShell &
+        " c -r --silentMake --report --nimcache:" & bodyCache.quoteShell &
+        " tests/incremental/" & file)
+      let r = parseNifmakeReports(output)
+      expect ec == 0 and output.contains(expected),
+             label & ": expected '" & expected & "': " & output.strip
+      expect r.len == 2 and reportField(r[0], "nimsem") == nimsems,
+             label & ": expected " & $nimsems & " nimsem runs"
+    runBody "evalbody-cold", "evalbodyuser.nim", "evalbody 10 11 10 10 false", 3
+    runBody "evalbody-plain", "evalbodyplain.nim", "evalbodyplain 11", 1
+    writeFile(bodyDep, originalBody.replace("= 10", "= 20"))
+    # the dep's alone:
+    runBody "evalbody-plain-edited", "evalbodyplain.nim", "evalbodyplain 21", 1
+    runBody "evalbody-edited", "evalbodyuser.nim", "evalbody 20 21 20 20 true", 1
+    runBody "evalbody-settle", "evalbodyuser.nim", "evalbody 20 21 20 20 true", 0
+    writeFile(bodyDep, originalBody)
+
   # Phase 18: builds started from different directories share a stdlib
   # cache, so nothing stored in it may depend on the directory of the build
   # that wrote it. `--stdcache` gives each step a stdlib cache root of its
@@ -1112,6 +1141,26 @@ proc incrementalTests*() =
               " " & quoteShell("--passC:-isystem" & root) & " " & quoteShell(root / "app.nim")
     for (label, value, compiled) in [("header-cold", 7, -1), ("header-edit", 8, 1), ("header-settle", 8, 0)]:
       if label != "header-settle": writeFile root / "x.h", "#define HX() " & $value & "\n"
+      let r = run(label, cmd)
+      expect lastOutput.contains("\n" & $value & "\n"), label & ": expected " & $value & ", got: " & lastOutput
+      if r.len == 2 and compiled >= 0:
+        expect reportField(r[1], "cc") == compiled,
+               label & ": cc ran " & $reportField(r[1], "cc") & " times (expected " & $compiled & ")"
+
+  # `-MP` adds a rule for each header to the dependency file: the object of a
+  # `.compile`d file still is current until its header changes.
+  block:
+    inc phases
+    let root = absolutePath("nimcache" / "incremental-mp")
+    removeDir root
+    createDir root
+    writeFile root / "k.c", "#include \"k.h\"\nint k(void) { return K; }\n"
+    writeFile root / "app.nim",
+      "import std/syncio\n{.compile(\"k.c\", \"-MP\").}\nproc k(): cint {.importc, cdecl.}\necho k()\n"
+    let cmd = nimony.quoteShell & " c -r --silentMake --report --nimcache:" & (root / "cache").quoteShell &
+              " " & quoteShell(root / "app.nim")
+    for (label, value, compiled) in [("mp-cold", 7, -1), ("mp-settle", 7, 0), ("mp-edit", 8, 1)]:
+      if label != "mp-settle": writeFile root / "k.h", "#define K " & $value & "\n"
       let r = run(label, cmd)
       expect lastOutput.contains("\n" & $value & "\n"), label & ": expected " & $value & ", got: " & lastOutput
       if r.len == 2 and compiled >= 0:
