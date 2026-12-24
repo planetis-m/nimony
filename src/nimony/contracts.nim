@@ -412,7 +412,7 @@ proc analyseCallArgs(c: var Context; n: var Cursor) =
       if arg.isSymbol:
         # is now initialized:
         c.writesTo.add arg.symId
-    elif pk == VarargsT:
+    elif takesRemainingArgs(param.typ):
       # do not advance formal parameter:
       fnType = previousFormalParam
     checkNilMatch c, n, param.typ
