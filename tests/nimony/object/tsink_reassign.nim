@@ -1,5 +1,5 @@
 # Assigning a constructor or a call result to a `sink` parameter. The native back end
-# keeps a two-word object in two registers.
+# keeps a two-word object in two registers and a larger one behind a pointer.
 import std/[assertions, syncio]
 
 # two words, in two registers
@@ -38,3 +38,20 @@ assert swapped(7, keep, 2) == 435
 assert looped(keep, 3) == 63
 assert keep.a == 3 and keep.b == 4
 assert hooked(H(r: R(v: 3), n: 1), 7) == 73
+
+# larger, behind a pointer
+type
+  V = object
+    a, b, c: int
+proc mkV(n: int): V {.noinline.} = V(a: n, b: n + 1, c: n + 2)
+proc rot(x: V): V {.noinline.} = V(a: x.b, b: x.c, c: x.a)
+proc bigCall(x: sink V): int {.noinline.} =
+  x = mkV(8)
+  result = x.a
+proc bigSelf(x: sink V; i: int): int {.noinline.} =
+  if i > 0: x = mkV(x.c)
+  x = rot(x)
+  result = (x.a * 10 + x.b) * 10 + x.c
+
+echo bigCall(V(a: 1, b: 2, c: 3))
+assert bigSelf(V(a: 1, b: 2, c: 3), 1) == 453
