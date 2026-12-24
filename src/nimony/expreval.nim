@@ -570,6 +570,25 @@ template evalFloatBinOp(c: var EvalContext; n: var Cursor; opr: untyped) {.dirty
   else:
     cannotEval orig
 
+func nilOrder(val: Cursor): xint =
+  ## The place of a pointer constant in a comparison with `nil`: 0 for `nil`
+  ## itself, 1 for a string literal. An `addr` has none: `addr p[0]` is `nil`
+  ## for a `nil` `p`.
+  if val.exprKind == NilX: result = zero()
+  elif val.isStringLit: result = createXint(1'i64)
+  else: result = createNaN()
+
+proc skipPtrConv(n: Cursor): Cursor =
+  ## The operand of conversions to a pointer type, which keep whether it is `nil`.
+  result = n
+  while result.exprKind in {ConvX, HconvX}:
+    var operand = result.childCursor
+    var isDistinct = false
+    let target = toTypeImpl(skipDistinct(operand, isDistinct))
+    if target.typeKind notin {CstringT, PointerT, PtrT, RefT}: break
+    skip operand
+    result = operand
+
 template evalCmpOp(c: var EvalContext; n: var Cursor; opr: untyped) {.dirty.} =
   let orig = n
   n.into:
@@ -584,8 +603,15 @@ template evalCmpOp(c: var EvalContext; n: var Cursor; opr: untyped) {.dirty.} =
       else:
         cannotEval orig
     else:
-      let a = getConstOrdinalValue propagateError eval(c, n)
-      let b = getConstOrdinalValue propagateError eval(c, n)
+      var opA = skipPtrConv(n)
+      skip n
+      var opB = skipPtrConv(n)
+      skip n
+      let va = propagateError eval(c, opA)
+      let vb = propagateError eval(c, opB)
+      let withNil = va.exprKind == NilX or vb.exprKind == NilX
+      let a = if withNil: nilOrder(va) else: getConstOrdinalValue(va)
+      let b = if withNil: nilOrder(vb) else: getConstOrdinalValue(vb)
       if not isNaN(a) and not isNaN(b):
         let rx = opr(a, b)
         result = boolValue(c, rx)
@@ -1466,6 +1492,21 @@ proc evalImpl(c: var EvalContext; n: var Cursor): Cursor =
             dec k
           if k == 0 and val.hasMore: result = val
       if cursorIsNil(result): cannotEval orig
+    of PatX:
+      # `c[i]` of a constant `cstring`, its terminating zero included
+      let orig = n
+      var val = default(Cursor)
+      var pos = createNaN()
+      n.into:
+        val = propagateError eval(c, n)
+        pos = getConstOrdinalValue propagateError eval(c, n)
+      var err = isNaN(pos) or not val.isStringLit
+      let i = if err: -1'i64 else: asSigned(pos, err)
+      if err or i < 0 or i > pool.strings[val.strId].len:
+        cannotEval orig
+      else:
+        let s = pool.strings[val.strId]
+        result = charValue(c, if i < s.len: s[int i] else: '\0', orig.info)
     of DotX:
       # `x.f` of a constant object: the value of its constructor's `(kv f v)`.
       # A field held in a nested parent constructor does not fold.

@@ -78,3 +78,25 @@ echo Obj.alt == nil
 show Arr[1]
 show Tup[1]
 show cstring(Dst)
+
+# Comparing a constant `cstring` with `nil` and indexing it are constant.
+const Letters = cstring"abc"
+const isNone = None == nil
+const isSome = Letters != nil
+const letter = Letters[1]
+const ending = Letters[3]
+echo isNone, " ", isSome, " ", letter, " ", ending == '\0'
+
+# A selector is only decided at compile time when its value is certain: `addr`
+# of a path can be `nil`, and a `ptr` to the literal has other elements.
+type
+  Choice = object
+    case k: bool
+    of true: a: int = 7
+    of false: b: int = 8
+  Wide = ptr UncheckedArray[int16]
+proc choose(p: nil ptr UncheckedArray[int]): Choice = Choice(k: addr(p[0]) == nil)
+let byAddr = choose(nil)
+if byAddr.k: echo byAddr.a
+let byWide = Choice(k: Wide(pointer(Letters))[0] == 25185'i16)
+if byWide.k: echo byWide.a
