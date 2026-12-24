@@ -22,6 +22,7 @@ import ".." / gear2 / modnames
 type
   ChoiceOption* = enum
     FindAll, FindOverloads, InnerMost
+    FindQualifier ## like `InnerMost`, where the name of a module can stand
 
 template buildTree*(dest: var TokenBuf; kind: StmtKind|ExprKind|TypeKind|SymKind|NimonyOther;
                     info: NifLineInfo; body: untyped) =
@@ -53,6 +54,16 @@ proc considerImportedSymbols(c: var SemContext; dest: var TokenBuf; name: StrId;
           if callable and not marker.containsOrIncl(defId):
             inc result
             dest.addSymUse(defId, info)
+
+proc considerReexportedModules(c: var SemContext; dest: var TokenBuf; name: StrId; info: NifLineInfo;
+                               marker: var HashSet[SymId]): int =
+  ## Adds the modules called `name` that this module's imports re-export.
+  result = 0
+  for k in stylesOfImport(c.reexportedModules, name, IgnoreStyleFeature in c.features):
+    for module in c.reexportedModules.getOrDefault(k):
+      if not marker.containsOrIncl(module):
+        inc result
+        dest.addSymUse(module, info)
 
 proc addSymUse*(dest: var TokenBuf; s: Sym; info: NifLineInfo) =
   dest.addSymUse(s.name, info)
@@ -191,7 +202,15 @@ proc rawBuildSymChoice(c: var SemContext; dest: var TokenBuf; identifier: StrId;
       return
     it = it.up
   let beforeImports = result
-  inc result, considerImportedSymbols(c, dest, identifier, info, marker, option)
+  # The name of a re-exported module is imported like any other name. Before a
+  # dot it beats the other imported names; elsewhere a module cannot stand, so
+  # it is only found (and then refused) if the name means nothing else.
+  if option == FindQualifier:
+    inc result, considerReexportedModules(c, dest, identifier, info, marker)
+  if option != FindQualifier or result == beforeImports:
+    inc result, considerImportedSymbols(c, dest, identifier, info, marker, option)
+  if option == FindAll or (option == InnerMost and result == 0):
+    inc result, considerReexportedModules(c, dest, identifier, info, marker)
   if nearest < 0 and result > beforeImports: nearest = result - beforeImports
   nearestIsUnique = nearest == 1
 
@@ -240,6 +259,8 @@ proc isDeclared*(c: var SemContext; name: StrId): bool =
     scope = scope.up
   for k in stylesOfImport(c.importTab, name, ignoreStyle):
     if k in c.importTab: return true
+  for k in stylesOfImport(c.reexportedModules, name, ignoreStyle):
+    if k in c.reexportedModules: return true
   result = false
 
 func openScope*(c: var SemContext) =
