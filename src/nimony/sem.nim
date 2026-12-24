@@ -2198,7 +2198,8 @@ proc evalConstCaseBranch(c: var SemContext; dest: var TokenBuf; it: var Item; ex
     # them through `semCaseOfValueImpl` would try to convert `int -> E` and
     # fail with a spurious type mismatch whose info points back into the
     # imported enum's declaration. Take the ordinals directly, emit them as
-    # case labels into `dest`, and track them in `seen`.
+    # case labels into `dest`, and track them in `seen`. Only a set that a
+    # sub-compile returned still spells its elements as fields or conversions.
     inc value # skip (setconstr
     skip value # skip element type
     while value.hasMore:
@@ -2206,8 +2207,8 @@ proc evalConstCaseBranch(c: var SemContext; dest: var TokenBuf; it: var Item; ex
         let rInfo = value.info
         var r = value
         inc r
-        let a = getConstOrdinalValue(r); skip r
-        let b = getConstOrdinalValue(r); skip r
+        let a = evalOrdinal(c, r); skip r
+        let b = evalOrdinal(c, r); skip r
         if a.isNaN or b.isNaN:
           buildErr c, dest, rInfo, "expected constant ordinal value"
           skip value   # the error path must still consume the element
@@ -2216,7 +2217,7 @@ proc evalConstCaseBranch(c: var SemContext; dest: var TokenBuf; it: var Item; ex
             buildErr c, dest, rInfo, "overlapping values"
           dest.takeTree value
       else:
-        let x = getConstOrdinalValue(value)
+        let x = evalOrdinal(c, value)
         let vInfo = value.info
         if x.isNaN:
           buildErr c, dest, vInfo, "expected constant ordinal value"
@@ -5255,7 +5256,7 @@ type
     runtimeCases: seq[RuntimeCase]
     branchOf: Table[SymId, int]
       ## selector -> index of the branch it filled; -1 for none
-    fieldTypes: Table[SymId, Cursor]
+    fields: Table[SymId, Local]
     forced: Table[SymId, int]
 
 proc buildObjConstrField(c: var SemContext; dest: var TokenBuf; st: var ObjInitState; field: Local;
@@ -5264,8 +5265,8 @@ proc buildObjConstrField(c: var SemContext; dest: var TokenBuf; st: var ObjInitS
                          isUnion = false) =
   let fieldSym = field.name.symId
   if st.recording:
-    # the parameter type `lowerToObjInit` gives this field, uninstantiated
-    st.fieldTypes[fieldSym] = field.typ
+    # `lowerToObjInit` derives this field's parameter from the declaration
+    st.fields[fieldSym] = field
   if setFields.hasKey(fieldSym):
     dest.addSubtree setFields.getOrQuit(fieldSym)
   elif isUnion:
@@ -5676,11 +5677,12 @@ proc lowerToObjInit(c: var SemContext; dest: var TokenBuf; start: int; typ: Curs
       decl.addDotToken() # export marker
       decl.addDotToken() # pragmas
       # `sink`: the arms move the arguments into the object, as the
-      # constructor they replace does
-      decl.addParLe(SinkT, info)
-      let ftyp = rec.fieldTypes.getOrQuit(p.field)
-      decl.addSubtree(if bindings.len != 0: instantiateType(c, ftyp, bindings) else: ftyp)
-      decl.addParRi()
+      # constructor they replace does. A `.cursor` field only borrows its value.
+      let field = rec.fields.getOrQuit(p.field)
+      let owns = not hasPragma(field.pragmas, CursorP)
+      if owns: decl.addParLe(SinkT, info)
+      decl.addSubtree(if bindings.len != 0: instantiateType(c, field.typ, bindings) else: field.typ)
+      if owns: decl.addParRi()
       decl.addDotToken() # default value
       decl.addParRi()
     decl.addParRi() # params
