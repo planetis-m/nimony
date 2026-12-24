@@ -1266,18 +1266,19 @@ proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
       for k in 0 ..< tail.len:
         # A variadic call shape's tail: word-sized parameters placed where the
         # convention puts them. Their types are the ABI's words, not the arguments'
-        # Leng types — an aggregate is its one word (or the pointer to its copy).
+        # Leng types — an aggregate is its words (or the pointer to its copy).
         let pl = plan.args[fixedSlots.len + k]
         g.ab.tree ParamD:
           g.ab.symDef g.paramName(pl.ord)
           if pl.onStack: g.ab.keyword SO
           elif pl.isFloat: g.ab.xmmReg amd.floatArgRegs[pl.fpIndex]
           elif pl.isAgg:
-            g.ab.tree RegsD: g.ab.rawReg amd.gprAt(pl)
+            g.ab.tree RegsD:
+              for w in 0 ..< pl.words: g.ab.rawReg amd.gprAt(pl, w)
           else: g.ab.rawReg amd.gprAt(pl)
           if pl.isFloat: g.ab.floatType(64)
           elif pl.isAgg and not pl.byRef:
-            g.ab.arrayType: (g.ab.uintType(64); g.ab.intLit 1)
+            g.ab.arrayType: (g.ab.uintType(64); g.ab.intLit int64(pl.words))
           else: g.ab.uintType(64)
     else:
       skip c                                    # no params slot
@@ -1683,13 +1684,16 @@ proc variadicTarget*(g: var CodeGen; asmName: SymId; slots: openArray[AsmSlot];
   ## The symbol a call to the `{.varargs.}` extern `asmName` goes through: a
   ## declaration of this call's SHAPE (see `VariadicExtern`), registered for the
   ## driver to emit. The tail's positions follow the convention, so the shape is
-  ## what each slot IS: a double, an integer word, an aggregate by value, or one
+  ## what each slot IS: a double, an integer word, an aggregate's words, or one
   ## passed by reference.
+  let amd = if g.prog.windows: win64Machine else: g.md      # as in `callConvOf`
   var key = ""
   for s in slots.toOpenArray(fixed, slots.len - 1):
     case s.kind
     of AFloat: key.add 'f'
-    of AMem: key.add(if win64Machine.passesByRef(s.size): 'r' else: 'a')
+    of AMem:
+      if amd.passesByRef(s.size): key.add 'r'
+      else: key.add 'a' & $((s.size + 7) div 8)
     else: key.add 'i'
   let ex = externOf(g.prog, asmName)
   assert ex.asmName != NoSymId, "arkham x64: a variadic call to an unknown extern " & g.spelling(asmName)

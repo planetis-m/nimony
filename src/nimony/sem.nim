@@ -4181,6 +4181,10 @@ proc semFor(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let beforeCall = dest.len
   semExpr c, dest, iterCall, {PreferIterators, KeepMagics}
   it.n = iterCall.n
+  if iterCall.typ.typeKind == AutoT and dest[beforeCall].kind == TagLit and
+      dest[beforeCall].tagId == TagId(UnpackTagId):
+    # the loop of a nested template is checked again when the outer one expands
+    iterCall.typ = c.types.untypedType
   if tryForLoopPlugin(c, dest, it, forHeadPos, beforeCall, info, iterCall.typ, forStart):
     return
   var isMacroLike = false
