@@ -140,7 +140,6 @@ proc importSingleFile*(c: var SemContext; dest: var TokenBuf; f1: ImportedFilena
   # `m`, past the re-export's filter, and clash with an import aliased to the
   # same name. Re-exporting the whole module (`export m`) brings its name along.
   if f1.name != "" or mode.kind != FromImport:
-    let s = Sym(kind: ModuleY, name: result, pos: ImportedPos)
     # An import that lands under this module's own name shadows the implicit
     # self-module symbol, exactly like in Nim: after `import std/math as m`
     # inside `m.nim`, `m.sin` is math's `sin` and `m` no longer qualifies this
@@ -149,7 +148,10 @@ proc importSingleFile*(c: var SemContext; dest: var TokenBuf; f1: ImportedFilena
     # dies with "ambiguous identifier" (nim-lang/nimony#2308). A no-op whenever
     # the names differ, which is the normal case.
     c.currentScope.removeOverloadable(moduleName, c.selfModuleSym)
-    c.currentScope.addOverloadable(moduleName, s)
+    if f1.name != "":
+      c.currentScope.addOverloadable(moduleName, Sym(kind: ModuleY, name: result, pos: ImportedPos))
+    else:
+      c.reexportedModules.mgetOrPut(moduleName, @[]).add result
   let module = addr c.importedModules.mgetOrPut(result, ImportedModule(path: f2, fromPlugin: f1.plugin))
   loadInterface suffix, module.iface, result, c.importTab, c.converters,
                 exports, mode

@@ -1681,6 +1681,7 @@ proc semIdentImpl(c: var SemContext; dest: var TokenBuf; n: var Cursor; ident: S
                   flags: set[SemFlag]; nearestIsUnique: var bool): Sym =
   let mode =
     if AllowOverloads in flags: FindOverloads
+    elif AllowModuleSym in flags: FindQualifier
     else: InnerMost
   let insertPos = dest.len
   let info = n.endInfo
@@ -2529,7 +2530,7 @@ proc semDotAsgn(c: var SemContext; dest: var TokenBuf; it: var Item; info: NifLi
   let dotLhsOrig = dot.n
   var dotLhsBuf = createTokenBuf(4)
   var dotLhs = Item(n: dot.n, typ: c.types.autoType)
-  semExpr c, dotLhsBuf, dotLhs, {KeepMagics}
+  semExpr c, dotLhsBuf, dotLhs, {KeepMagics, AllowModuleSym}
   dot.n = dotLhs.n
   dotLhs.n = cursorAt(dotLhsBuf, 0)
   let fieldName = takeIdent(dot.n)
