@@ -454,7 +454,6 @@ proc semTemplLocal(c: var UntypedCtx; dest: var TokenBuf; n: var Cursor; k: SymK
   copyInto dest, n:
     let nameStart = dest.len
     takeTree dest, n # name
-    addDecl(c, dest, local.name, local.pragmas, k, nameStart, declStart)
     takeTree dest, n # exported
     semTemplPragmas c, dest, n # pragmas
     if n.isDotToken and (k == ConstY or k == ParamY and not local.val.isDotToken):
@@ -481,8 +480,12 @@ proc semTemplLocal(c: var UntypedCtx; dest: var TokenBuf; n: var Cursor; k: SymK
       inc n
     else:
       semTemplType c, dest, n # type
-    let valueStart = dest.len
+    var valueStart = dest.len
     semTemplBody c, dest, n # value
+    # As in `semLocal`, the name is visible only after its own type and value.
+    let valueLen = dest.len - valueStart
+    addDecl(c, dest, local.name, local.pragmas, k, nameStart, declStart)
+    valueStart = dest.len - valueLen # `addDecl` can change the width of the name
     if c.redeclared.len > redeclaredBefore:
       # Like `semLocal`: the error takes the value's place, so the declaration
       # stays well-formed and still a statement.
@@ -664,10 +667,22 @@ proc semTemplBody*(c: var UntypedCtx; dest: var TokenBuf; n: var Cursor) =
         discard c.whenFrames.pop()
       of WhileS:
         copyInto dest, n:
+          openScope c # a declaration in the condition is local to the loop
           semTemplBody c, dest, n
           openScope c
           semTemplBody c, dest, n
           closeScope c
+          closeScope c
+      of DeferS:
+        openScope c
+        semTemplBodySons c, dest, n
+        closeScope c
+      of TryS:
+        copyInto dest, n:
+          while n.hasMore: # the body, then the `except` and `finally` arms
+            openScope c
+            semTemplBody c, dest, n
+            closeScope c
       of CaseS:
         dest.addParLe(n.cursorTagId, n.info)
         openScope c
