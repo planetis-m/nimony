@@ -461,19 +461,20 @@ proc genAggrInPlace*(g: var CodeGen; c: Cursor; p: Reg)
 proc genZeroFill*(g: var CodeGen; p: Reg; total: int)
 proc binMemLval(g: var CodeGen; op: X64Inst; dest: Reg; c: Cursor)
 
-proc aggrArgSource(g: var CodeGen; a: Cursor; tcur: Cursor; tn: SymId):
+proc aggrArgSource(g: var CodeGen; a: Cursor; tcur: Cursor; tn: SymId; copy: bool):
                   (SymId, Reg, bool) =
   ## Reach the bytes of a NON-LVALUE aggregate call argument `a` of nominal type `tn`,
   ## and describe where they are as `(home, ptrReg, isTvar)`: a named stack slot
   ## (`home`), a pointer already in a register (`ptrReg` — a >16B by-ref param), or a
   ## module-level symbol read through its address (both empty/`NoReg`; `isTvar` picks
   ## FS-relative over RIP-relative). An `(oconstr …)`/`(aconstr …)` is BUILT here into a
-  ## synthetic slot and reported as that `home`. Shared by the register-passed and the
+  ## synthetic slot and reported as that `home`, and with `copy` so is any other `a`
+  ## (see `byRefArgNeedsCopy`). Shared by the register-passed and the
   ## stack-passed marshalling in `emitCallInner` — only the destination differs.
   var home = NoSymId
   var ptrReg = NoReg
   var isTvar = false
-  if a.kind == Symbol:
+  if a.kind == Symbol and not copy:
     let sloc = g.plan.locationOfSym(a.symId, cursorToPosition(g.buf[], a))
     if sloc.kind in {NamedStack, StackPtr}:
       # By NAME either way: the readers (`transferAggrWords`, `aggrSrcEnd`,
@@ -491,7 +492,7 @@ proc aggrArgSource(g: var CodeGen; a: Cursor; tcur: Cursor; tn: SymId):
     else:
       raiseAssert "arkham x64: aggregate symbol arg neither local nor global: " & g.spelling(a.symId) &
         " (locKind=" & $sloc.kind & ")"
-  else:                                           # oconstr/aconstr: build into a temp
+  else:                                           # oconstr/aconstr/copy: build into a temp
     let pos = cursorToPosition(g.buf[], a)
     home = g.lengSym(synth("aggtmp") & $pos & ".0")
     g.emTypedStackVar(home, tcur)
@@ -4517,8 +4518,9 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
               else: (m.kind = msLoc; m.loc = p)
             elif p.kind == InReg: (m.kind = msPtrWord; m.r = p.r; m.reads = {p.r})
             else: (m.kind = msSlotPtrWord; m.loc = p)
+        let copy = pl.byRef and g.byRefArgNeedsCopy(a, tgt, j)
         var staged = NoReg
-        if a.kind == TagLit and a.exprKind in {DotC, DerefC, AtC, PatC}:
+        if not copy and a.kind == TagLit and a.exprKind in {DotC, DerefC, AtC, PatC}:
           # The address is the computed part. When every word goes now it needs
           # a register only for the moves that follow at once; else a park.
           g.emitLvalue(a)
@@ -4542,8 +4544,8 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
         else:
           # In memory already, or BUILT into memory here (a constructor into its
           # synthetic slot) — which is what phase 1 exists for.
-          let (home, ptrReg, isTvar) = g.aggrArgSource(a, tcur, tn)
-          let hl = (if home != NoSymId and a.kind == Symbol:
+          let (home, ptrReg, isTvar) = g.aggrArgSource(a, tcur, tn, copy)
+          let hl = (if home != NoSymId and a.kind == Symbol and not copy:
                       g.plan.locationOfSym(home, cursorToPosition(g.buf[], a))
                     else: noLoc)
           if ptrReg != NoReg:
