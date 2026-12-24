@@ -731,6 +731,16 @@ proc resolveCyclicImports(c: var SemContext) =
           c.importTab.mgetOrPut(nameId, @[]).addIfAbsent(moduleSym)
         module.iface.mgetOrPut(nameId, @[]).addIfAbsent(symId)
 
+proc importCyclicConverters(c: var SemContext;
+                            converters: Table[string, seq[(SymId, SymId)]]) =
+  ## Make the converters of deferred cyclic imports applicable, as
+  ## `loadInterface` does for a plain import. `converters` maps the suffix of
+  ## each group member to its exported converters. Call after phase2.
+  for (suffix, _, filter) in c.deferredCyclicImports:
+    for (root, conv) in converters.getOrDefault(suffix):
+      if filterAllows(filter, pool.symNameId(conv)):
+        c.converters.mgetOrPut(root, @[]).addIfAbsent(conv)
+
 proc initSemContext(suffix: string; config: ProgramContext; moduleFlags: set[ModuleFlag];
                     commandLineArgs, hostCommandLineArgs: string; canSelfExec: bool): SemContext =
   result = SemContext(
@@ -860,6 +870,12 @@ proc semcheckCycleGroup(infiles, outfiles: seq[string]; config: sink NifConfig;
   for i in 0..<modules.len:
     if modules[i].c.deferredCyclicImports.len > 0:
       resolveCyclicImports(modules[i].c)
+
+  var converters = initTable[string, seq[(SymId, SymId)]]()
+  for i in 0..<modules.len:
+    converters[modules[i].c.thisModuleSuffix] = modules[i].c.converterIndexMap
+  for i in 0..<modules.len:
+    importCyclicConverters(modules[i].c, converters)
 
   # Phase 3: Check bodies for all modules
   for i in 0..<modules.len:
