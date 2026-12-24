@@ -188,9 +188,17 @@ proc compatBundleVarargsInMatch*(c: var SemContext; m: var Match;
     var typeArgs = createTokenBuf(8)
     typeArgs.addSubtree rangeType
     typeArgs.addSubtree elemTypeC
-    let inst = c.requestRoutineInstance(origin, typeArgs, inferred, info)
+    var fn = createTokenBuf(8)
+    if c.inGenericDefinition == 0:
+      let inst = c.requestRoutineInstance(origin, typeArgs, inferred, info)
+      fn.addSymUse inst.targetSym, info
+    else:
+      # in generics, cannot instantiate yet (as in `addArgsInstConverters`)
+      fn.buildTree AtX, info:
+        fn.addSymUse origin, info
+        fn.add typeArgs
 
-    addOpenArrayBundle m.args, inst.targetSym, elemTypeC, rangeType,
+    addOpenArrayBundle m.args, cursorAt(fn, 0), elemTypeC, rangeType,
                        sub(beginRead(flat)), m.varargsCount, info
 
     if trailing.len > 0:

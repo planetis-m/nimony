@@ -673,7 +673,9 @@ proc expandTemplate*(c: var SemContext; dest: var TokenBuf;
           else:
             var elemType = createTokenBuf(8)
             expandTemplateImpl c, elemType, e, elem, atToplevel = false
-            addOpenArrayBundle slot, toOpenArraySym(), cursorAt(elemType, 0),
+            var fn = createTokenBuf(1)
+            fn.addSymUse toOpenArraySym(), info
+            addOpenArrayBundle slot, cursorAt(fn, 0), cursorAt(elemType, 0),
                                indexRangeType(c, varargsCount, info),
                                e.firstVarargMatch, varargsCount, info
             e.formalParams[name] = cursorAt(slot, 0)
