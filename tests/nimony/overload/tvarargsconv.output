@@ -17,3 +17,11 @@ n
 n
 slot
 2
+one int
+one slot
+two int, slot
+two int, slot
+two slot
+tone int
+pair W, slot
+view openArray

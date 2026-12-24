@@ -54,3 +54,24 @@ converter toW(x: string): W = W()
 proc lenOf(x: W; ys: varargs[string, `$`]) = echo ys.len
 proc forward(xs: varargs[string, `$`]) = lenOf("a", xs)
 forward("p", "q")
+
+# A parameter of its own beats a place in a slot (llms#537).
+proc one(x: int) = echo "one int"
+proc one(xs: varargs[int]) = echo "one slot"
+one(1)
+one(1, 2)
+proc two(xs: varargs[int]) = echo "two slot"
+proc two(x: int; ys: varargs[int]) = echo "two int, slot"
+two(1)
+two(1, 2)
+two()
+template tone(xs: varargs[untyped]) = echo "tone slot"
+template tone(x: int) = echo "tone int"
+tone(1)
+# but only when neither call converts an argument
+proc pair(x: W; y: W) = echo "pair W, W"
+proc pair(x: W; ys: varargs[string]) = echo "pair W, slot"
+pair("a", "b")
+proc view(xs: varargs[int]; a, b: int) = echo "view slot"
+proc view(xs: openArray[int]; rest: varargs[int]) = echo "view openArray"
+view(toOpenArray([1, 2]), 8, 9)
