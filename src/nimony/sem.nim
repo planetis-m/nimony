@@ -2064,15 +2064,30 @@ proc addRoutineTypePragmas(dest: var TokenBuf; pragmas: Cursor; info: NifLineInf
     dest.addParPair Nimcall, info
     dest.addParRi()
 
-proc addVarargsParameter(c: var SemContext; dest: var TokenBuf; paramsAt: int; info: NifLineInfo) =
+proc semUnpack(c: var SemContext; dest: var TokenBuf; it: var Item) =
+  let param = macroVarargs(c)
+  if param != NoSymId:
+    var buf = createTokenBuf(2)
+    buf.addSymUse param, it.n.info
+    var arg = Item(n: beginRead(buf), typ: it.typ)
+    semExpr c, dest, arg
+    it.typ = arg.typ
+    it.kind = arg.kind
+    skip it.n
+  else:
+    takeInto dest, it.n:
+      discard
+
+proc addVarargsParameter(c: var SemContext; dest: var TokenBuf; paramsAt: int; info: NifLineInfo;
+                         raw = false) =
+  ## `raw`: the parameter's type is `varargs[untyped]`.
   ## The enclosing routine tree must still be open when this runs:
   ## `insert`/`replace` maintain the open-tag bookkeeping but cannot widen
   ## the sealed jump of an enclosing scope.
-  const vanon = "`vanon" # unspellable: a user param or body cannot name it
   # The name is a symbol definition, as for every other param. It is always
   # local: proc type params are local syms too, and the proc type path calls
   # this after closing the param scope.
-  var paramName = vanon
+  var paramName = HiddenVarargsName
   c.makeLocalSym(paramName)
   # nifcore has no standalone open tokens: build the `(param …)` subtree as a
   # sealed buffer via the open-tag bookkeeping.
@@ -2081,7 +2096,9 @@ proc addVarargsParameter(c: var SemContext; dest: var TokenBuf; paramsAt: int; i
   varargsParam.addSymDef(pool.symId(paramName), info)
   varargsParam.addDotToken(info) # export marker
   varargsParam.addDotToken(info) # pragmas
-  varargsParam.addParPair(VarargsT, info)
+  varargsParam.addParLe(VarargsT, info)
+  if raw: varargsParam.addParPair(UntypedT, info)
+  varargsParam.addParRi()
   varargsParam.addDotToken(info) # value
   varargsParam.addParRi()
   if dest[paramsAt].kind == DotToken:
@@ -2102,7 +2119,7 @@ proc addVarargsParameter(c: var SemContext; dest: var TokenBuf; paramsAt: int; i
           let paramStart = n
           n = sub(n)
           let lit = takeIdent(n)
-          if lit != StrId(0) and pool.strings[lit] == vanon:
+          if lit != StrId(0) and pool.strings[lit] == HiddenVarargsName:
             # already added:
             return
           while n.hasMore: skip n
@@ -7342,8 +7359,7 @@ proc semExpr*(c: var SemContext; dest: var TokenBuf; it: var Item; flags: set[Se
     of ArratX, PatX:
       semTypedAt c, dest, it
     of UnpackX:
-      takeInto dest, it.n:
-        discard
+      semUnpack c, dest, it
     of FieldsX, FieldpairsX, InternalFieldPairsX:
       takeTree dest, it.n
     of OchoiceX, CchoiceX:

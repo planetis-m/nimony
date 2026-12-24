@@ -48,12 +48,16 @@ type
       ## implicit generic parameters (`implicitGenerics`); nil otherwise.
     implicitTypevars*: seq[(SymId, SymId)]
       ## the (named type class or `NoSymId`, typevar) pairs they declared so far
+    varargsSlot*: SymId ## whose arguments `unpack()` in its body means, if set
     parent*: SemRoutine
 
 func createSemRoutine*(kind: SymKind; parent: SemRoutine): SemRoutine =
   result = SemRoutine(kind: kind, parent: parent, resId: SymId(0))
 
 const
+  HiddenVarargsName* = "`vanon" ## the parameter `{.varargs.}` adds; unspellable
+  MacroVarargsName* = "`unpack()" ## what it is called in the module of a compiled
+                                  ## macro; unspellable, too
   MaxNestedTemplates* = 100
   MaxInstantiationDepth* = 25
     ## limit for nested generic routine instantiations; polymorphic recursion
@@ -114,6 +118,7 @@ type
     bits*: int
     size*: int  ## value of `{.size: X.}` pragma in bytes; 0 if not set
     hasVarargs*: NifLineInfo
+    rawVarargs*: bool ## `{.varargs: untyped.}`: the arguments are not checked
     intrinsic*: IntrinsicOp  ## the `{.instruction: "X".}` / `{.intrinsic: "X".}` row,
                              ## or `NoIntrinsicOp`. Its signature is checked
                              ## against the row in `semProcImpl`, where the

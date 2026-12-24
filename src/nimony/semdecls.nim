@@ -1499,16 +1499,26 @@ proc attachSpecialProc(c: var SemContext; dest: var TokenBuf; kind: SymKind;
 func untypedIsActive(c: SemContext; crucial: CrucialPragma): bool {.inline.} =
   result = UntypedP in crucial.flags or UntypedFeature in c.features
 
+proc findVarargsSlot(r: SemRoutine; params: Cursor) =
+  ## Sets what `unpack()` means in the body of `r`.
+  if params.substructureKind == ParamsU:
+    var n = sub(params)
+    while n.hasMore:
+      let p = asLocal(n)
+      if p.typ.typeKind == VarargsT or pool.symBasename(p.name.symId) == MacroVarargsName:
+        r.varargsSlot = p.name.symId
+      skip n
+
 proc hasNimNodeParam(dest: var TokenBuf; beforeParams: int): bool =
-  ## Whether the `(params ...)` at `beforeParams` has a `param` that is not
-  ## `varargs`: the plugin passes it as a `NimNode`. A `static` parameter is
-  ## tagged `staticParam`, so it does not count.
+  ## Whether the `(params ...)` at `beforeParams` has a `param`: the plugin
+  ## passes it as a `NimNode`. A `static` parameter is tagged `staticParam`, so
+  ## it does not count.
   result = false
   var n = cursorAt(dest, beforeParams)
   if n.substructureKind != ParamsU:
     return
   n.loopInto:
-    if n.substructureKind == ParamU and asLocal(n).typ.typeKind != VarargsT:
+    if n.substructureKind == ParamU:
       return true
     skip n
 
@@ -1840,7 +1850,10 @@ proc semProcImpl(c: var SemContext; dest: var TokenBuf; it: var Item; kind: SymK
       c.routine.pragmas = crucial.flags
       c.routine.raisesType = crucial.raisesType
       if crucial.hasVarargs.isValid:
-        addVarargsParameter c, dest, beforeParams, crucial.hasVarargs
+        # a macro gets every argument as written
+        addVarargsParameter c, dest, beforeParams, crucial.hasVarargs,
+                            crucial.rawVarargs or kind == MacroY
+      findVarargsSlot c.routine, readonlyCursorAt(dest, beforeParams)
       if crucial.magic.len > 0:
         exportMarkerBecomesNifTag c, dest, beforeExportMarker, crucial
       if status == OkExistingFresh and InjectP in crucial.flags:

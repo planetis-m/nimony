@@ -499,6 +499,33 @@ template echo*() {.varargs} =
   stdout.writeLine()
 ```
 
+The arguments are checked before the template is expanded. With
+`{.varargs: untyped.}` they are passed on as written, so they can also be code
+that has no meaning at the call, such as the `of` branches a
+[plugin](plugins.md) takes:
+
+```nim
+template lex*(s: string; pos: var int): untyped {.varargs: untyped, plugin: "deps/regex".}
+```
+
+On a macro, `unpack()` is a `NimNode` whose children are the arguments. A macro's
+arguments are never checked, so here `{.varargs.}` and
+`{.varargs: untyped.}` mean the same:
+
+```nim
+import std / [syncio, macros]
+
+macro echoAll(prefix: untyped): untyped {.varargs.} =
+  result = newStmtList()
+  for a in unpack(): result.add newCall("echo", prefix, a)
+
+echoAll("arg: ", 1, "two")
+```
+
+`unpack()` belongs to the innermost template or macro that has the pragma. A
+proc nested in a macro needs the `closure` pragma to use the macro's `unpack()`,
+as for any other local of the macro.
+
 
 
 ## Tuples and object types
@@ -5584,7 +5611,9 @@ parameters are marked as `byref` in an `importc` proc, these params translate to
 
 
 ### Varargs pragma
-The `varargs` pragma can be applied to procs, proc types and templates.
+The `varargs` pragma can be applied to procs, proc types, templates and macros;
+see [varargs](#varargs). On a template or macro it can be written
+`{.varargs: untyped.}`: the arguments are then passed on without being checked.
 
 
 
