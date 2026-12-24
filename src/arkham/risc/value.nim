@@ -1862,6 +1862,19 @@ proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
     g.genStore(rhs, namedStackLoc(home, g.exprSlot(rhs)))
     g.genAggrCopyStore(rhs, dst, aggrSize, srcSlot = home)
     return
+  if dstAggr and dst.kind == Mem and dst.cur.kind == Symbol and
+     rhs.kind == TagLit and rhs.exprKind == CallC:
+    # A pointer-homed aggregate parameter: its register holds the buffer address. It
+    # is read before the call, which the register need not survive.
+    var d = dontCare
+    if aggrSize > 2 * wordSize():
+      g.movReg(g.indirectResultReg, g.plan.homeOfSym(dst.cur.symId).r)
+      g.emitCall(rhs, d, hiddenPtr = true)
+    else:
+      # Passed on the stack, so the home is callee-saved and outlives the call.
+      g.emitCall(rhs, d)
+      g.regsToStruct(dst.cur.symId, g.varType.getOrQuit(dst.cur.symId), 0)
+    return
   if rhs.kind == TagLit and rhs.exprKind in {ConvC, CastC} and
      g.exprSlot(rhs).kind == AMem:
     # A distinct / representation-preserving conversion of an AGGREGATE (`Path(s)` for
