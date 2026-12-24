@@ -227,6 +227,9 @@ const
     # Object slicing into a global, field, element, pointee or register-homed
     # parameter: arkham copies the base part itself, C reads the base member.
     "tests/nimony/object/tslice_store",
+    # A by-value object the callee writes at its source: the caller makes the copy
+    # the reference points to, which the C compiler does under `nimony c`.
+    "tests/nimony/object/tbyvalue_copy",
     # Portable intrinsics: `(instr …)` lowers to the target's own instruction —
     # x86-64 `bsf`, AArch64 `rbit`+`clz` — so this is the one test whose point is
     # that the C and native backends agree on results they reach by different

@@ -58,7 +58,7 @@ from a64 import nil
 
 include compat2   # getOrQuit on host Nim
 
-proc marshalStackAggrArg(g: var CodeGen; a: Cursor; paramNm: SymId)    # defined below
+proc marshalStackAggrArg(g: var CodeGen; a: Cursor; paramNm: SymId; copy: bool)    # defined below
 
 # ── 64-bit scalars on a 32-bit target (Cortex-M, RV32) ──────────────────────
 # Defined in the wide-integer section at the end of this module, because they
@@ -1147,6 +1147,14 @@ proc storeScalar*(g: var CodeGen; dst, v: Location) =
 
 # ── aggregates ───────────────────────────────────────────────────────────────
 
+proc aggrArgTemp(g: var CodeGen; a: Cursor): SymId =
+  ## A stack slot of the caller's own holding the value of the aggregate argument `a`.
+  result = g.lengSym(synth("aggtmp") & $g.posOf(a) & ".0")
+  let t = g.getType(a)
+  g.emTypedStackVar(result, t)
+  g.varType[result] = t.symId
+  g.genStore(a, namedStackLoc(result, g.exprSlot(a)))
+
 proc aggrArgAddr*(g: var CodeGen; a: Cursor; dst: Reg) =
   ## Put the ADDRESS of an aggregate call-argument SOURCE into `dst` (a usable scratch
   ## register). Mirrors the register-marshalling source dispatch — a symbol local/global,
@@ -1191,14 +1199,10 @@ proc aggrArgAddr*(g: var CodeGen; a: Cursor; dst: Reg) =
           g.ab.tree MovA64: (g.emWordThroughPtr(dst, k); g.emReg pairWord(hl, k))
       else: g.ab.tree LeaA64: (g.emReg dst; g.ab.sym home)
   else:                                                 # oconstr/aconstr → build into a temp, then &temp
-    let pos = g.posOf(a)
-    let home = g.lengSym(synth("aggtmp") & $pos & ".0")
-    g.emTypedStackVar(home, g.getType(a))
-    g.varType[home] = g.getType(a).symId
-    g.genStore(a, namedStackLoc(home, g.exprSlot(a)))
+    let home = g.aggrArgTemp(a)
     g.ab.tree LeaA64: (g.emReg dst; g.ab.sym home)
 
-proc marshalStackAggrArg(g: var CodeGen; a: Cursor; paramNm: SymId) =
+proc marshalStackAggrArg(g: var CodeGen; a: Cursor; paramNm: SymId; copy: bool) =
   ## Write an aggregate call argument that did NOT fit the integer arg registers to its
   ## outgoing stack slot(s) `(mem (sp) (arg paramNm [k]))`. The fixed frame keeps SP
   ## constant, so the source is read and the slots written at stable offsets — no
@@ -1217,8 +1221,12 @@ proc marshalStackAggrArg(g: var CodeGen; a: Cursor; paramNm: SymId) =
   let tn = tcur.symId
   let sz = aggrByteSize(g.prog, tn)
   let byRef = sz > g.md.aggrByRefThreshold
+  let tmp = if copy: g.aggrArgTemp(a) else: NoSymId
   let src = g.takeBridge()
-  g.aggrArgAddr(a, src)                                 # &source (by-value) / the pointer (by-ref)
+  if copy:
+    g.ab.tree LeaA64: (g.emReg src; g.ab.sym tmp)
+  else:
+    g.aggrArgAddr(a, src)                               # &source (by-value) / the pointer (by-ref)
   if byRef:
     g.ab.tree MovA64:
       g.ab.tree MemX: (g.emReg SP; g.ab.tree ArgX: g.ab.sym paramNm)
@@ -4401,7 +4409,7 @@ proc emitCall*(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = false;
         g.plan.hasStackVars = true
         # The outgoing slot IS the park: stored now, from wherever the value is.
         if g.exprSlot(a).kind == AMem:
-          g.marshalStackAggrArg(a, g.paramName(j))
+          g.marshalStackAggrArg(a, g.paramName(j), pl.byRef and g.byRefArgNeedsCopy(a, tgt, j))
         elif pl.isFloat:
           # A float past the SIMD argument registers: into a float temp (or its
           # spill slot, pool dry) and `fstr`d to its outgoing slot. The width is the
@@ -4464,7 +4472,8 @@ proc emitCall*(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = false;
               else: (m.kind = msLoc; m.loc = p)
             elif p.kind == InReg: (m.kind = msPtrWord; m.r = p.r; m.reads = {p.r})
             else: (m.kind = msSlotPtrWord; m.loc = p)
-        if a.kind == TagLit and a.exprKind in {DotC, DerefC, AtC, PatC}:
+        let copy = pl.byRef and g.byRefArgNeedsCopy(a, tgt, j)
+        if not copy and a.kind == TagLit and a.exprKind in {DotC, DerefC, AtC, PatC}:
           # The address is the computed part: into a park, words read through it.
           g.emitLvalue(a)
           let p = g.park(addrSlot())
@@ -4477,7 +4486,7 @@ proc emitCall*(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = false;
             g.dropBridge b
           g.freeLvalTemps(a)
           fromPtr(p)
-        elif a.kind == Symbol and g.lookupSym(aSym).cat in {scGlobal, scTvar}:
+        elif not copy and a.kind == Symbol and g.lookupSym(aSym).cat in {scGlobal, scTvar}:
           let isTvar = g.lookupSym(aSym).cat == scTvar
           for m in ms.mitems:
             m.name = aSym; m.isTvar = isTvar
@@ -4489,11 +4498,7 @@ proc emitCall*(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = false;
           # In memory already, or BUILT into memory here (a constructor into its
           # synthetic slot) — which is what phase 1 exists for.
           var home = aSym
-          if a.kind != Symbol:
-            home = g.lengSym(synth("aggtmp") & $g.posOf(a) & ".0")
-            g.emTypedStackVar(home, tcur)
-            g.varType[home] = tn
-            g.genStore(a, namedStackLoc(home, callArgSlots[j]))
+          if a.kind != Symbol or copy: home = g.aggrArgTemp(a)
           let hh = g.plan.homeOfSym(home)
           case hh.kind
           of InReg: fromPtr(regLoc(hh.r, addrSlot()))
