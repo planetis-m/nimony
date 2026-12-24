@@ -24,7 +24,7 @@ mostly based on templates so there might be more inconsistencies
 import std/[assertions, sets, tables, hashes]
 include ".." / lib / nifprelude
 include ".." / lib / compat2
-import nimony_model, decls, programs, semdata, sembasics, asthelpers, symtabs
+import nimony_model, decls, programs, semdata, sembasics, asthelpers, symtabs, semimport
 
 proc semBindStmt(c: var SemContext; dest: var TokenBuf; n: var Cursor; toBind: var HashSet[SymId]) =
   dest.addParLe(n.cursorTagId, n.info)
@@ -92,10 +92,15 @@ type
     dirty: bool
     toBind: HashSet[SymId]
     toMixin: HashSet[StrId]
+    hasVarargsSlot: bool ## the routine has arguments to `unpack()`
     scopeIntroducedInjects: seq[HashSet[StrId]]
     currentInjects: HashSet[StrId]
     params, gensyms: HashSet[SymId]
     inNestedRoutine: int
+    inNestedMeta: int ## in the body of a nested template or macro
+    inUnpackVars: bool ## declaring the variable of an `unpack()` loop: it stands
+                       ## for an argument, so it is neither injected nor named by
+                       ## a parameter
     noGenSym: int
     inTemplateHeader: int
     whenFrames: seq[WhenFrame]
@@ -116,6 +121,7 @@ proc addParams*(c: var UntypedCtx; dest: var TokenBuf; paramsStart: int) =
       while read.hasMore:
         let param = asLocal(read)
         incl c.params, param.name.symId
+        if param.typ.typeKind == VarargsT: c.hasVarargsSlot = true
         skip read
 
 proc openScope(c: var UntypedCtx) =
@@ -215,8 +221,9 @@ proc addDecl(c: var UntypedCtx; dest: var TokenBuf; name, pragmas: Cursor; k: Sy
   if c.mode == UntypedTemplate:
     # locals default to 'gensym', fields default to 'inject';
     # `dirty` templates treat every non-param decl as inject:
-    if (not pragmas.isDotToken and symBinding(pragmas) == spInject) or
-        k in {FldY, GfldY} or (c.dirty and k != ParamY):
+    if not c.inUnpackVars and
+        ((not pragmas.isDotToken and symBinding(pragmas) == spInject) or
+         k in {FldY, GfldY} or (c.dirty and k != ParamY)):
       # even if injected, don't produce a sym choice here:
       #n = semTemplBody(c, n)
       var newNameBuf = createTokenBuf(4)
@@ -230,7 +237,9 @@ proc addDecl(c: var UntypedCtx; dest: var TokenBuf; name, pragmas: Cursor; k: Sy
         dest.replace(newName, nameStart)
     else:
       var newNameBuf = createTokenBuf(4)
-      let hasParam = getIdentReplaceParams(c, newNameBuf, name)
+      var hasParam = false
+      if c.inUnpackVars: newNameBuf.addSubtree name
+      else: hasParam = getIdentReplaceParams(c, newNameBuf, name)
       var newName = cursorAt(newNameBuf, 0)
       if not hasParam:
         let info = newName.info
@@ -239,11 +248,13 @@ proc addDecl(c: var UntypedCtx; dest: var TokenBuf; name, pragmas: Cursor; k: Sy
           # one. Its uses are bound to this symbol already; renaming the
           # declaration would orphan them.
           c.gensyms.incl newName.symId
-        elif newName.kind != Symbol and not (newName.isIdent and pool.strings[newName.strId] == "_"):
+        elif newName.kind != Symbol and (c.inUnpackVars or
+            not (newName.isIdent and pool.strings[newName.strId] == "_")):
           var ident = pool.strings[takeIdent(newName)]
           let lit = pool.strings.getOrIncl(ident)
           let sibling = siblingBranchSym(c, lit)
           var symName = ident
+          if c.inUnpackVars: c.currentInjects.excl lit # it hides an outer one
           if sibling == SymId(0):
             # Templates need cross-module-unique sym names; `makeLocalSym`
             # only guarantees per-module uniqueness via `c.locals`, so a
@@ -499,6 +510,7 @@ proc semTemplRoutineDecl(c: var UntypedCtx; dest: var TokenBuf; n: var Cursor; k
   let orig = n
   let routine = asRoutine(orig)
   let declStart = dest.len
+  if k in {TemplateY, MacroY}: inc c.inNestedMeta
   copyInto dest, n: # proc/func/etc tag
     let nameStart = dest.len
     takeTree dest, n # name
@@ -530,6 +542,7 @@ proc semTemplRoutineDecl(c: var UntypedCtx; dest: var TokenBuf; n: var Cursor; k
     semTemplBody c, dest, n # effects
     semTemplBody c, dest, n # body
     dec c.inNestedRoutine
+    if k in {TemplateY, MacroY}: dec c.inNestedMeta
     closeScope c
     if isGeneric:
       closeScope c
@@ -563,6 +576,39 @@ proc semTemplOfLabels(c: var UntypedCtx; dest: var TokenBuf; n: var Cursor) =
               semTemplBody c, dest, n
       else:
         semTemplBody c, dest, n
+
+proc isUnpackCall(c: var UntypedCtx; call, orig: Cursor): bool =
+  ## `orig` (`call` with its names resolved) calls the magic `unpack`: overload
+  ## resolution decides, as in `semFor`. The magic takes no argument, and an
+  ## argument may be a local of the template that has no type yet, so a call with
+  ## one is not resolved. A `mixin` name is left to the call site, and the body of
+  ## a nested template or macro to its own check: only that knows whether it has
+  ## a `varargs` slot.
+  result = false
+  if c.hasVarargsSlot and c.inNestedMeta == 0 and call.exprKind in CallKinds:
+    var fn = sub(call)
+    var args = fn
+    skip args
+    var hasArgs = args.hasMore
+    if fn.exprKind == DotX:
+      fn = sub(fn)
+      if not fn.isIdent and findModuleSymbol(fn) == NoSymId:
+        hasArgs = true # `arg.unpack()`
+      skip fn
+    if fn.exprKind in {OchoiceX, CchoiceX}: fn = sub(fn)
+    var candidate = false
+    while fn.hasMore and fn.isSymbol:
+      let name = symToIdent(fn.symId)
+      let res = tryLoadSym(fn.symId)
+      if res.status == LacksNothing and res.decl.symKind == IteratorY and
+          asRoutine(res.decl).exported.exprKind == UnpackX:
+        candidate = name notin c.toMixin
+      inc fn
+    if candidate and not hasArgs:
+      var buf = createTokenBuf(8)
+      var it = Item(n: orig, typ: c.c.types.autoType)
+      c.c.semExprCB(c.c[], buf, it, {PreferIterators, KeepMagics})
+      result = beginRead(buf).exprKind == UnpackX
 
 proc semTemplBody*(c: var UntypedCtx; dest: var TokenBuf; n: var Cursor) =
   case n.kind
@@ -706,16 +752,29 @@ proc semTemplBody*(c: var UntypedCtx; dest: var TokenBuf; n: var Cursor) =
       of ForS:
         copyInto dest, n:
           openScope c
+          let iterStart = dest.len
+          let iter = n
           semTemplBody c, dest, n
+          var call = cursorAt(dest, iterStart)
+          let isUnpack = isUnpackCall(c, call, iter)
+          endRead call
+          if isUnpack:
+            # the tree a checked body has here, which `expandTemplateImpl` reads
+            dest.shrink iterStart
+            dest.addParPair UnpackX, iter.info
+          let outerInjects = c.currentInjects
+          c.inUnpackVars = isUnpack
           case n.substructureKind
           of UnpackflatU, UnpacktupU:
             semTemplBodySons c, dest, n
           else:
             error "illformed AST", n
+          c.inUnpackVars = false
           openScope c
           semTemplBody c, dest, n
           closeScope c
           closeScope c
+          if isUnpack: c.currentInjects = outerInjects
       of BlockS:
         let orig = n
         let declStart = dest.len
