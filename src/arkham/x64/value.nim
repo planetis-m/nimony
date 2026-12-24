@@ -844,7 +844,7 @@ proc emitValueImpl(g: var CodeGen; c: Cursor; dest: var Location) =
       let si = g.lookupSym(c.symId)
       if si.cat == scProc:                        # a proc as a value → its code pointer
         if dest.isTemp and not g.rb.isBoundTemp(dest.r): g.bindTemp(dest.r, dest.typ)
-        g.ab.tree LeaX64: (g.emReg dest.r; g.ab.sym si.asmName)
+        g.ab.tree LeaX64: (g.emReg dest.r; g.ab.sym procAddrSym(g.prog, c))
       else:                                       # a module-level global / tvar: load it
         var cc = c
         let loc = g.asLoc(cc)

@@ -643,6 +643,13 @@ proc parseOperandA64*(n: var Cursor; ctx: var GenContext; takesAddress = false):
       result.tlvSym = sym
       result.typ = Type(kind: UIntT, bits: 64)
       inc n
+    elif sym != nil and sym.kind == skExtProc:
+      # An extern used as a value: a site the object writer turns into a
+      # relocation, like a global's.
+      result.kind = okLabel
+      result.gvarSym = sym
+      result.typ = Type(kind: UIntT, bits: 64)
+      inc n
     elif sym != nil and sym.kind == skProc:
       # A proc used as a value → its code address: `(adr reg proc)` materializes a
       # function pointer. Same label the proc's definition / a direct `(call)` binds,

@@ -20,7 +20,7 @@
 
 import std / [tables, assertions, sets, syncio]
 import nifcore, nifcdecl, nifcoreparse
-import asmslots, nifmodules
+import asmslots, nifmodules, diag
 import "../../lib" / [symparser, nifreader, intrinsics]
 export intrinsics
 
@@ -1093,7 +1093,12 @@ proc collect*(buf: var TokenBuf; inputPath: string; tags: TagPool;
                                                   argBits: firstIntParamBits(procStart))
         elif importcN in ["memcpy", "memmove", "memset", "memcmp"]:
           # C mem* intrinsic: lowered inline (no libc dependency) — see genMemIntrin.
-          result.callTarget[pname] = CallTarget(memIntrin: importcN, retType: retType, sigType: sigType)
+          var asmN = NoSymId
+          if crtEntry:                              # as a value it is libc's function
+            asmN = result.lengSym(extprocAsmName(importcN, thisModuleSuffix(result)))
+            result.externOrder.add Extern(asmName: asmN, decl: procStart, extName: importcN)
+          result.callTarget[pname] = CallTarget(asmName: asmN, memIntrin: importcN,
+                                                retType: retType, sigType: sigType)
         elif importcN in ["__builtin_ctzll", "__builtin_ctz",
                           "__builtin_clzll", "__builtin_clz",
                           "__builtin_popcountll", "__builtin_popcount",
@@ -1311,6 +1316,7 @@ proc foreignCallTarget*(p: var Program; sym: SymId): CallTarget =
   # the foreign module's `<importc>.sys.<that module>` (its suffix is `s.module`).
   if importcN in ["memcpy", "memmove", "memset", "memcmp"]:
     result = CallTarget(memIntrin: importcN, retType: retType, sigType: sigType)
+    if p.crtEntry: result.asmName = p.lengSym(extprocAsmName(importcN, s.module))
   elif importcN in ["__builtin_ctzll", "__builtin_ctz",
                     "__builtin_clzll", "__builtin_clz",
                     "__builtin_popcountll", "__builtin_popcount",
@@ -1344,6 +1350,16 @@ proc foreignCallTarget*(p: var Program; sym: SymId): CallTarget =
     result = CallTarget(asmName: sym, extern: false, retFloat: retFloat,
                         retType: retType, sigType: sigType,
                         foreignAbi: isCConvProc(p, declCur))
+
+proc procAddrSym*(p: var Program; c: Cursor): SymId =
+  ## The asm symbol whose address is the value of the proc symbol `c`: what a
+  ## direct call to it reaches.
+  let t = if p.callTarget.hasKey(c.symId): p.callTarget.getOrQuit(c.symId)
+          else: foreignCallTarget(p, c.symId)
+  if t.syscall or t.asmName == NoSymId:
+    lengError c, "`" & userName(symString(p.pool, c.symId)) & "` is compiled inline " &
+      "and has no address; wrap it in a proc to use it as a value"
+  result = t.asmName
 
 proc instrTargetOf*(p: var Program; sym: SymId): InstrTarget =
   ## The row an `(instr SYM …)` names, resolving across modules. A same-module

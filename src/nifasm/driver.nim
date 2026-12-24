@@ -775,6 +775,8 @@ proc assemble*(filename, outfile: string; symMap = false; emitObj = false;
   else:
     setupWinCrtMain(ctx)
 
+  if not ctx.emitObj or ctx.target.format != ImageFormat.Elf:
+    rejectExternAddrs(ctx)
   if ctx.emitObj:
     # Relocatable object for the system linker (foreign `.o` / framework linking).
     # Standalone executable emission below is unaffected.
