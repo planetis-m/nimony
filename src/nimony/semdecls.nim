@@ -79,7 +79,13 @@ proc processBodyStatements(c: var SemContext; dest: var TokenBuf; it: var Item;
   let returnType = c.routine.returnType
   let tailIsStmt = c.routine.kind == IteratorY or classifyType(c, returnType) == VoidT
   while it.n.hasMore:
-    if it.n.stmtKind == ResultS and c.routine.resId == SymId(0) and oldRes == SymId(0):
+    if it.n.stmtKind == ResultS and c.routine.resId == SymId(0) and
+        classifyType(c, returnType) == VoidT:
+      # The body was checked while the return type was a type parameter, which
+      # is `void` here: there is no `result`. `isVoidResult` finds its uses.
+      c.routine.resId = asLocal(it.n).name.symId
+      skip it.n
+    elif it.n.stmtKind == ResultS and c.routine.resId == SymId(0) and oldRes == SymId(0):
       var d = it.n
       inc d
       if d.kind == SymbolDef: oldRes = d.symId

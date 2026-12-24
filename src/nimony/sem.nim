@@ -2296,7 +2296,7 @@ proc semExprSym(c: var SemContext; dest: var TokenBuf; it: var Item; s: Sym; sta
       dest.shrink identStart
       let ident = cursorAt(orig, 0)
       if s.name != SymId(0):
-        c.buildErr dest, ident.info, "undeclared identifier: " & pool.symString(s.name), ident
+        c.buildErr dest, ident.info, "undeclared identifier: " & pool.symBasename(s.name), ident
       else:
         let s = getIdent(ident)
         if s != StrId(0):
@@ -2595,10 +2595,25 @@ proc semDotAsgn(c: var SemContext; dest: var TokenBuf; it: var Item; info: NifLi
     # XXX original compiler also checks if the call fails and tries a dotcall for the LHS
     it.typ = call.typ
 
+proc isVoidResult(c: var SemContext; n: Cursor): bool =
+  ## `n` is the `result` that a generic body declared for its return type `T`,
+  ## in an instance with `T = void` (see `processBodyStatements`).
+  let returnType = c.routine.returnType
+  result = n.isSymbol and n.symId == c.routine.resId and
+    classifyType(c, returnType) == VoidT
+
 proc semAsgn(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let info = it.n.info
   let asgnStart = it.n
   it.n = sub(it.n)
+  if isVoidResult(c, it.n):
+    # The checked generic body stores its value `x` as `result = x`. A `void`
+    # `x` is a statement.
+    inc it.n
+    semStmt c, dest, it.n, false
+    it.n = asgnStart; skip it.n
+    producesVoid c, dest, info, it.typ
+    return
   case it.n.exprKind
   of AtX:
     semSubscriptAsgn c, dest, it, info, asgnStart
@@ -4366,6 +4381,9 @@ proc semReturn(c: var SemContext; dest: var TokenBuf; it: var Item) =
           inc it.n # skips the dot
         else:
           takeTree dest, it.n
+      elif isVoidResult(c, it.n):
+        dest.addDotToken info
+        inc it.n
       else:
         var a = Item(n: it.n, typ: c.routine.returnType)
         # `return` within a template refers to the caller, so
