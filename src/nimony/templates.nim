@@ -41,7 +41,7 @@ func isArgList(n: Cursor): bool =
     n.exprKind in {BracketX, CurlyX, TupX, AtX} + CallKinds or
     n.substructureKind == RangesU
 
-proc hasVarargsSlot(r: Routine): bool =
+proc hasVarargsSlot*(r: Routine): bool =
   ## The template `r` can `unpack()` arguments of its own; `{.varargs.}` adds a
   ## parameter for them, see `addVarargsParameter`.
   result = false
@@ -106,13 +106,15 @@ proc expandTemplateImpl(c: var SemContext; dest: var TokenBuf;
     if forStmt.kind == ForS and forStmt.iter.exprKind == UnpackX and not e.foreignUnpack:
       # the loop body is expanded once per matched vararg; the `(for …)`
       # tree itself produces no output
-      assert forStmt.vars.substructureKind == UnpackflatU
       var arg = e.firstVarargMatch
-      var fv = forStmt.vars
-      inc fv
-      inc fv
-      let vid = fv.symId
-      if not cursorIsNil(e.slotArray):
+      var fv = sub(forStmt.vars)
+      let first = fv
+      skip fv
+      let vid = first.childCursor.symId
+      if forStmt.vars.substructureKind != UnpackflatU or fv.hasMore:
+        # an `{.untyped.}` template; `semFor` reports it in a checked one
+        c.buildErr dest, forStmt.iter.info, "wrong number of variables"
+      elif not cursorIsNil(e.slotArray):
         dest.buildTree ForS, body.info:
           dest.addSubtree e.slotArray
           expandTemplateImpl c, dest, e, forStmt.vars, false

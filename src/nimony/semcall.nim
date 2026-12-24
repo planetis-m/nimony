@@ -1370,7 +1370,7 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
       semExpr c, dest, magicExpr, cs.flags
       it.typ = magicExpr.typ
     elif finalFn.kind == IteratorY and PreferIterators notin cs.flags:
-      buildErr c, dest, cs.callNodeInfo, "Iterators can be called only in `for` statements"
+      buildErrAt c, dest, cs.beforeCall, "Iterators can be called only in `for` statements"
     elif m[idx].inferred.len > 0:
       # Move out of the seq — see convMatch note above. The seq goes out
       # of scope right after resolveOverloads returns.
