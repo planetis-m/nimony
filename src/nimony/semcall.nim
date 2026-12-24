@@ -256,9 +256,9 @@ proc semTemplateCall(c: var SemContext; dest: var TokenBuf; it: var Item; fnId: 
         m.returnType
       else:
         instantiateType(c, m.returnType, m.inferred)
-    if returnType.typeKind == UntypedT:
-      # An `untyped` expansion stands where the call was written, so it is
-      # checked against what the call site expects, as written code would be.
+    if returnType.typeKind in {UntypedT, TypedT}:
+      # An `untyped` or `typed` expansion stands where the call was written, so
+      # it is checked against what the call site expects, as written code would be.
       a.typ = it.typ
     elif returnType.typeKind == VoidT:
       # The expansion of a template that returns nothing is a statement, as the
@@ -290,8 +290,8 @@ proc semTemplateCall(c: var SemContext; dest: var TokenBuf; it: var Item; fnId: 
       semExpr c, dest, a, flags
     discard c.templCallInfos.pop()
     case returnType.typeKind
-    of UntypedT:
-      # untyped return type ignored, maybe could be handled in commonType
+    of UntypedT, TypedT:
+      # meta return type ignored, maybe could be handled in commonType
       discard
     of VoidT:
       typecheck(c, dest, aInfo, a.typ, returnType)
@@ -1116,6 +1116,14 @@ proc choiceAnumEfld(choice: Cursor): SymId =
       result = n.symId
     skip n
 
+proc typeCallee(c: var SemContext; buf: var TokenBuf; typeSym: SymId; info: NifLineInfo): Item =
+  ## The callee `typeSym`, checked into `buf`, which has to outlive the result.
+  var symBuf = createTokenBuf(4)
+  symBuf.addSymUse(typeSym, info)
+  result = Item(n: beginRead(symBuf), typ: c.types.autoType)
+  semExpr c, buf, result, {KeepMagics}
+  result.n = beginRead(buf)
+
 proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: var CallState) =
   # Everything the candidate collection below writes to `dest` is a
   # diagnostic ("attempt to call routine", a symchoice element that cannot be
@@ -1156,6 +1164,16 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
         dest.shrink errStart
         closeArgsScope c, cs
         semSumTypeConstrFromCall c, dest, it, cs, efld
+        return
+      # `T()` or `T(x)` next to an enum field `T`: only the type fits a call.
+      # (Another `fnKind` is a callee that shadows the type.)
+      let typeSym = if cs.fnKind == CchoiceY: uniqueTypeCandidate(c, cs.fn.n) else: SymId(0)
+      if typeSym != SymId(0):
+        dest.shrink errStart
+        var typeBuf = createTokenBuf(4)
+        cs.fn = typeCallee(c, typeBuf, typeSym, cs.fn.n.info)
+        cs.fnKind = TypeY
+        resolveOverloads(c, dest, it, cs)
         return
       # symchoice contained no callable symbols and no typebound ops
       buildErr c, dest, cs.fn.n.info, "attempt to call routine: '" & calleeName(cs, sub(cs.fn.n).symId) & "'"

@@ -478,12 +478,17 @@ proc subs(c: var SemContext; dest: var TokenBuf; sc: var SubsContext; body: Curs
       dest.addSymDef(newDef, n.info)
   of TagLit:
     let fld = n.substructureKind in {FldU, GfldU}
+    let isRoutineType = n.typeKind in {ProctypeT, ItertypeT}
+    # the parameters of a proc type are visible only inside of it, and one of
+    # an imported type can be named like a local out here
+    let outerVars = if isRoutineType: sc.newVars else: default(Table[SymId, SymId])
     dest.addParLe(n.cursorTagId, n.info)
     n.into:
       while n.hasMore:
         subs(c, dest, sc, n, fld)
         skip n
       dest.addParRi(n.endInfo)
+    if isRoutineType: sc.newVars = outerVars
   else:
     # classic: a real ParRi cannot happen (subtree ends are consumed by the
     # bounded scope); nifcore has no ParRi kind.
@@ -744,7 +749,7 @@ proc semStmt*(c: var SemContext; dest: var TokenBuf; n: var Cursor; isNewScope: 
       readonlyCursorAt(dest, exPos).stmtKind notin StartupFreeKinds:
     c.hasStartupCode = true
   if it.typ.kind != Symbol and
-      classifyType(c, it.typ) in {NoType, VoidT, AutoT, UntypedT}:
+      classifyType(c, it.typ) in {NoType, VoidT, AutoT, UntypedT, TypedT}:
     discard "ok"
   else:
     # analyze the expression that was just produced:
@@ -1104,6 +1109,20 @@ proc yieldsSumTypeConstr(c: var SemContext; n: Cursor): bool
 
 proc semReturnType(c: var SemContext; dest: var TokenBuf; n: var Cursor): TypeCursor =
   result = semLocalType(c, dest, n, InReturnTypeDecl)
+
+proc uniqueTypeCandidate(c: var SemContext; choice: Cursor): SymId =
+  ## The one type in the symbol choice `choice`, or `SymId(0)` if there are
+  ## none or several.
+  result = SymId(0)
+  var types = 0
+  var a = choice.childCursor
+  while a.hasMore:
+    if a.isSymbol and fetchSym(c, a.symId).kind in {TypeY, TypevarY}:
+      result = a.symId
+      inc types
+    inc a
+  endRead a
+  if types != 1: result = SymId(0)
 
 include semcompat
 include semcall
@@ -1656,22 +1675,6 @@ proc patchType(c: var SemContext; dest: var TokenBuf; typ: TypeCursor; patchPosi
   let t = skipModifier(typ)
   dest.replace t, patchPosition
 
-proc uniqueTypeCandidate(c: var SemContext; dest: var TokenBuf; choiceAt: int): SymId =
-  ## The one type in the symbol choice at `choiceAt`, or `SymId(0)` if there are
-  ## none or several.
-  result = SymId(0)
-  var types = 0
-  var choice = readonlyCursorAt(dest, choiceAt)
-  var a = choice.childCursor
-  while a.hasMore:
-    if a.isSymbol and fetchSym(c, a.symId).kind in {TypeY, TypevarY}:
-      result = a.symId
-      inc types
-    inc a
-  endRead a
-  endRead choice
-  if types != 1: result = SymId(0)
-
 proc semIdentImpl(c: var SemContext; dest: var TokenBuf; n: var Cursor; ident: StrId;
                   flags: set[SemFlag]; nearestIsUnique: var bool): Sym =
   let mode =
@@ -1694,7 +1697,9 @@ proc semIdentImpl(c: var SemContext; dest: var TokenBuf; n: var Cursor; ident: S
     # In a type position only a type can stand, so its one type candidate is
     # what the name means, as in Nim: nifcore's enum field `NifKind.Symbol`
     # next to a type `Symbol` of another module is no ambiguity there.
-    let typeSym = uniqueTypeCandidate(c, dest, insertPos)
+    var choice = readonlyCursorAt(dest, insertPos)
+    let typeSym = uniqueTypeCandidate(c, choice)
+    endRead choice
     if typeSym != SymId(0):
       expectUnique dest
       dest.shrink insertPos
@@ -2700,8 +2705,21 @@ proc semStmtBranch(c: var SemContext; dest: var TokenBuf; it: var Item; isNewSco
   it.n = orig
   skip it.n
 
+proc voidWithoutElse(c: var SemContext; n: Cursor; typ: var TypeCursor) =
+  ## `n` is an `if` or a string `case`, `typ` its expected type. Without an
+  ## `else` there may be no branch to give it a value, so it is a statement. In
+  ## `typeof` it keeps the type of its branches, as a loop does (`semFor`).
+  var branch = sub(n)
+  var hasElse = false
+  while branch.hasMore:
+    hasElse = branch.substructureKind == ElseU
+    skip branch
+  if not hasElse and c.routine.inTypeof == 0:
+    typ = c.types.voidType
+
 proc semIf(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let info = it.n.info
+  voidWithoutElse c, it.n, it.typ
   takeInto dest, it.n:
     if it.n.hasMore and it.n.substructureKind == ElifU:
       while it.n.hasMore and it.n.substructureKind == ElifU:
@@ -3790,6 +3808,8 @@ proc semCaseImpl(c: var SemContext; dest: var TokenBuf; it: var Item; mode: Case
 
   let isString = if isSumType: false else: isSomeStringType(selectorType)
   let isFloat = not isSumType and selectorType.typeKind == FloatT
+  if isString: # the one selector that needs neither all cases nor an `else`
+    voidWithoutElse c, caseStart, it.typ
   var seen: seq[(xint, xint)] = @[]
   var seenStr = initHashSet[StrId]()
   var seenFloat: seq[float] = @[]

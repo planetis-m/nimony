@@ -1,0 +1,3 @@
+tests/nimony/lookups/ttypecallee_err.nim(8, 11) Error: attempt to call routine: 'Settings'
+tests/nimony/lookups/ttypecallee_err.nim(10, 9) Error: attempt to call routine: 'Settings'
+tests/nimony/lookups/ttypecallee_err.nim(11, 9) Error: attempt to call routine: 'Foo'
