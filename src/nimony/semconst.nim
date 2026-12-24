@@ -174,6 +174,11 @@ proc semConstExpr*(c: var SemContext; dest: var TokenBuf; it: var Item) =
     c.buildErr dest, orig.info, "expression '" & asNimCode(orig) & "' has no type (or is ambiguous)",
       beginRead(value)
     return
+  if hasErrorSince(dest, start):
+    let err = firstErrorSince(dest, start)
+    dest.shrink start
+    dest.add err
+    return
   var e = cursorAt(dest, start)
   var valueBuf = evalExpr(c, e, it.typ)
   endRead e
@@ -199,6 +204,8 @@ proc evalConstExpr*(c: var SemContext; dest: var TokenBuf; n: var Cursor; expect
   var x = Item(n: n, typ: expected)
   semExpr c, dest, x
   n = x.n
+  if hasErrorSince(dest, beforeExpr):
+    return firstErrorSince(dest, beforeExpr)
   var e = cursorAt(dest, beforeExpr)
   result = evalExpr(c, e)
   endRead e

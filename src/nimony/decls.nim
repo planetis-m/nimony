@@ -372,6 +372,12 @@ func asEnumDecl*(c: Cursor): EnumDecl =
     inc x
     result.baseType = x
 
+func isUnchecked*(e: EnumDecl): bool =
+  ## Sem fills in the base type once it has checked every field. Until then,
+  ## in the enum itself and before its type section is checked, the fields
+  ## are as written: identifiers, without values.
+  e.baseType.isDotToken
+
 type
   TupleField* = object
     kind*: SubstructureKind
