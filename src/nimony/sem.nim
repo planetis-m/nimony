@@ -263,6 +263,11 @@ proc commonType*(c: var SemContext; dest: var TokenBuf; it: var Item; argBegin: 
   if done:
     return
 
+  var expected = expected
+  if expected.typeKind == VarargsT:
+    # here it is the type of a value, not of a slot that takes single arguments
+    let inst = openArrayInstanceOf(expected)
+    if not cursorIsNil(inst): expected = inst
   var m = createMatch(addr c)
   let info = arg.n.info
   typematch m, expected, arg
