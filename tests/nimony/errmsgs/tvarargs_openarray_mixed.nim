@@ -13,3 +13,7 @@ mixed([1, 2, 3])
 # no call fills two `varargs` slots
 proc twoSlots(a: varargs[int]; b: varargs[string]) = discard
 twoSlots(1, 2, "a")
+
+# the slot gets an argument before a parameter with a default does
+proc joined(xs: varargs[int]; sep = ", ") = discard
+joined("x")

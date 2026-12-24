@@ -1241,14 +1241,14 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
         if ai >= cs.args.len: break
         let f = asLocal(param).typ
         let isVarargs = f.typeKind == VarargsT
-        if not isVarargs:
-          skip param
-        elif slotStart < 0:
+        if isVarargs and slotStart < 0:
           slotStart = ai
-          slotEnd = varargsSlotEnd(param, ai, cs.args.len)
-        if isVarargs and ai >= slotEnd:
-          skip param # the slot is done; the parameters after it follow
-          continue
+          slotEnd = varargsSlotEnd(newMatch, param, ai, cs.args.len)
+        let done =
+          if isVarargs: ai >= slotEnd
+          else: slotStart >= 0 and leftToDefault(param, cs.args.len - ai)
+        if done or not isVarargs: skip param
+        if done: continue # the parameters after it follow
         var arg = cs.args[ai]
         var convMatch = createMatch(addr c)
         if isVarargs:
