@@ -235,6 +235,14 @@ proc semStaticExpr(c: var SemContext; dest: var TokenBuf; it: var Item) =
   it.typ = inner.typ
   skip it.n
 
+proc isMetaSlot(t: TypeCursor): bool =
+  ## `untyped`, `typed`, or the `varargs` of one: the type of a template parameter.
+  if t.typeKind == VarargsT:
+    let elem = sub(t)
+    result = elem.hasMore and elem.typeKind in {UntypedT, TypedT}
+  else:
+    result = t.typeKind in {UntypedT, TypedT}
+
 proc commonType*(c: var SemContext; dest: var TokenBuf; it: var Item; argBegin: int; expected: TypeCursor) =
   if typeKind(expected) == AutoT:
     return
@@ -249,7 +257,7 @@ proc commonType*(c: var SemContext; dest: var TokenBuf; it: var Item; argBegin: 
     # noreturn allowed in expression context
     # maybe use sem flags to restrict this to statement branches
     done = true
-  elif typeKind(arg.typ) == UntypedT:
+  elif typeKind(arg.typ) == UntypedT or (arg.typ.typeKind == VarargsT and isMetaSlot(arg.typ)):
     # `untyped` means "not semantically checked yet" -- a deferred plugin call
     # parked by `deferPluginCall`, for instance. Adopt the expected type, the
     # way an `untyped` template body does when it expands into a typed slot;
@@ -4676,23 +4684,27 @@ proc keepUntypedConstr(c: var SemContext; dest: var TokenBuf; it: var Item;
   it.typ = c.types.untypedType
   commonType c, dest, it, exprStart, expected
 
-proc isMetaSlot(t: TypeCursor): bool =
-  ## `untyped`, `typed`, or the `varargs` of one: the type of a template parameter.
-  if t.typeKind == VarargsT:
-    let elem = sub(t)
-    result = elem.hasMore and elem.typeKind in {UntypedT, TypedT}
-  else:
-    result = t.typeKind in {UntypedT, TypedT}
+proc isArgSlot(dest: var TokenBuf; elemStart: int): bool =
+  ## The element is a `varargs[untyped]` or `varargs[typed]` template parameter:
+  ## it stands for any number of elements.
+  result = false
+  let elem = readonlyCursorAt(dest, elemStart)
+  if elem.isSymbol:
+    let res = tryLoadSym(elem.symId)
+    if res.status == LacksNothing and res.decl.symKind == ParamY:
+      let typ = asLocal(res.decl).typ
+      result = typ.typeKind == VarargsT and isMetaSlot(typ)
 
 type ArrayConstrContext = object
   firstKeyType: TypeCursor
   currentIndex: xint
   firstIdx: xint
   hasFirstIdx: bool
+  hasArgSlot: bool
 
 proc staysUntyped(arrCtx: ArrayConstrContext; elemType: TypeCursor): bool =
   ## A key or element typed by a template parameter: checked at expansion.
-  isMetaSlot(arrCtx.firstKeyType) or isMetaSlot(elemType)
+  arrCtx.hasArgSlot or isMetaSlot(arrCtx.firstKeyType) or isMetaSlot(elemType)
 
 proc semArrayConstrElem(c: var SemContext, dest: var TokenBuf, elem: var Item, it: Item, arrCtx: var ArrayConstrContext) =
   if elem.n.substructureKind == KvU:
@@ -4744,7 +4756,9 @@ proc semArrayConstrElem(c: var SemContext, dest: var TokenBuf, elem: var Item, i
       inc arrCtx.currentIndex
     else:
       arrCtx.hasFirstIdx = true
+    let elemStart = dest.len
     semExpr c, dest, elem
+    if isArgSlot(dest, elemStart): arrCtx.hasArgSlot = true
 
 proc semBracket(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[SemFlag]) =
   let exprStart = dest.len
@@ -4917,6 +4931,7 @@ proc semCurly(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[Se
     buildErr c, dest, info, "invalid expected type for set constructor: " & typeToString(it.typ)
   var elemStart = dest.len
   var elemInfo = elem.n.info
+  var hasMeta = false
   while elem.n.hasMore:
     if isRangeExpr(elem.n):
       elem.n.into: # call
@@ -4941,13 +4956,15 @@ proc semCurly(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[Se
           freshElemType = false
         semExpr c, dest, elem
     else:
+      elemStart = dest.len
       semExpr c, dest, elem
+      if isArgSlot(dest, elemStart): hasMeta = true
       if freshElemType:
         # do not save modifier in set type unless it was annotated as such
         # also do not expect it from subsequent elements
         removeModifier(elem.typ)
         freshElemType = false
-  let hasMeta = isMetaSlot(elem.typ)
+  hasMeta = hasMeta or isMetaSlot(elem.typ)
   if hasMeta or containsGenericParams(elem.typ):
     discard
   elif not isOrdinalType(elem.typ, allowEnumWithHoles = true):
