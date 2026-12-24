@@ -1118,6 +1118,26 @@ proc incrementalTests*() =
         expect reportField(r[1], "cc") == compiled,
                label & ": cc ran " & $reportField(r[1], "cc") & " times (expected " & $compiled & ")"
 
+  # `-MP` adds a rule for each header to the dependency file: the object of a
+  # `.compile`d file still is current until its header changes.
+  block:
+    inc phases
+    let root = absolutePath("nimcache" / "incremental-mp")
+    removeDir root
+    createDir root
+    writeFile root / "k.c", "#include \"k.h\"\nint k(void) { return K; }\n"
+    writeFile root / "app.nim",
+      "import std/syncio\n{.compile(\"k.c\", \"-MP\").}\nproc k(): cint {.importc, cdecl.}\necho k()\n"
+    let cmd = nimony.quoteShell & " c -r --silentMake --report --nimcache:" & (root / "cache").quoteShell &
+              " " & quoteShell(root / "app.nim")
+    for (label, value, compiled) in [("mp-cold", 7, -1), ("mp-settle", 7, 0), ("mp-edit", 8, 1)]:
+      if label != "mp-settle": writeFile root / "k.h", "#define K " & $value & "\n"
+      let r = run(label, cmd)
+      expect lastOutput.contains("\n" & $value & "\n"), label & ": expected " & $value & ", got: " & lastOutput
+      if r.len == 2 and compiled >= 0:
+        expect reportField(r[1], "cc") == compiled,
+               label & ": cc ran " & $reportField(r[1], "cc") & " times (expected " & $compiled & ")"
+
   # Phase 22: a `=wasMoved` that an imported module gains or loses changes
   # which modules have startup code, without an edit of theirs (#3555).
   # `model` gets the hook for the type of a field and loses it again. The
