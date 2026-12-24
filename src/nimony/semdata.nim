@@ -177,6 +177,7 @@ type
     ## imported modules define it) and only equality is ever needed.
     module*: string
     file*: uint32
+    isDecl*: bool ## the frame of a routine declaration, not of an expansion
 
   # SemPhase and ToplevelEntry are now in programs.nim
 

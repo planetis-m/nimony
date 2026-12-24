@@ -1797,7 +1797,7 @@ proc semProcImpl(c: var SemContext; dest: var TokenBuf; it: var Item; kind: SymK
         # another module is being instantiated would otherwise be judged
         # against that generic's module and lose access to its own fields.
         c.visOwner.add VisOwner(module: pool.symModule(symId),
-                                file: info.file.uint32)
+                                file: info.file.uint32, isDecl: true)
       var beforeParams = dest.len
       block:
         var pragmas = it.n
