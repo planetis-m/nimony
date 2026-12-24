@@ -29,6 +29,17 @@ type
     varargsCount: int ## the arguments in the varargs slot, from `firstVarargMatch` on
     inferred: ptr Table[SymId, Cursor]
 
+func childAtToplevel(n: Cursor; child: int): bool =
+  ## Whether the child of the toplevel `n` is at module scope too: sem opens no
+  ## scope for it.
+  if n.symKind in RoutineLikeSyms or n.typeKind in RoutineTypes or
+      n.stmtKind in {BlockS, IfS, WhileS, TryS, DeferS}:
+    result = false
+  elif n.stmtKind in {ForS, CaseS}:
+    result = child == 0 # the iterator call, the selector
+  else:
+    result = true
+
 proc expandTemplateImpl(c: var SemContext; dest: var TokenBuf;
                         e: var ExpansionContext; body: Cursor;
                         atToplevel: bool) =
@@ -112,15 +123,6 @@ proc expandTemplateImpl(c: var SemContext; dest: var TokenBuf;
           dest.addParRi()
     else:
       dest.addParLe(body.cursorTagId, body.info)
-      # Module scope survives a `(stmts …)` list, the branches of a `when` (only
-      # one survives, and it declares into the enclosing scope), and the name of
-      # a declaration sitting in one. Everything else — a routine body, a
-      # `block`, the branches of an `if` — is a scope of its own in `identToSym`'s
-      # eyes, so a name declared under it keeps the local layout it already has.
-      # An `elif`/`else` passes module scope on only when its parent did, which
-      # of the three constructs owning them is `when` alone.
-      let listy = body.stmtKind in {StmtsS, WhenS} or
-                  body.substructureKind in {ElifU, ElseU}
       # A local declared in the body may have been typed `untyped` when the
       # template's own body was checked — `let n = call` can be nothing else
       # there. That type must not travel into the expansion: here the
@@ -134,16 +136,22 @@ proc expandTemplateImpl(c: var SemContext; dest: var TokenBuf;
       # `n` or every use of it fails. Only what is emitted here is real code.
       let localy = body.stmtKind in LocalDecls
       var child = 0
-      var first = true
+      let head = body
       body.into:
         while body.hasMore:
           if localy and child == LocalTypePos and body.typeKind == UntypedT:
             dest.addDotToken(body.info)
+          elif atToplevel and head.stmtKind == IfS and body.substructureKind == ElifU:
+            # the condition is outside of the scope that the branch opens
+            var branch = body
+            dest.copyInto(branch):
+              expandTemplateImpl c, dest, e, branch, true
+              skip branch
+              expandTemplateImpl c, dest, e, branch, false
+              skip branch
           else:
-            expandTemplateImpl c, dest, e, body,
-                               atToplevel and (listy or (first and body.kind == SymbolDef))
+            expandTemplateImpl c, dest, e, body, atToplevel and childAtToplevel(head, child)
           inc child
-          first = false
           skip body
         dest.addParRi(body.endInfo)
   else:

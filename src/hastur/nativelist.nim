@@ -370,6 +370,8 @@ const
     # is the suite's only native compile of a non-main module. Every other test
     # arrives as `--isMain`, and three bugs lived in that gap — see the test.
     "tests/nimony/modules/timportshapes",
+    # Top-level variables of imported modules, declared by nested templates.
+    "tests/nimony/templates/tnested_import",
     # Threads. Native-relevant by nature and by construction: there is no libc
     # here, so `create`/`join` are a raw `clone(2)` written in an
     # `{.assembler, naked.}` body, a stack and thread-local block the runtime
