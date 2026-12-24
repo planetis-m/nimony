@@ -1521,7 +1521,7 @@ proc semDot(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[SemF
   let lhsOrig = it.n
   var lhsBuf = createTokenBuf(4)
   var lhs = Item(n: it.n, typ: c.types.autoType)
-  semExpr c, lhsBuf, lhs, {AllowModuleSym}
+  semExpr c, lhsBuf, lhs, {AllowModuleSym, KeepAmbiguous}
   it.n = lhs.n
   lhs.n = cursorAt(lhsBuf, 0)
   let fieldNameCursor = it.n
@@ -2338,6 +2338,8 @@ proc semExprSym(c: var SemContext; dest: var TokenBuf; it: var Item; s: Sym; sta
         dest.addSymUse(sym, info)
         semExprSym c, dest, it, fetchSym(c, sym), start, flags
         return
+      elif KeepAmbiguous in flags:
+        discard "the call around the operand resolves the choice"
       else:
         # the choice goes into the error, as the undeclared identifier above
         # does: an error next to it would be one child too many for whatever
@@ -7306,8 +7308,12 @@ proc semExpr*(c: var SemContext; dest: var TokenBuf; it: var Item; flags: set[Se
       semFailed c, dest, it
     of ParX:
       if sub(it.n).hasMore:
+        # the consumer of `(x)` resolves a choice as it does for `x`
+        let keep: set[SemFlag] =
+          if flags * {KeepChoices, KeepAmbiguous, KeepMagics} != {}: {KeepAmbiguous}
+          else: {}
         it.n.into:
-          semExpr c, dest, it
+          semExpr c, dest, it, keep
       else:
         # Nifler emits `()` in a type section as an empty `par`; as an
         # expression it is the empty tuple (a macro may take it as `untyped`)

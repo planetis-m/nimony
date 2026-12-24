@@ -79,6 +79,8 @@ type
                  ## resolution against the formal parameter types), so lookup
                  ## must not collapse it by scope distance nor call it
                  ## ambiguous: context has not spoken yet
+    KeepAmbiguous ## like `KeepChoices`, but only for a choice that scope
+                  ## distance cannot decide either
     PreferIterators
     PreferTypes  ## a name in a type position: a symbol choice with exactly one
                  ## type candidate means that type (see `semIdentImpl`)
