@@ -367,44 +367,24 @@ proc constToBytes*(g: var CodeGen; typ, val: Cursor; buf: var string;
         for (o, s) in frel: relocs.add (at + o, s)
         skip vc
   of UnionT:
-    # A union CONSTANT names at most one member — `defaultvalues` skips the
-    # siblings on purpose, because members share storage and a second designated
-    # initializer would zero the first back out. So: emit the named member's
-    # bytes at offset 0 and zero-fill to the union's size.
+    # A union constant names only its active member (`doc/tags.md`), or none for a
+    # default: `defaultvalues` skips the members on purpose. Emit that member's
+    # bytes at offset 0, by its own type, and zero-fill to the union's size.
     #
     # Reached by any global of a `{.union.}` type, `std/posix/io_uring`'s `Sqe`
     # being the case in hand: `var s = default(Sqe)` is a gvar whose initializer
     # is one of these, and without this arm arkham refused the module outright.
     let startLen = buf.len
     let (usz, _) = typeSizeAlign(g.prog, typ)
-    var vals: seq[Cursor] = @[]
     var vc = val
     vc.into:
       skip vc                                # the constructed type
-      while vc.hasMore:
-        vc.into:                             # (kv field value)
-          inc vc                             # skip field name (atom → no pool)
-          vals.add vc
-          while vc.hasMore: skip vc
-    if vals.len > 0:
-      # The member's own type, found positionally like the object arm does. A
-      # union constant that names a LATER member than the first still writes at
-      # offset 0 — members overlap — so only the type has to be the right one.
-      var mc = rt
-      var mi = 0
-      var memberType = default(Cursor)
-      mc.into:
-        while mc.hasMore:
-          if mi == 0 and mc.kind == TagLit and mc.substructureKind == FldU:
-            var f = mc
-            f.into:
-              inc f; skip f                  # name, field pragmas
-              memberType = f
-              while f.hasMore: skip f
-            inc mi
-          skip mc
-      if memberType != default(Cursor):
-        constToBytes(g, memberType, vals[0], buf, relocs)
+      if vc.hasMore:
+        var value = sub(vc)                  # (kv field value)
+        let memberType = fieldType(g.prog, rt, value.symId)
+        inc value
+        constToBytes(g, memberType, value, buf, relocs)
+      while vc.hasMore: skip vc
     while (buf.len - startLen) < usz: buf.add '\0'
   else:
     raiseAssert "arkham const: unsupported const type " & $rt.typeKind

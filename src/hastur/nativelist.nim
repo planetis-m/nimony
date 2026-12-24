@@ -303,6 +303,9 @@ const
     # `std/ioring` (whose io_uring SQE is nothing but these) with it. nifasm had
     # always laid the shape out; only the declaration was missing.
     "tests/nimony/object/tunionconstr",
+    # A union constant is laid out by its named member's type; arkham used the
+    # first member's.
+    "tests/nimony/types/tunion_const",
     # `{.packed.}` — the layout the other side of an ABI already uses, stated as
     # constants because only a backend that lays types out itself can get it
     # wrong. arkham ignored the pragma entirely (and nifasm had no tag for it),
