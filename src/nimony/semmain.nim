@@ -41,6 +41,14 @@ type
     buf1: TokenBuf
     moduleLineInfo: NifLineInfo
 
+proc addExportNames(dest: var TokenBuf; names: HashSet[StrId]) =
+  ## In alphabetical order: a set's order depends on the ids of the names,
+  ## which change with an edit that is no interface change.
+  var sorted: seq[string] = @[]
+  for s in names: sorted.add pool.strings[s]
+  sort sorted
+  for s in sorted: dest.addIdent(pool.strings.getOrIncl(s), NoLineInfo)
+
 proc buildIndexExports(c: var SemContext): TokenBuf =
   if c.exports.len == 0:
     return initTokenBuf()
@@ -56,15 +64,13 @@ proc buildIndexExports(c: var SemContext): TokenBuf =
       if ex.list.len != 0:
         result.addParLe(TagId(FromexportIdx), NoLineInfo)
         result.addStrLit(path, NoLineInfo)
-        for s in ex.list:
-          result.addIdent(s, NoLineInfo)
+        addExportNames result, ex.list
         result.addParRi()
     of ImportExcept:
       let kind = if ex.list.len == 0: ExportIdx else: ExportexceptIdx
       result.addParLe(TagId(kind), NoLineInfo)
       result.addStrLit(path, NoLineInfo)
-      for s in ex.list:
-        result.addIdent(s, NoLineInfo)
+      addExportNames result, ex.list
       result.addParRi()
 
 proc importedChecksums(c: var SemContext): seq[string] =

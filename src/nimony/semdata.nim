@@ -175,6 +175,7 @@ type
     ## imported modules define it) and only equality is ever needed.
     module*: string
     file*: uint32
+    isDecl*: bool ## the frame of a routine declaration, not of an expansion
 
   # SemPhase and ToplevelEntry are now in programs.nim
 
@@ -254,6 +255,9 @@ type
     selfModuleSym*: SymId
     instantiatedFrom*: seq[NifLineInfo]
     importTab*: OrderedTable[StrId, seq[SymId]] ## mapping of identifiers to modules containing the identifier
+    reexportedModules*: OrderedTable[StrId, seq[SymId]]
+      ## the modules that imported modules re-export, by name. An `import` in
+      ## this module declares its module's name in the toplevel scope instead.
     globals*, locals*: Table[string, int]
     fieldCounts*: Table[string, int]
       ## Per-name field counts for the object type currently being declared.

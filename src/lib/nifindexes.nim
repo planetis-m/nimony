@@ -185,6 +185,8 @@ proc createIndex*(infile: string; root: NifLineInfo; buildChecksum: bool; sectio
     processForChecksum(checksum, buf)
     for cs in sections.importedChecksums:
       checksum.update cs
+    if sections.exportBuf.len != 0:
+      checksum.update toString(sections.exportBuf)
     let final = SecureHash checksum.finalize()
     content.add "(checksum \"" & $final & "\")"
   content.add "\n)\n"

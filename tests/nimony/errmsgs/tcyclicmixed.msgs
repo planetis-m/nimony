@@ -1,2 +1,5 @@
 tests/nimony/errmsgs/tcyclicmixed.nim(2, 1) Error: cannot open file: nosuchplain
 tests/nimony/errmsgs/tcyclicmixed.nim(3, 1) Error: wrong `import` statement
+tests/nimony/errmsgs/tcyclicmixed.nim(6, 1) Error: wrong `import` statement
+tests/nimony/errmsgs/tcyclicmixed.nim(7, 1) Error: wrong `include` statement
+tests/nimony/errmsgs/tcyclicmixed.nim(8, 12) Error: cannot open file: deps/nosuchcyclic
