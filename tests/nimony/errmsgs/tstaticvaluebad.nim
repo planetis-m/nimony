@@ -58,3 +58,16 @@ discard dependent[uint8, 300]()
 discard dependentPair[int, names]()
 proc inGeneric[U](): U = dependent[U, 7]()
 discard inGeneric[string]()
+
+# a value for a type parameter without `static` keeps its type
+type Tag[N, T] = object
+  x: T
+const
+  dim = 3
+  dimI8: int8 = 3
+proc three(t: Tag[3, int]) = discard
+proc both[N, T](a, b: Tag[N, T]) = discard
+proc onlyInt[N: static int; T](t: Tag[N, T]) = discard
+three(Tag[dim + 1, int]())
+both(Tag[dimI8, int](), Tag[dim, int]())
+onlyInt(Tag[dimI8, int]())

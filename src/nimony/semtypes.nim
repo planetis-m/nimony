@@ -114,20 +114,6 @@ proc semObjectType(c: var SemContext; dest: var TokenBuf; n: var Cursor;
           semObjectComponent c, dest, n, state
   swap c.fieldCounts, savedFieldCounts
 
-proc isValueArg(n: Cursor): bool =
-  ## Whether `n`, checked under `AllowValues`, came out as a value, not a type.
-  case n.kind
-  of Symbol:
-    let res = tryLoadSym(n.symId)
-    result = res.status == LacksNothing and res.decl.symKind notin {TypeY, TypevarY}
-  of TagLit:
-    case n.typeKind
-    of NoType: result = true
-    of AndT, OrT, NotT: result = isValueArg(n.childCursor) # shared with the operators
-    else: result = false
-  else:
-    result = n.kind in {IntLit, UIntLit, FloatLit, CharLit, StrLit}
-
 proc hasValueField(tup: Cursor): bool =
   result = false
   var n = sub(tup)
