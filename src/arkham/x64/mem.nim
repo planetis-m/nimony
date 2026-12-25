@@ -1318,6 +1318,26 @@ proc fcvtU2F*(g: var CodeGen; d: FReg; s: Reg; bits: int) =
   g.giveBack half
   g.emLab lDone
 
+proc fcvtF2U*(g: var CodeGen; d: Reg; s: FReg; bits: int) =
+  ## Float → UNSIGNED 64-bit. `cvttsd2si` is signed: from 2^63 on it answers
+  ## 0x8000000000000000, which is the top bit of the right result. The bits below it
+  ## are the mantissa's (the exponent's lowest bit, shifted onto the top bit too, is 0
+  ## in [2^63, 2^64)). A negative float keeps the signed answer.
+  g.bridgeStep("a float-to-unsigned conversion", bdTransient)
+  let lDone = g.freshLabel()
+  g.fcvtF2I(d, s, bits)
+  g.cmpZero d
+  g.emJcc(JgeX64, lDone)
+  let m = g.pickStagingSealed("a float-to-unsigned mantissa", ScalarSlot, avoid = d)
+  g.fmovToGpr(m, s, bits)
+  if bits == 32: g.binImm(ShlX64, m, 32)           # the sign to bit 63
+  g.cmpZero m
+  g.emJcc(JlX64, lDone)
+  g.binImm(ShlX64, m, if bits == 32: 8 else: 11)
+  g.binReg(OrX64, d, m)
+  g.giveBack m
+  g.emLab lDone
+
 proc emitLvalWalk*(g: var CodeGen; n: var Cursor; globBase: Location; isStore: bool;
                   heldBase = false) =
   ## FUSED port of the allocator's `allocLvalue2`: walk an lvalue subtree,
