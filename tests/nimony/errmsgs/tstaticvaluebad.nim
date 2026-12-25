@@ -48,3 +48,13 @@ var
 type Q[X: static[tuple[a, b: int]]] = object
 proc swapped[N: static int](q: Q[(b: N, a: 1)]) = discard
 swapped(Q[(a: 5, b: 1)]())
+
+# an element type that mentions an earlier parameter
+proc dependent[T; N: static[T]](): T = N
+proc dependentPair[T; N: static[(T, T)]](): T = N[0]
+const names = ("a", "b")
+discard dependent[int, "s"]()
+discard dependent[uint8, 300]()
+discard dependentPair[int, names]()
+proc inGeneric[U](): U = dependent[U, 7]()
+discard inGeneric[string]()

@@ -775,7 +775,7 @@ proc hasStaticType(m: var Match; elemType, valueType: Cursor): bool =
   ## parameterizes it, unifying the two binds or checks `N`. See #2108 / issue
   ## #2104.
   result = staticValueTypeMatches(elemType, valueType)
-  if not result and elemType.typeKind == InvokeT and not cursorIsNil(valueType):
+  if not result and containsGenericParams(elemType) and not cursorIsNil(valueType):
     var f = elemType
     var av = valueType
     result = tryLinearMatch(m, f, av)
@@ -796,7 +796,7 @@ proc foldStaticArg(m: var Match; elemType, a: Cursor): Cursor =
   let valueType = staticValueType(a, m.context.g.config.bits)
   if hasStaticType(m, elemType, valueType):
     target = valueType # an array for an `openArray` keeps its length
-  elif elemType.typeKind == InvokeT:
+  elif containsGenericParams(elemType):
     return
   elif rangeBaseKind(valueType) in {IntT, UIntT} and
       rangeBaseKind(elemType) in {IntT, UIntT, FloatT}:
@@ -852,6 +852,10 @@ proc staticValueToBind(m: var Match; elemType: Cursor; a: Cursor): Cursor =
   ## is matched against an `array[3, T]`. Binding only happens from such bare
   ## positions; a value is never solved backwards out of arithmetic.
   result = default(Cursor)
+  var elemType = elemType
+  if m.inferred.len > 0 and containsGenericParams(elemType):
+    # `N: static[(T, T)]`: the parameters bound so far are known in the type
+    elemType = m.context.semInstantiateType(m.context[], elemType, m.inferred)
   if a.kind == Symbol and isStaticTypevar(a.symId):
     # a symbolic value: a value parameter of an enclosing generic; it is
     # compared or substituted later, no value is computed here
@@ -859,7 +863,7 @@ proc staticValueToBind(m: var Match; elemType: Cursor; a: Cursor): Cursor =
   elif a.kind == TagLit and containsGenericParams(a):
     # a symbolic expression over value parameters, e.g. `N1 + N2`:
     # compared syntactically, never solved
-    if elemType.typeKind != InvokeT or not isStaticValue(a) or
+    if not containsGenericParams(elemType) or not isStaticValue(a) or
         hasStaticType(m, elemType, staticValueType(a, m.context.g.config.bits)):
       var buf = createTokenBuf(16)
       foldConcreteParts(m, buf, a)
