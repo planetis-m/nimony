@@ -87,22 +87,24 @@ proc semInclude*(c: var SemContext; dest: var TokenBuf; it: var Item) =
   producesVoid c, dest, info, it.typ
 
 proc deferCyclicModule(c: var SemContext; suffix, path, name: string;
-                       info: NifLineInfo) =
+                       filter: ImportFilter; info: NifLineInfo) =
   ## Register `suffix` as a member of this cycle group and defer loading its
   ## interface until phase1/phase2 of every member has run.
-  if c.processedModules.contains(suffix): return
-  let moduleSym = identToSym(c, pool.strings.getOrIncl(name), ModuleY)
-  c.meta.importedFiles.add path
-  c.processedModules[suffix] = moduleSym
+  let nameId = pool.strings.getOrIncl(name)
+  var moduleSym = c.processedModules.getOrDefault(suffix)
+  if moduleSym == SymId(0):
+    moduleSym = identToSym(c, nameId, ModuleY)
+    c.meta.importedFiles.add path
+    c.processedModules[suffix] = moduleSym
+    var moduleDecl = createTokenBuf(2)
+    moduleDecl.addParLe(ModuleY, info)
+    moduleDecl.addParRi()
+    publish moduleSym, moduleDecl, SemcheckBodies
+    discard c.importedModules.mgetOrPut(moduleSym, ImportedModule(path: path))
   if name != "":
     let s = Sym(kind: ModuleY, name: moduleSym, pos: ImportedPos)
-    c.currentScope.addOverloadable(pool.strings.getOrIncl(name), s)
-  var moduleDecl = createTokenBuf(2)
-  moduleDecl.addParLe(ModuleY, info)
-  moduleDecl.addParRi()
-  publish moduleSym, moduleDecl, SemcheckBodies
-  discard c.importedModules.mgetOrPut(moduleSym, ImportedModule(path: path))
-  c.deferredCyclicImports.add (suffix, moduleSym)
+    c.currentScope.addOverloadable(nameId, s)
+  c.deferredCyclicImports.add (suffix, moduleSym, filter)
 
 proc importSingleFile*(c: var SemContext; dest: var TokenBuf; f1: ImportedFilename; origin: string;
                       mode: ImportFilter; exports: var seq[ExportEntry];
@@ -191,13 +193,40 @@ proc importSingleFileConsiderExports(c: var SemContext; dest: var TokenBuf; f1: 
         modEntry[].exports[forward] = ex.filter
     exports = newExports
 
-proc cyclicImport(c: var SemContext; dest: var TokenBuf; x: var Cursor) =
+proc takeImportedName(x: var Cursor; names: var HashSet[StrId];
+                      hasError: var bool) =
+  let ident = takeIdent(x)
+  if ident == StrId(0):
+    hasError = true
+    skip x, AnyExpr
+  else:
+    names.incl ident
+
+proc takeImportedNames(x: var Cursor; kind: ImportFilterKind;
+                       hasError: var bool): ImportFilter =
+  ## The names after the module in `from m import …` and `import m except …`.
+  result = ImportFilter(kind: kind, list: initHashSet[StrId]())
+  while x.hasMore:
+    if kind == FromImport and x.isTagLit and x.exprKind == NilX:
+      # from a import nil
+      skip x, AnyExpr
+    else:
+      takeImportedName(x, result.list, hasError)
+
+proc cyclicImport(c: var SemContext; dest: var TokenBuf; x: var Cursor;
+                  kind: ImportFilterKind) =
   ## Handle `import foo {.cyclic.}`. Registers the module sym and records
   ## the import for deferred resolution (after phase1 of all cycle group members).
   ##
   ## Caller has already entered the surrounding (import …) / (importexcept …)
   ## scope, so `x` is positioned at children. We walk those.
   let info = x.info
+  var filter = ImportFilter(kind: ImportAll)
+  var wrongNames = false
+  if kind != ImportAll:
+    var names = x
+    skip names # the module
+    filter = takeImportedNames(names, kind, wrongNames)
   while x.hasMore:
     if isCyclicImport(x):
       var files: seq[ImportedFilename] = @[]
@@ -212,15 +241,20 @@ proc cyclicImport(c: var SemContext; dest: var TokenBuf; x: var Cursor) =
             continue
           let suffix = moduleSuffix(f2, c.g.config)
           if suffix in c.cycleGroup:
-            # Defer the actual interface loading until after phase1/phase2.
-            deferCyclicModule(c, suffix, f2, f1.name, info)
+            if wrongNames:
+              c.buildErr dest, info,
+                if kind == FromImport: "wrong `from import` statement"
+                else: "wrong `import except` statement"
+            else:
+              # Defer the actual interface loading until after phase1/phase2.
+              deferCyclicModule(c, suffix, f2, f1.name, filter, info)
           else:
             # `{.cyclic.}` on an edge that closes no cycle: the build gave the
             # target a node of its own, so its interface exists already.
-            importSingleFileConsiderExports c, dest, f1, origin,
-              ImportFilter(kind: ImportAll), info
+            importSingleFileConsiderExports c, dest, f1, origin, filter, info
     else:
-      # Non-cyclic import in same statement; skip it (should not happen in practice)
+      # An imported or excluded name, read above, or a non-cyclic import in the
+      # same statement.
       skip x
 
 proc doImports(c: var SemContext; dest: var TokenBuf; files: seq[ImportedFilename]; mode: ImportFilter; info: NifLineInfo) =
@@ -230,19 +264,11 @@ proc doImports(c: var SemContext; dest: var TokenBuf; files: seq[ImportedFilenam
   if files.len > 0:
     onConceptImportsChanged(c)
 
-template maybeCyclic(c: var SemContext; dest: var TokenBuf; x: var Cursor) =
+template maybeCyclic(c: var SemContext; dest: var TokenBuf; x: var Cursor;
+                     kind: ImportFilterKind) =
   if isCyclicImport(x):
-    cyclicImport(c, dest, x)
+    cyclicImport(c, dest, x, kind)
     return
-
-proc takeImportedName(x: var Cursor; names: var HashSet[StrId];
-                      hasError: var bool) =
-  let ident = takeIdent(x)
-  if ident == StrId(0):
-    hasError = true
-    skip x, AnyExpr
-  else:
-    names.incl ident
 
 proc semImport*(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let info = it.n.info
@@ -251,7 +277,7 @@ proc semImport*(c: var SemContext; dest: var TokenBuf; it: var Item) =
   var files: seq[ImportedFilename] = @[]
   var hasError = false
   x.into:  # (import …)
-    maybeCyclic(c, dest, x)
+    maybeCyclic(c, dest, x, ImportAll)
     while x.hasMore:
       filenameVal(x, files, hasError, allowAs = true)
   if hasError:
@@ -267,17 +293,16 @@ proc semImportExcept*(c: var SemContext; dest: var TokenBuf; it: var Item) =
   skip it.n
   var files: seq[ImportedFilename] = @[]
   var hasError = false
-  var excluded = initHashSet[StrId]()
+  var filter = ImportFilter(kind: ImportExcept)
   x.into:  # (importexcept …)
-    maybeCyclic(c, dest, x)
+    maybeCyclic(c, dest, x, ImportExcept)
     filenameVal(x, files, hasError, allowAs = true)
     if not hasError:
-      while x.hasMore:
-        takeImportedName(x, excluded, hasError)
+      filter = takeImportedNames(x, ImportExcept, hasError)
   if hasError:
     c.buildErr dest, info, "wrong `import except` statement"
   else:
-    doImports c, dest, files, ImportFilter(kind: ImportExcept, list: excluded), info
+    doImports c, dest, files, filter, info
 
   producesVoid c, dest, info, it.typ
 
@@ -287,21 +312,16 @@ proc semFromImport*(c: var SemContext; dest: var TokenBuf; it: var Item) =
   skip it.n
   var files: seq[ImportedFilename] = @[]
   var hasError = false
-  var included = initHashSet[StrId]()
+  var filter = ImportFilter(kind: FromImport)
   x.into:  # (from …)
-    maybeCyclic(c, dest, x)
+    maybeCyclic(c, dest, x, FromImport)
     filenameVal(x, files, hasError, allowAs = true)
     if not hasError:
-      while x.hasMore:
-        if x.isTagLit and x.exprKind == NilX:
-          # from a import nil
-          skip x, AnyExpr
-        else:
-          takeImportedName(x, included, hasError)
+      filter = takeImportedNames(x, FromImport, hasError)
   if hasError:
     c.buildErr dest, info, "wrong `from import` statement"
   else:
-    doImports c, dest, files, ImportFilter(kind: FromImport, list: included), info
+    doImports c, dest, files, filter, info
 
   producesVoid c, dest, info, it.typ
 

@@ -93,6 +93,22 @@ assert chFloat == char(0x9A) # the low byte of 0x3FF199999999999A
 assert chPtr == char(1)
 assert chFits == char(255)
 
+# An enum target keeps the bits of its base type, which its fields decide.
+type
+  E8 = enum ea, eb, ec
+  E16 = enum ew1 = 1, ew300 = 300
+  ENeg = enum eneg = -1, epos = 1
+const enWide = cast[E8](257)
+const enNeg = cast[E8](-254)
+const en16 = cast[E16](0x1_0000 + 300)
+const enSigned = cast[ENeg](0xFFFF_FFFF'u32)
+const enOrd = ord(cast[E8](257))
+assert enWide == eb
+assert enNeg == ec
+assert en16 == ew300
+assert enSigned == eneg
+assert enOrd == 1
+
 # A cast to a larger type zeroes the remaining memory: a signed source is not
 # sign-extended (planetis-m/nimony-bugs-llms#203).
 type Neg = enum
@@ -168,6 +184,16 @@ const cnarrow = cast[int32](cast[float](0x1_0000_0007'i64))
 assert cast[uint64](ccall) == 0xFFFF_FFFF'u64
 assert cast[uint64](csub) == 0xFFFF_FFFF'u64
 assert cnarrow == 7'i32
+
+# The same holds for an operand that declares a local.
+const big = true
+const clet = cast[int8]((if big: (let x = 300'i16; x) else: 4'i16))
+const cvar = cast[int8](block:
+  var s = 0'i16
+  for i in 0'i16..<3'i16: s = s + 100'i16
+  s)
+assert clet == 44'i8
+assert cvar == 44'i8
 
 # A cast between a float and a pointer copies the bits too: C refuses a cast
 # between them in either direction.

@@ -290,6 +290,10 @@ func asTypeDecl*(c: Cursor): TypeDecl =
   var c = c
   result = takeTypeDecl(c, SkipInclBody)
 
+func isAnumDecl*(n: Cursor): bool =
+  ## the declaration of a sum type's synthesized `anum`
+  n.stmtKind == TypeS and asTypeDecl(n).body.typeKind == AnumT
+
 type
   ObjectDecl* = object
     kind*: TypeKind
