@@ -1,0 +1,44 @@
+(.nif27)
+(stmts
+ (proc :exit.0 (params (param :code.0 . (i 32))) . (pragmas (importc "exit")) (stmts .))
+ (proc :memcpy.0 (params (param :d.0 . (ptr (i 32))) (param :s.0 . (ptr (i 32))) (param :n.0 . (i 32))) (ptr (i 32)) (pragmas (importc "memcpy")) (stmts .))
+ (proc :memmove.0 (params (param :d.4 . (ptr (i 32))) (param :s.4 . (ptr (i 32))) (param :n.4 . (i 32))) (ptr (i 32)) (pragmas (importc "memmove")) (stmts .))
+ (proc :memcmp.0 (params (param :d.5 . (ptr (i 32))) (param :s.5 . (ptr (i 32))) (param :n.5 . (i 32))) (i 32) (pragmas (importc "memcmp")) (stmts .))
+ (proc :copylen.0 (params (param :d.1 . (ptr (i 32))) (param :s.1 . (ptr (i 32))) (param :n.1 . (i 32))) (i 32) .
+  (stmts (call memcpy.0 d.1 s.1 n.1) (ret (add (i 32) (deref d.1) n.1))))
+ (proc :movelen.0 (params (param :d.2 . (ptr (i 32))) (param :s.2 . (ptr (i 32))) (param :n.2 . (i 32))) (i 32) .
+  (stmts (call memmove.0 d.2 s.2 n.2) (ret (add (i 32) (deref d.2) n.2))))
+ (proc :cmplen.0 (params (param :d.3 . (ptr (i 32))) (param :s.3 . (ptr (i 32))) (param :n.3 . (i 32))) (i 32) .
+  (stmts (var :r.3 . (i 32) (call memcmp.0 d.3 s.3 n.3)) (ret (add (i 32) r.3 (add (i 32) (deref d.3) n.3)))))
+ (proc :leaf.0 (params (param :d.6 . (ptr (i 32))) (param :s.6 . (ptr (i 32))) (param :n.6 . (i 32))) (i 32) .
+  (stmts (call memcpy.0 d.6 s.6 n.6) (ret 1)))
+ (proc :held.0 (params (param :d.7 . (ptr (i 32))) (param :s.7 . (ptr (i 32))) (param :n.7 . (i 32)) (param :u.7 . (i 32))) (i 32) .
+  (stmts (var :arr.7 . (ptr (array (i 32) 2)) (cast (ptr (array (i 32) 2)) d.7)) (var :x.7 . (i 32) (at (deref arr.7) (call leaf.0 d.7 s.7 n.7))) (ret (add (i 32) x.7 u.7))))
+ (proc :copyMemIns.0 (params (param :d.9 . (ptr (i 32))) (param :s.9 . (i 32)) (param :n.9 . (i 32))) . (pragmas (intrinsic "copyMemIns")) .)
+ (proc :cmpMemIns.0 (params (param :a.10 . (i 32)) (param :b.10 . (i 32)) (param :n.10 . (i 32))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :copyrow.0 (params (param :t.11 . (ptr (i 32))) (param :z.11 . (i 32)) (param :n.11 . (i 32))) (i 32) .
+  (stmts (instr copyMemIns.0 (haddr (deref t.11)) z.11 n.11) (ret (add (i 32) (deref t.11) n.11))))
+ (proc :cmprow.0 (params (param :t.12 . (i 32)) (param :z.12 . (i 32)) (param :n.12 . (i 32))) (i 32) .
+  (stmts (var :r.12 . (i 32) (instr cmpMemIns.0 t.12 z.12 n.12)) (ret (add (i 32) r.12 n.12))))
+ (proc :main.0 (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :src.0 . (array (i 32) 2) .) (var :dst.0 . (array (i 32) 2) .)
+   (asgn (at src.0 0) 3) (asgn (at src.0 1) 2)
+   (asgn (at dst.0 0) 0) (asgn (at dst.0 1) 0)
+   (var :a.0 . (i 32) (call copylen.0 (addr (at dst.0 0)) (addr (at src.0 0)) 7))
+   (var :b.0 . (i 32) (call movelen.0 (addr (at dst.0 0)) (addr (at src.0 0)) 7))
+   (var :c.0 . (i 32) (call cmplen.0 (addr (at dst.0 0)) (addr (at src.0 0)) 7))
+   (var :v.0 . (array (i 32) 3) .) (asgn (at v.0 0) 0) (asgn (at v.0 1) 3) (asgn (at v.0 2) 2)
+   (var :g.0 . (i 32) (call movelen.0 (addr (at v.0 0)) (addr (at v.0 1)) 7))
+   (var :e.0 . (i 32) (call held.0 (addr (at dst.0 0)) (addr (at src.0 0)) 7 9))
+   (var :h.0 . (i 32) (call copyrow.0 (addr (at dst.0 0)) 6 4))
+   (var :k.0 . (i 32) (call cmprow.0 9 4 1))
+   (var :bad.0 . (i 32) 0)
+   (if (elif (neq a.0 10) (stmts (asgn bad.0 (add (i 32) bad.0 1)))))
+   (if (elif (neq b.0 10) (stmts (asgn bad.0 (add (i 32) bad.0 2)))))
+   (if (elif (neq c.0 10) (stmts (asgn bad.0 (add (i 32) bad.0 4)))))
+   (if (elif (neq e.0 11) (stmts (asgn bad.0 (add (i 32) bad.0 8)))))
+   (if (elif (neq g.0 10) (stmts (asgn bad.0 (add (i 32) bad.0 16)))))
+   (if (elif (neq h.0 10) (stmts (asgn bad.0 (add (i 32) bad.0 32)))))
+   (if (elif (neq k.0 6) (stmts (asgn bad.0 (add (i 32) bad.0 64)))))
+   (call exit.0 bad.0))))

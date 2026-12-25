@@ -710,8 +710,8 @@ proc foldRhs3(g: var CodeGen; op: RiscInst; dest, rn: Reg; rhsLoc: Location; rhs
 proc emitMemIntrin*(g: var CodeGen; argCurs: seq[Cursor]; builtin: string;
                     locOps = 0) =
   ## Inline `mem*` copy. The allocator placed the 3 args in x0/x1/x2 (a normal
-  ## int-arg call); during this leaf intrinsic the free arg registers x3/x4/x5 are the
-  ## loop scratch (raw, caller-saved). Result → x0 (moved to its home by emitCall).
+  ## int-arg call); `md.memIntrinScratch` is the loop scratch (raw, never callee-saved:
+  ## x3/x4/x5 on AArch64). Result → x0 (moved to its home by emitCall).
   ## A compile-time memcpy of 0..64 bytes unrolls into sized loads/stores.
   var unroll = false
   var nUnroll = 0'i64
@@ -759,8 +759,8 @@ proc emitMemIntrin*(g: var CodeGen; argCurs: seq[Cursor]; builtin: string;
   let (dst, src, n) = (g.md.intArgRegs[0], g.md.intArgRegs[1], g.md.intArgRegs[2])
   let (i, b, b2) = (g.md.memIntrinScratch[0], g.md.memIntrinScratch[1],
                     g.md.memIntrinScratch[2])
-  # The loop scratch is written RAW below. These are argument registers, so the
-  # allocator may have homed a call-free local in one; it is dead at this call (the
+  # The loop scratch is written RAW below. The allocator may have homed a call-free
+  # local in one that is an argument register; it is dead at this call (the
   # intrinsic IS a call position), but its binding is not, and `emReg` would spell
   # the scratch under its name.
   for i in 0 ..< g.md.memIntrinScratch.len: g.releaseStaleName(g.md.memIntrinScratch[i])

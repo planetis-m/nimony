@@ -207,7 +207,9 @@ let
     bridgeRegs: @BridgeRegs,
     atomicScratch: [R10, R11, ProduceBridge],
     floatBridgeReg: F31,                   # `machine.FloatBridgeReg`; s31 here
-    memIntrinScratch: [R3, R4, R5],
+    memIntrinScratch: [R3, R10, R11],
+                                # r3 is the only volatile the three arguments
+                                # leave; the other two are the staging bridges
     caps: {SubwordExtend, Freestanding, AllFlagBranches, BitScanOps},
                                 # `BitScanOps`: ARMv7E-M HAS `clz`/`rbit`/`rev`,
                                 # and nifasm's Thumb selector has rows for all
