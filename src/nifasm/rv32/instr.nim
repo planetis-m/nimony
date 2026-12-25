@@ -577,8 +577,7 @@ proc genLeaRv(n: var Cursor; ctx: var GenContext) =
     elif rv.fitsImm12(int64(src.mem.offset)):
       rv.emitAddi(ctx.buf.data, d, src.mem.base, src.mem.offset)
     else:
-      rv.emitLi(ctx.buf.data, d, cast[uint32](src.mem.offset))
-      rv.emitAdd(ctx.buf.data, d, src.mem.base, d)
+      emitFarAddrRv(ctx, d, src.mem.base, src.mem.offset, n)
   else:
     if src.gvarSym != nil: emitGvarAddrRv(ctx, d, src.gvarSym)
     elif src.isCode or int(src.label) != 0: rv.emitLaAbs(ctx.buf, d, src.label)

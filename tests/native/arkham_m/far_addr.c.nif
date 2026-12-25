@@ -1,0 +1,11 @@
+(.nif27)
+(stmts
+ (type :Big.0 . (object .
+  (fld :pad.0 . (array (u 8) 5000))
+  (fld :w.0 . (array (i 32) 16))))
+ (gvar :g.0 . Big.0 .)
+ (proc :exit.0 (params (param :code.0 . (i 32))) . (pragmas (importc "exit")) (stmts .))
+ (proc :main.0 (params) (i 32) (pragmas (exportc "main")) (stmts
+  (var :q.0 . (u 32) (cast (u 32) (addr (at (dot g.0 w.0) 3))))
+  (var :b.0 . (u 32) (cast (u 32) (addr g.0)))
+  (call exit.0 (conv (i 32) (sub (u 32) (sub (u 32) q.0 b.0) 4970))))))
