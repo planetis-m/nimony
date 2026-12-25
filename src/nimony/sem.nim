@@ -4181,6 +4181,26 @@ proc semTypeofLoopBody(c: var SemContext; dest: var TokenBuf; n: var Cursor; bod
   n = body.n
   bodyType = body.typ
 
+proc countLoopVars(vars: Cursor): int =
+  result = 0
+  if vars.substructureKind == UnpackflatU:
+    var v = sub(vars)
+    while v.hasMore:
+      inc result
+      skip v
+  else:
+    result = 1
+
+proc hasArgsToUnpack(c: SemContext): bool =
+  ## Inside a template with a `varargs` parameter: `unpack()` means its arguments.
+  result = false
+  var r = c.routine
+  while r != nil and not result:
+    if r.kind == TemplateY:
+      let res = tryLoadSym(r.sym)
+      result = res.status == LacksNothing and hasVarargsSlot(asRoutine(res.decl))
+    r = r.parent
+
 proc semFor(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let info = it.n.info
   var bodyType = c.types.autoType
@@ -4194,10 +4214,20 @@ proc semFor(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let beforeCall = dest.len
   semExpr c, dest, iterCall, {PreferIterators, KeepMagics}
   it.n = iterCall.n
-  if iterCall.typ.typeKind == AutoT and dest[beforeCall].kind == TagLit and
-      dest[beforeCall].tagId == TagId(UnpackTagId):
-    # the loop of a nested template is checked again when the outer one expands
-    iterCall.typ = c.types.untypedType
+  if dest[beforeCall].kind == TagLit and dest[beforeCall].tagId == TagId(UnpackTagId):
+    let msg =
+      if not hasArgsToUnpack(c): "`unpack()` is only valid in a template with a `varargs` parameter"
+      elif countLoopVars(it.n) != 1: "wrong number of variables"
+      else: ""
+    if msg.len > 0:
+      dest.shrink forHeadPos
+      buildErr c, dest, callInfo, msg
+      it.n = forStart; skip it.n
+      producesNoReturn c, dest, info, it.typ
+      return
+    if iterCall.typ.typeKind == AutoT:
+      # the loop of a nested template is checked again when the outer one expands
+      iterCall.typ = c.types.untypedType
   if tryForLoopPlugin(c, dest, it, forHeadPos, beforeCall, info, iterCall.typ, forStart):
     return
   var isMacroLike = false
@@ -4229,17 +4259,8 @@ proc semFor(c: var SemContext; dest: var TokenBuf; it: var Item) =
       isIdentCall(c, dest, beforeCall):
     isMacroLike = true
   else:
-    var vars = 0
-    var varsCursor = it.n
-    if varsCursor.substructureKind == UnpackflatU:
-      varsCursor.into:
-        while varsCursor.hasMore:
-          inc vars
-          skip varsCursor
-    else:
-      vars = 1
     var name = ""
-    case vars
+    case countLoopVars(it.n)
     of 1:
       name = "items"
     of 2:

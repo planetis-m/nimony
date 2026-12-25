@@ -990,6 +990,17 @@ proc conceptConvertedType*(c: var SemContext; f: Cursor; argN, argTyp: Cursor): 
     if tryConverterMatch(c, convMatch, f, CallArg(n: argN, typ: argTyp)):
       result = convMatch.returnType
 
+proc convertsSlot(m: Match): bool =
+  ## The slot of the matched candidate holds elements for its `conv`.
+  m.varargsCount > 0 and not m.bundledVarargs and
+    not cursorIsNil(varargsConv(asLocal(m.varargsSlot.decl).typ))
+
+proc isWholeSlot(c: var SemContext; f: TypeCursor; arg: CallArg): bool =
+  ## `arg`, the only one of its slot, is an `openArray` that fills it as it is.
+  var m = createMatch(addr c)
+  typematch(m, f, Item(n: arg.n, typ: arg.typ))
+  result = m.bundledVarargs
+
 proc tryVarargsConverter(c: var SemContext; convMatch: var Match; f: TypeCursor, arg: CallArg): bool =
   result = false
   assert f.typeKind == VarargsT
@@ -1203,7 +1214,9 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
     dest.shrink errStart
   var idx = pickBestMatch(c, m, cs.flags)
 
-  if idx < 0:
+  # a winner is matched once more only to apply its slot's `conv`
+  let winner = idx
+  if winner < 0 or convertsSlot(m[winner]):
     # try converters
     var matchAdded = false
     let L = m.len
@@ -1211,7 +1224,7 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
     if cs.hasNamedArgs:
       csArgsOrig = move cs.args
     for mi in 0 ..< L:
-      if not m[mi].err: continue
+      if winner >= 0 and mi != winner or winner < 0 and not m[mi].err: continue
       var newMatch = createMatch(addr c, it.typ)
       var newArgs: seq[CallArg] = @[]
       var newArgBufs: seq[TokenBuf] = @[] # to keep alive
@@ -1228,20 +1241,22 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
         if ai >= cs.args.len: break
         let f = asLocal(param).typ
         let isVarargs = f.typeKind == VarargsT
-        if not isVarargs:
-          skip param
-        elif slotStart < 0:
+        if isVarargs and slotStart < 0:
           slotStart = ai
-          slotEnd = varargsSlotEnd(param, ai, cs.args.len)
-        if isVarargs and ai >= slotEnd:
-          skip param # the slot is done; the parameters after it follow
-          continue
+          slotEnd = varargsSlotEnd(newMatch, param, ai, cs.args.len)
+        let done =
+          if isVarargs: ai >= slotEnd
+          else: slotStart >= 0 and leftToDefault(param, cs.args.len - ai)
+        if done or not isVarargs: skip param
+        if done: continue # the parameters after it follow
         var arg = cs.args[ai]
         var convMatch = createMatch(addr c)
         if isVarargs:
           # Converters do not apply to a `varargs` slot's arguments: only the
           # slot's own `varargs[T, conv]` conversion does.
-          if not cursorIsNil(varargsConv(f)) and tryVarargsConverter(c, convMatch, f, arg):
+          if not cursorIsNil(varargsConv(f)) and
+              not (slotEnd == slotStart + 1 and isWholeSlot(c, f, arg)) and
+              tryVarargsConverter(c, convMatch, f, arg):
             inc converted
             # match already built call, just use it
             let bufPos = newArgBufs.len
@@ -1254,7 +1269,7 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
             newArgs.add CallArg(n: beginRead(newArgBufs[bufPos]), typ: baseType)
           else:
             newArgs.add arg
-        elif tryConverterMatch(c, convMatch, f, arg):
+        elif winner < 0 and tryConverterMatch(c, convMatch, f, arg):
           inc converted
           var argBuf = createTokenBuf(16)
           argBuf.addParLe(HcallX, arg.n.info)
@@ -1281,8 +1296,11 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
       if converted > 0:
         sigmatch(newMatch, m[mi].fn, newArgs, genericArgs)
         inc newMatch.convertedArgs, converted
-        m.add newMatch
-        matchAdded = true
+        if winner < 0:
+          m.add newMatch
+          matchAdded = true
+        elif not newMatch.err:
+          m[winner] = ensureMove(newMatch)
     if matchAdded: # m.len != L
       idx = pickBestMatch(c, m, cs.flags)
     if idx < 0 and cs.hasNamedArgs:
@@ -1357,7 +1375,7 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
       semExpr c, dest, magicExpr, cs.flags
       it.typ = magicExpr.typ
     elif finalFn.kind == IteratorY and PreferIterators notin cs.flags:
-      buildErr c, dest, cs.callNodeInfo, "Iterators can be called only in `for` statements"
+      buildErrAt c, dest, cs.beforeCall, "Iterators can be called only in `for` statements"
     elif m[idx].inferred.len > 0:
       # Move out of the seq — see convMatch note above. The seq goes out
       # of scope right after resolveOverloads returns.

@@ -1,0 +1,10 @@
+tests/nimony/errmsgs/tunpack_misplaced.nim(4, 18) Error: `unpack()` is only valid in a template with a `varargs` parameter
+tests/nimony/errmsgs/tunpack_misplaced.nim(6, 21) Error: wrong number of variables
+tests/nimony/errmsgs/tunpack_misplaced.nim(8, 17) Error: Iterators can be called only in `for` statements
+tests/nimony/errmsgs/tunpack_misplaced.nim(10, 17) Error: Iterators can be called only in `for` statements
+tests/nimony/errmsgs/tunpack_misplaced.nim(12, 18) Error: `unpack()` is only valid in a template with a `varargs` parameter
+tests/nimony/errmsgs/tunpack_misplaced.nim(14, 18) Error: `unpack()` is only valid in a template with a `varargs` parameter
+tests/nimony/errmsgs/tunpack_misplaced.nim(15, 16) Error: `unpack()` is only valid in a template with a `varargs` parameter
+tests/nimony/errmsgs/tunpack_misplaced.nim(16, 15) Error: Iterators can be called only in `for` statements
+tests/nimony/errmsgs/tunpack_misplaced.nim(20, 15) Trace: instantiation from here
+tests/nimony/errmsgs/tunpack_misplaced.nim(19, 21) Error: wrong number of variables

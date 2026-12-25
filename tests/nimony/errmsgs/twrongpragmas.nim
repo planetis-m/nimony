@@ -23,9 +23,10 @@ proc takesFn(g: proc (x: int): int {.nimcall, ensures: result >= 0.}): int = g(1
 proc importedFrom() {.importc: undeclaredName.}
 proc exportedAs() {.exportc: 12.} = discard
 
-# `varargs` is for procs, proc types and templates, not iterators
+# `varargs` is for procs, proc types and templates, not iterators or macros
 iterator varargsIter(x: int): int {.varargs.} = yield x
 type VarargsIterType = iterator (x: int): int {.closure, varargs.}
+macro varargsMacro(x: int): untyped {.varargs.} = unpack()
 
 # a line pragma on a declaration
 proc emitOnProc() {.emit: "x".} = discard
