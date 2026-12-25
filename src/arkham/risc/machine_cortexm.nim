@@ -152,6 +152,7 @@ const
   ## because `vcvt` between an integer and a float goes through the FPU: turning
   ## `(fcvtzs <gpr> <sreg>)` into machine code takes a float register to convert
   ## INTO, and the source may still be live. Same reasoning as r12/IP.
+  FloatIP* = F30
 
   ## Never allocate: nifasm's IP, the link register, sp, and the abstract slots
   ## that map to no Cortex-M register.

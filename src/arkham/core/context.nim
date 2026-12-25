@@ -369,16 +369,12 @@ type
                                              ## error code (`interruptErrorCode`), which
                                              ## its prologue discards
     isInterrupt*: bool                       ## the proc being emitted is an
-                                             ## `{.interrupt.}` handler. On RV32 that
-                                             ## changes both ends of the frame: nothing
-                                             ## stacks registers for it in hardware, so
-                                             ## everything a CALL would destroy has to be
-                                             ## saved by the handler itself, and it
-                                             ## returns with `mret` rather than `ret`.
-                                             ## Cortex-M needs neither — M-profile stacks
-                                             ## r0-r3/r12/lr/pc and `bx lr` on an
-                                             ## EXC_RETURN value unwinds that — which is
-                                             ## why the flag has no effect there.
+                                             ## `{.interrupt.}` handler. It changes the frame:
+                                             ## what a CALL would destroy and the hardware did
+                                             ## not stack (`frame.computeFrame`) is saved by the
+                                             ## handler itself. On RV32 it also returns with
+                                             ## `mret`; on Cortex-M `bx lr` on the EXC_RETURN
+                                             ## value in lr unwinds the exception.
     curProcName*: string                     ## the proc currently being emitted. arkham's input
                                              ## carries no line info, so a bare register-pressure
                                              ## or typing assert names nothing actionable; this
