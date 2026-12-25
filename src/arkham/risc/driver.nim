@@ -38,6 +38,7 @@ from rv32 import nil
 proc genProc(g: var CodeGen; info: ProcInfo) =
   when defined(arkhamTraceProcs):
     stderr.writeLine "arkham genProc: " & g.spelling(info.asmName)
+  g.isInterrupt = info.irqName.len > 0 and g.md.arch in {ThumbM, Rv32}
   if info.isAsm:
     g.genAsmProc(info)
     return
@@ -137,7 +138,6 @@ proc genProc(g: var CodeGen; info: ProcInfo) =
     if g.plan.planned(pos).kind == NamedStack:
       g.frameIsAddressable = true
       break
-  g.isInterrupt = info.irqName.len > 0 and g.md.arch == Rv32
   when defined(arkhamBridgeDbg):
     dbgPeakBridges = 0
     dbgPeakHeldAtRecursion = 0

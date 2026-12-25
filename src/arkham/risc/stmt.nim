@@ -859,5 +859,5 @@ proc emitProcBody*(g: var CodeGen; info: ProcInfo; frameHasCall: bool) =
         if g.plan.hasStackVars:
           g.ab.tree AddA64: g.ab.rawReg SP; g.ab.keyword SsizeX
         if g.hasFrame: framePop(g)
-        if g.isInterrupt: g.ab.keyword MretRv
+        if g.isInterrupt and g.md.arch == Rv32: g.ab.keyword MretRv
         else: g.ab.keyword RetA64

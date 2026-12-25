@@ -33,9 +33,11 @@ Zbb is opt-in because the baseline target does not promise it.
 ## 126 of 130 shared, plus 4 RV32-native — and nothing left unsupported
 
 The pass no longer runs `err_*` fixtures — those must NOT compile, on any target,
-and `rv32RejectionTests` checks them by message instead. All four remaining
-quarantine entries are now Cortex-M's telling of a test this directory has its own
-of. **There is no longer an entry standing for a missing feature.**
+and `rv32RejectionTests` checks them by message instead. Four of the
+quarantine entries are Cortex-M's telling of a test this directory has its own
+of. The fifth, `interrupt_live`, checks that a handler leaves the interrupted code
+intact; it has no RV32 version, because a handler here does not save `x9`, `x31`
+or the volatile float registers yet.
 
 `assembler_m`, `semihost_writec`, `interrupt_pendsv` and `atomics` pin Cortex-M
 registers, use a Thumb `bkpt`, name a Cortex-M exception, and take a BYTE atomic.
