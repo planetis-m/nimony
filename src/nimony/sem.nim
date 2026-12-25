@@ -1547,11 +1547,14 @@ proc semWhile(c: var SemContext; dest: var TokenBuf; it: var Item) =
       dec c.routine.inLoop
   producesVoid c, dest, info, it.typ
 
+const FieldsCopyLabel = "`fld" ## labels each body copy of a `fields` loop; nobody can spell it
+
 proc semBlock(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let info = it.n.info
   takeInto dest, it.n:
     inc c.routine.inBlock
-    let anonBreaks = AnonBlockBreaksFeature in c.features
+    let outerCopy = c.routine.fieldsCopy
+    var anonBreaks = AnonBlockBreaksFeature in c.features
     withNewScope c:
       if it.n.isDotToken and not anonBreaks:
         takeTree dest, it.n
@@ -1574,10 +1577,16 @@ proc semBlock(c: var SemContext; dest: var TokenBuf; it: var Item) =
           decl.buildTree StmtsS, delayed.info: discard # the body is not part of the entry
         programs.publish delayed.s.name, decl, c.phase
         skip it.n # the label (or the dot it replaced)
+        if delayed.lit != StrId(0) and pool.strings[delayed.lit] == FieldsCopyLabel:
+          # Also for a label that is a symbol: a template's own `fields` loop is
+          # expanded before the user's body with its `continue` arrives.
+          c.routine.fieldsCopy = (delayed.s.name, c.routine.inLoop)
+          anonBreaks = false # `break` leaves the `fields` loop, not this copy
         if anonBreaks: c.routine.breakTargets.add delayed.s.name
 
       semStmtBranch c, dest, it, true
       if anonBreaks: discard c.routine.breakTargets.pop()
+    c.routine.fieldsCopy = outerCopy
     dec c.routine.inBlock
   if typeKind(it.typ) == AutoT:
     producesVoid c, dest, info, it.typ
@@ -1614,12 +1623,19 @@ proc semBreak(c: var SemContext; dest: var TokenBuf; it: var Item) =
 
 proc semContinue(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let info = it.n.info
-  takeInto dest, it.n:
-    if c.routine.inLoop == 0:
-      buildErr c, dest, info, "`continue` only possible within a loop"
-      skip it.n
-    else:
-      wantDot c, dest, it.n, "`continue` cannot have a label"
+  let copy = c.routine.fieldsCopy
+  if copy.label != SymId(0) and copy.inLoop == c.routine.inLoop and it.n.childCursor.isDotToken:
+    # the next iteration of a `fields` loop is the code after this copy
+    dest.buildTree BreakS, info:
+      dest.addSymUse copy.label, info
+    skip it.n
+  else:
+    takeInto dest, it.n:
+      if c.routine.inLoop == 0:
+        buildErr c, dest, info, "`continue` only possible within a loop"
+        skip it.n
+      else:
+        wantDot c, dest, it.n, "`continue` cannot have a label"
   producesNoReturn c, dest, info, it.typ
 
 const NestedExportErr = "only toplevel declarations can be exported"

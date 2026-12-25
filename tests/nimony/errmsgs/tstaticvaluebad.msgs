@@ -25,4 +25,26 @@ tests/nimony/errmsgs/tstaticvaluebad.nim(46, 14) Error: (tupconstr
 tests/nimony/errmsgs/tstaticvaluebad.nim(50, 8) Error: Type mismatch at [position]
 swapped(Q[]())
 [1] expected: Q[] but got: Q[] (declared in tests/nimony/errmsgs/tstaticvaluebad.nim(49, 1))
+tests/nimony/errmsgs/tstaticvaluebad.nim(56, 28) Error: Type mismatch at [position]
+dependent()
+[1] "s" does not match constraint T (declared in tests/nimony/errmsgs/tstaticvaluebad.nim(53, 1))
+tests/nimony/errmsgs/tstaticvaluebad.nim(57, 30) Error: Type mismatch at [position]
+dependent()
+[1] 300 does not match constraint T (declared in tests/nimony/errmsgs/tstaticvaluebad.nim(53, 1))
+tests/nimony/errmsgs/tstaticvaluebad.nim(58, 34) Error: Type mismatch at [position]
+dependentPair()
+[1] names does not match constraint tuple[T, T] (declared in tests/nimony/errmsgs/tstaticvaluebad.nim(54, 1))
+tests/nimony/errmsgs/tstaticvaluebad.nim(71, 6) Error: Type mismatch at [position]
+three(Tag[4,int64](x: 0'i64))
+[1] expected: Tag[3,int64] but got: Tag[4,int64] (declared in tests/nimony/errmsgs/tstaticvaluebad.nim(68, 1))
+tests/nimony/errmsgs/tstaticvaluebad.nim(72, 5) Error: Type mismatch at [position]
+both(Tag[,int64](x: 0'i64), Tag[3,int64](x: 0'i64))
+[2] expected: (suf 3 "i8") but got: 3 (declared in tests/nimony/errmsgs/tstaticvaluebad.nim(69, 1))
+tests/nimony/errmsgs/tstaticvaluebad.nim(73, 8) Error: Type mismatch at [position]
+onlyInt(Tag[,int64](x: 0'i64))
+[1] (suf 3 "i8") does not match constraint N (declared in tests/nimony/errmsgs/tstaticvaluebad.nim(70, 1))
+tests/nimony/errmsgs/tstaticvaluebad.nim(60, 26) Trace: instantiation from here
+tests/nimony/errmsgs/tstaticvaluebad.nim(59, 41) Error: Type mismatch at [position]
+dependent()
+[1] 7 does not match constraint T (declared in tests/nimony/errmsgs/tstaticvaluebad.nim(53, 1))
 tests/nimony/errmsgs/tstaticvaluebad.nim(30, 24) Error: 300 does not match constraint uint8

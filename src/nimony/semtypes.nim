@@ -114,20 +114,6 @@ proc semObjectType(c: var SemContext; dest: var TokenBuf; n: var Cursor;
           semObjectComponent c, dest, n, state
   swap c.fieldCounts, savedFieldCounts
 
-proc isValueArg(n: Cursor): bool =
-  ## Whether `n`, checked under `AllowValues`, came out as a value, not a type.
-  case n.kind
-  of Symbol:
-    let res = tryLoadSym(n.symId)
-    result = res.status == LacksNothing and res.decl.symKind notin {TypeY, TypevarY}
-  of TagLit:
-    case n.typeKind
-    of NoType: result = true
-    of AndT, OrT, NotT: result = isValueArg(n.childCursor) # shared with the operators
-    else: result = false
-  else:
-    result = n.kind in {IntLit, UIntLit, FloatLit, CharLit, StrLit}
-
 proc hasValueField(tup: Cursor): bool =
   result = false
   var n = sub(tup)
@@ -676,7 +662,12 @@ proc semInvokeImpl(c: var SemContext; dest: var TokenBuf; n: var Cursor;
             argErrInfo = argInfo
         if not m.err:
           matchExplicitGenericArg m, v, kind, elemType, beginRead(argBuf)
-          if not m.err: dest.addSubtree m.inferred.getOrQuit(v)
+          if not m.err:
+            let argStart = dest.len
+            dest.addSubtree m.inferred.getOrQuit(v)
+            # not taken from `m.inferred` below: a value also binds the type
+            # parameter that its own type mentions, which may be a `_`
+            if allowWildcards: open.written[v] = typeToCursor(c, dest, argStart)
   while n.hasMore:
     inc argCount
     if ok:
@@ -719,11 +710,6 @@ proc semInvokeImpl(c: var SemContext; dest: var TokenBuf; n: var Cursor;
   if hasWildcard:
     # No instance without every argument; the constructor completes it:
     open.head = headId
-    for (v, _, _) in genericParams(headId):
-      if m.inferred.hasKey(v):
-        var argBuf = createTokenBuf(8)
-        argBuf.addSubtree m.inferred.getOrQuit(v)
-        open.written[v] = typeToCursor(c, argBuf, 0)
     dest.shrink typeStart
     dest.addSymUse(headId, info)
     return

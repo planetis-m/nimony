@@ -34,6 +34,9 @@ type
     breakTargets*: seq[SymId]
       ## What an unlabeled `break` can leave, innermost last: `SymId(0)` for a
       ## loop, the label for a `block` (only under `anonBlockBreaks`).
+    fieldsCopy*: tuple[label: SymId, inLoop: int]
+      ## The body copy of a `fields` loop being checked: its block's label and
+      ## the `inLoop` depth at which a `continue` belongs to it.
     returnType*: TypeCursor
     pragmas*: set[PragmaKind]
     isMagic*: bool  ## has a `.magic` pragma: exempt from `typeallowed`
