@@ -114,6 +114,20 @@ proc isStaticValue*(n: Cursor): bool =
   ## constructor (array/set/tuple/object) whose elements are themselves static.
   isConstantImpl(n, allowOps = false)
 
+proc isValueArg*(n: Cursor): bool =
+  ## Whether `n`, checked under `AllowValues`, came out as a value, not a type.
+  case n.kind
+  of Symbol:
+    let res = tryLoadSym(n.symId)
+    result = res.status == LacksNothing and res.decl.symKind notin {TypeY, TypevarY}
+  of TagLit:
+    case n.typeKind
+    of NoType: result = true
+    of AndT, OrT, NotT: result = isValueArg(n.childCursor) # shared with the operators
+    else: result = false
+  else:
+    result = n.kind in {IntLit, UIntLit, FloatLit, CharLit, StrLit}
+
 proc rangeBaseKind*(t: Cursor): NimonyType =
   ## The kind of `t`, or of its base type when it is a range.
   var t = toTypeImpl(t)

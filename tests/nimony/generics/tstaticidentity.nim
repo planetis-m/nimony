@@ -1,4 +1,4 @@
-import std/syncio
+import std/[syncio, vectors, math]
 import deps/mstaticidentity
 
 # A `static` argument is identified by its value, not by how the value is
@@ -168,3 +168,75 @@ template viaBlock(x: int): int =
     y
 proc ignored[T](): int = 3
 echo ignored[(viaBlock(1), 2)](), " ", ignored[(1, proc (x: int): int = x + 1)]()
+
+# --- a value for a type parameter without `static` has one spelling, too ---
+type
+  Tag[N, T] = object
+    x: T
+  Shade = enum light, dark
+  Sized[N: static[int8]] = object
+const
+  dim = 3
+  dimI8: int8 = 3
+  dimDigit: Digit = 3
+var g1: Grid[dim, int] = grid()
+let g2: Grid[2 + 1, int] = g1
+echo last(g1), " ", last(g2), " ", Grid[Dim, int] is Grid[3, int], " ", Grid[4, int] is Grid[3, int]
+proc localDim(): int =
+  const here = 3
+  last(Grid[here, int](d: [4, 5, 6]))
+echo localDim()
+const vdim = 3
+var va = default(Vec[vdim, float32])
+var vb = default(Vec[3, float32])
+va[0] = 1.5'f32
+vb[0] = 2.0'f32
+let vc = va + vb
+echo vc.len, " ", vc[0]
+
+const
+  shade = dark
+  letter = 'x'
+  yes = true
+  half = 0.5
+  word = "ab"
+  point = (1, 2)
+echo Tag[shade, int] is Tag[dark, int], " ", Tag[letter, int] is Tag['x', int], " ",
+  Tag[yes, int] is Tag[true, int], " ", Tag[half + 1.0, int] is Tag[1.5, int], " ",
+  Tag[word, int] is Tag["ab", int], " ", Tag[point, int] is Tag[(1, 2), int]
+proc depth(t: Tag[3, Tag[3, int]]): string = "nested"
+echo depth(Tag[dim, Tag[2 + 1, int]]())
+proc pick(t: Tag[3, int]): string = "three"
+proc pick(t: Tag[4, int]): string = "four"
+echo pick(Tag[dim, int]()), " ", pick(Tag[dim + 1, int]())
+proc size[N: static int; T](t: Tag[N, T]): int = N
+proc viaSum[N: static int](): int = size(Tag[N + 1, int]())
+echo size(Tag[dim, int]()), " ", viaSum[2]()
+# a routine is no value to fold
+proc answer(): int = 42
+proc run[F, T](t: Tag[F, T]): int {.untyped.} = F()
+echo run(Tag[answer, int]())
+
+# the type of the value counts: `3'i8` and a range's `3` are not the int `3`
+proc same[N, T](a, b: Tag[N, T]) = echo "same"
+proc same[A, B](a: A; b: B) = echo "any"
+same(Tag[dim, int](), Tag[3, int]())
+same(Tag[dimI8, int](), Tag[3, int]())
+same(Tag[3, int](), Tag[3'i8, int]())
+same(Tag[dimI8, int](), Tag[3'i8, int]())
+same(Tag[dimDigit, int](), Tag[3, int]())
+proc onlyInt[N: static int; T](t: Tag[N, T]) = echo "int ", N
+proc onlyInt[A](t: A) = echo "any"
+onlyInt(Tag[dim, int]())
+onlyInt(Tag[dimI8, int]())
+proc afterArray[N, T](a: array[N, T]; t: Tag[N, T]) = echo "same"
+proc afterArray[A, B](a: A; t: B) = echo "any"
+afterArray([1, 2, 3], Tag[dimI8, int]())
+proc beforeArray[N, T](t: Tag[N, T]; a: array[N, T]) = echo "same"
+proc beforeArray[A, B](t: A; a: B) = echo "any"
+beforeArray(Tag[dimI8, int](), [1, 2, 3])
+beforeArray(Tag[3'u, int](), [1, 2, 3])
+beforeArray(Tag[3, int](), [1, 2, 3])
+# a `static` parameter of another integer type still takes the value
+proc sized[N: static int](s: Sized[N]) = echo "sized ", N
+sized(Sized[3]())

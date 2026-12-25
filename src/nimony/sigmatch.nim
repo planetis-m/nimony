@@ -1425,6 +1425,19 @@ func matchNilAnnotations(m: var Match; f, a: var Cursor; fOrig, aOrig: Cursor) =
 
 proc procTypeMatch(m: var Match; f, a: var Cursor)
 
+proc lengthAsValue(m: var Match; n: Cursor): Cursor =
+  ## An array binds a type parameter to its index type, `0..2`, where a type
+  ## written `V[3, T]` holds the length `3`. This is the length; anything else
+  ## is returned as it is.
+  result = n
+  if n.typeKind == RangetypeT:
+    var err = false
+    let len = asSigned(foldValueExpr(m, n), err)
+    if not err:
+      var buf = createTokenBuf(2)
+      buf.addIntLit(len, n.info)
+      result = typeToCursor(m.context[], buf, 0)
+
 proc rematchInferredTypevar(m: var Match; fs: SymId; prev: Cursor;
                             f, a: var Cursor; fOrig, aOrig: Cursor;
                             flags: set[LinearMatchFlag] = {}) =
@@ -1432,24 +1445,11 @@ proc rematchInferredTypevar(m: var Match; fs: SymId; prev: Cursor;
   ## from an earlier parameter. A scalar typevar binding (e.g. `T` from
   ## `Complex[T]`) must not be widened via concept constraints to accept
   ## a generic constructor over the same variable (`Complex[T]`).
-  let pv = foldValueExpr(m, prev)
-  if not pv.isNaN:
-    # the previous binding is a concrete compile-time *value* (e.g. a
-    # substituted `2 * 2` recorded for an explicit instantiation): compare
-    # folded values, so it also matches the already folded index type `0..3`
-    let av = foldValueExpr(m, a)
-    if not av.isNaN:
-      if pv == av:
-        inc f
-        skip a
-      else:
-        m.errorTypevar InvalidRematch, prev, a, fs
-      return
-  if prev.isSymbol and isTypevar(prev.symId) and a.typeKind == InvokeT:
-    m.errorTypevar InvalidRematch, prev, a, fs
-  elif prev.isSymbol and isTypevar(prev.symId) and sameTrees(prev, a):
+  if sameTrees(lengthAsValue(m, prev), lengthAsValue(m, a)):
     inc f
     skip a
+  elif prev.isSymbol and isTypevar(prev.symId) and a.typeKind == InvokeT:
+    m.errorTypevar InvalidRematch, prev, a, fs
   else:
     m.concreteMatch = true
     var prev2 = prev
@@ -1459,6 +1459,29 @@ proc rematchInferredTypevar(m: var Match; fs: SymId; prev: Cursor;
 
 proc linearMatchTree(m: var Match; f, a: var Cursor; fOrig, aOrig: Cursor;
                      flags: set[LinearMatchFlag])
+
+iterator genericParams*(sym: SymId): tuple[symId: SymId, kind: SymKind, elemType: Cursor] {.sideEffect.} =
+  ## The generic parameters of a routine or a type, in declaration order, each paired with
+  ## its kind (`TypevarY`/`StaticTypevarY`) and its declared constraint / value-parameter
+  ## element type. Shared by both routine overload resolution and type instantiation.
+  let res = tryLoadSym(sym)
+  assert res.status == LacksNothing
+  var tvs = default(Cursor)
+  if isRoutine(res.decl.symKind):
+    var c = res.decl
+    inc c # skip routine tag
+    for i in 1..3:
+      skip c # name, export marker, pattern
+    tvs = c
+  elif res.decl.symKind == TypeY:
+    tvs = asTypeDecl(res.decl).typevars
+  if not cursorIsNil(tvs) and tvs.substructureKind == TypevarsU:
+    tvs = sub(tvs) # bound the typevar walk
+    while tvs.hasMore:
+      if isTypevarLike(tvs.symKind):
+        let tv = asTypevar(tvs)
+        yield (tv.name.symId, tvs.symKind, tv.typ)
+      skip tvs
 
 proc matchChildren(m: var Match; f, a: var Cursor; fOrig, aOrig: Cursor;
                    flags: set[LinearMatchFlag]) =
@@ -1473,6 +1496,19 @@ proc matchChildren(m: var Match; f, a: var Cursor; fOrig, aOrig: Cursor;
     f = sub(f)
     let aStart = a
     a = sub(a)
+    if fStart.typeKind == InvokeT and f.isSymbol:
+      let head = f.symId
+      linearMatchTree m, f, a, fOrig, aOrig, flags
+      for (_, kind, _) in genericParams(head):
+        if m.err or not f.hasMore or not a.hasMore: break
+        let param = f
+        let arg = a
+        linearMatchTree m, f, a, fOrig, aOrig, flags
+        if kind == TypevarY and not m.err and not m.concreteMatch and
+            param.isSymbol and isStaticTypevar(param.symId) and
+            not sameTrees(m.inferred.getOrQuit(param.symId), lengthAsValue(m, arg)):
+          # `N: static int` takes `3'i8` as `3`, but `V[3, T]` is not `V[3'i8, T]`
+          m.error(ConstraintMismatch, param, arg)
     while f.hasMore and a.hasMore and not m.err:
       linearMatchTree m, f, a, fOrig, aOrig, flags
     if not m.err:
@@ -3244,29 +3280,6 @@ proc sigmatchLoop(m: var Match; f: var Cursor; args: openArray[CallArg]) =
     inc i
 
 
-iterator genericParams*(sym: SymId): tuple[symId: SymId, kind: SymKind, elemType: Cursor] {.sideEffect.} =
-  ## The generic parameters of a routine or a type, in declaration order, each paired with
-  ## its kind (`TypevarY`/`StaticTypevarY`) and its declared constraint / value-parameter
-  ## element type. Shared by both routine overload resolution and type instantiation.
-  let res = tryLoadSym(sym)
-  assert res.status == LacksNothing
-  var tvs = default(Cursor)
-  if isRoutine(res.decl.symKind):
-    var c = res.decl
-    inc c # skip routine tag
-    for i in 1..3:
-      skip c # name, export marker, pattern
-    tvs = c
-  elif res.decl.symKind == TypeY:
-    tvs = asTypeDecl(res.decl).typevars
-  if not cursorIsNil(tvs) and tvs.substructureKind == TypevarsU:
-    tvs = sub(tvs) # bound the typevar walk
-    while tvs.hasMore:
-      if isTypevarLike(tvs.symKind):
-        let tv = asTypevar(tvs)
-        yield (tv.name.symId, tvs.symKind, tv.typ)
-      skip tvs
-
 iterator typeVars(fn: SymId): SymId {.sideEffect.} =
   for p in genericParams(fn):
     yield p.symId
@@ -3320,7 +3333,17 @@ proc matchExplicitGenericArg*(m: var Match; v: SymId; kind: SymKind;
     # (or unrelated) argument's diagnostic.
     m.missingConstraints.clear()
     if matchesConstraint(m, v, e):
-      bindTypevar m, v, e
+      # a value has the spelling it has as a `static` argument, unless that
+      # loses its type (a range's) or it has none (a routine)
+      var value = default(Cursor)
+      if isValueArg(e):
+        let bits = m.context.g.config.bits
+        let valueType = staticValueType(e, bits)
+        if not cursorIsNil(valueType):
+          value = staticValueToBind(m, valueType, e)
+          if not cursorIsNil(value) and not sameTrees(staticValueType(value, bits), valueType):
+            value = default(Cursor)
+      bindTypevar m, v, (if cursorIsNil(value): e else: value)
     elif notATypeArg(e):
       m.error ExplicitGenericArgNotAType, elemType, e
     else:
