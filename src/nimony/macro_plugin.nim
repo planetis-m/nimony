@@ -421,14 +421,16 @@ proc compileMacroPlugin*(nifcachePath: string; macroDecl: Cursor; macroSym: SymI
 
   result = exePath
 
-proc runMacroPlugin*(exePath, workCache: string; dest: var TokenBuf;
+proc runMacroPlugin*(exePath, workCache, caller: string; dest: var TokenBuf;
                      info: NifLineInfo;
                      macroSym: SymId; args: TokenBuf): bool =
   if not fileExists(exePath):
     echo "Macro plugin not found: ", exePath
     return false
 
-  let stem = macroFileStem(macroSym)
+  # `caller` is the module being checked. The modules that call the macro share
+  # `workCache` and are checked at once, each by a process of its own.
+  let stem = macroFileStem(macroSym) & "." & caller
   let inputPath = workCache / stem & ".in.nif"
   let outputPath = workCache / stem & ".out.nif"
   try:
