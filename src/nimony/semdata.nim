@@ -34,6 +34,9 @@ type
     breakTargets*: seq[SymId]
       ## What an unlabeled `break` can leave, innermost last: `SymId(0)` for a
       ## loop, the label for a `block` (only under `anonBlockBreaks`).
+    fieldsCopy*: tuple[label: SymId, inLoop: int]
+      ## The body copy of a `fields` loop being checked: its block's label and
+      ## the `inLoop` depth at which a `continue` belongs to it.
     returnType*: TypeCursor
     pragmas*: set[PragmaKind]
     isMagic*: bool  ## has a `.magic` pragma: exempt from `typeallowed`
@@ -79,6 +82,8 @@ type
                  ## resolution against the formal parameter types), so lookup
                  ## must not collapse it by scope distance nor call it
                  ## ambiguous: context has not spoken yet
+    KeepAmbiguous ## like `KeepChoices`, but only for a choice that scope
+                  ## distance cannot decide either
     PreferIterators
     PreferTypes  ## a name in a type position: a symbol choice with exactly one
                  ## type candidate means that type (see `semIdentImpl`)
@@ -175,6 +180,7 @@ type
     ## imported modules define it) and only equality is ever needed.
     module*: string
     file*: uint32
+    isDecl*: bool ## the frame of a routine declaration, not of an expansion
 
   # SemPhase and ToplevelEntry are now in programs.nim
 

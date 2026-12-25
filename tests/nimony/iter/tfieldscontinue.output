@@ -1,0 +1,39 @@
+3
+5
+a 1
+c 3
+b 2 7
+pre 9
+y 2
+post 7
+template 2
+template 3
+each 1
+each 3
+inner 012
+fields 12
+outer 01
+inner 021
+fields 21
+inner 031
+inner 032
+fields 31
+fields 32
+outer 03
+inner 112
+fields 12
+outer 11
+inner 121
+fields 21
+inner 131
+inner 132
+fields 31
+fields 32
+outer 13
+last 1
+guard 1
+destroy 1
+destroy 2
+destroy 3
+passive 10
+passive 30

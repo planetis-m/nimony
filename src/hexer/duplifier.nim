@@ -1720,6 +1720,7 @@ proc trDeref(c: var Context; n: var Cursor; e: Expects)
   # no rc bump, and the matching `=destroy` later under-counts the
   # owner's refcount and frees the underlying buffer prematurely.
   let info = n.info
+  let tag = n.cursorTagId # `deref` and `hderef` differ in their type
   let derefedTyp = getType(c.typeCache, n) # type of the whole `(deref …)` expr
   let needsDup = e == WantOwner and not cursorIsNil(derefedTyp) and
                  hasDestructor(c, derefedTyp) and not isLastRead(c, n)
@@ -1734,7 +1735,7 @@ proc trDeref(c: var Context; n: var Cursor; e: Expects)
     let isRef = derefsBoxedRef(c, n)
     if isRef:
       c.dest.addParLe DotX, info
-    c.dest.addParLe DerefX, info
+    c.dest.addParLe tag, info
     tr c, n, WantNonOwner
     if isRef:
       c.dest.addParRi() # close deref

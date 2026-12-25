@@ -622,7 +622,11 @@ proc getTypeImpl(c: var TypeCache; n: Cursor; flags: set[GetTypeFlag]): Cursor =
 
   of DerefX, HderefX:
     result = getTypeImpl(c, n.childCursor, flags)
-    if typeKind(result) in {SinkT, OwnedT}:
+    if n.exprKind == DerefX:
+      # the operand is the pointer, which a `var`/`lent` location may hold: its
+      # `hderef` is only inserted by `derefs`
+      result = skipModifierAndOwned(result)
+    elif typeKind(result) in {SinkT, OwnedT}:
       inc result
 
     var counter = 20
