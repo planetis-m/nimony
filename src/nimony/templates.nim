@@ -30,6 +30,8 @@ type
     slotArray: Cursor ## one `openArray` fills the slot: `unpack()` loops over it
     slotParam: SymId ## a `varargs[untyped]` or `varargs[typed]` parameter that
                      ## stands for no argument or for several ones
+    foreignUnpack: bool ## inside a nested template with a `varargs` slot of
+                        ## its own: `unpack()` means that one's arguments
     inferred: ptr Table[SymId, Cursor]
 
 func isArgList(n: Cursor): bool =
@@ -38,6 +40,16 @@ func isArgList(n: Cursor): bool =
   n.stmtKind in {StmtsS} + CallKindsS or
     n.exprKind in {BracketX, CurlyX, TupX, AtX} + CallKinds or
     n.substructureKind == RangesU
+
+proc hasVarargsSlot(r: Routine): bool =
+  ## The template `r` can `unpack()` arguments of its own; `{.varargs.}` adds a
+  ## parameter for them, see `addVarargsParameter`.
+  result = false
+  if r.params.substructureKind == ParamsU:
+    var p = sub(r.params)
+    while p.hasMore:
+      if asLocal(p).typ.typeKind == VarargsT: result = true
+      skip p
 
 proc expandTemplateImpl(c: var SemContext; dest: var TokenBuf;
                         e: var ExpansionContext; body: Cursor;
@@ -91,7 +103,7 @@ proc expandTemplateImpl(c: var SemContext; dest: var TokenBuf;
     dest.addSubtree body
   of TagLit:
     let forStmt = asForStmt(body)
-    if forStmt.kind == ForS and forStmt.iter.exprKind == UnpackX:
+    if forStmt.kind == ForS and forStmt.iter.exprKind == UnpackX and not e.foreignUnpack:
       # the loop body is expanded once per matched vararg; the `(for …)`
       # tree itself produces no output
       assert forStmt.vars.substructureKind == UnpackflatU
@@ -113,7 +125,7 @@ proc expandTemplateImpl(c: var SemContext; dest: var TokenBuf;
           e.formalParams[vid] = arg
           expandTemplateImpl c, dest, e, forStmt.body, atToplevel
           skip arg
-    elif body.exprKind == UnpackX:
+    elif body.exprKind == UnpackX and not e.foreignUnpack:
       var un = body
       un = sub(un) # bounded: `kind` is ParRi for a bare `unpack()`
       var arg = e.firstVarargMatch
@@ -152,6 +164,9 @@ proc expandTemplateImpl(c: var SemContext; dest: var TokenBuf;
       # `n` or every use of it fails. Only what is emitted here is real code.
       let localy = body.stmtKind in LocalDecls
       let argList = e.slotParam != NoSymId and isArgList(body)
+      let outerForeign = e.foreignUnpack
+      if body.stmtKind == TemplateS and hasVarargsSlot(asRoutine(body)):
+        e.foreignUnpack = true
       var child = 0
       var first = true
       body.into:
@@ -168,6 +183,7 @@ proc expandTemplateImpl(c: var SemContext; dest: var TokenBuf;
           first = false
           skip body
         dest.addParRi(body.endInfo)
+      e.foreignUnpack = outerForeign
   else:
     discard "ParRi/close (classic) or stray suffix (nifcore)"
 
@@ -657,7 +673,9 @@ proc expandTemplate*(c: var SemContext; dest: var TokenBuf;
           else:
             var elemType = createTokenBuf(8)
             expandTemplateImpl c, elemType, e, elem, atToplevel = false
-            addOpenArrayBundle slot, toOpenArraySym(), cursorAt(elemType, 0),
+            var fn = createTokenBuf(1)
+            fn.addSymUse toOpenArraySym(), info
+            addOpenArrayBundle slot, cursorAt(fn, 0), cursorAt(elemType, 0),
                                indexRangeType(c, varargsCount, info),
                                e.firstVarargMatch, varargsCount, info
             e.formalParams[name] = cursorAt(slot, 0)

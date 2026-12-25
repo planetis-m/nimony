@@ -467,6 +467,12 @@ proc firstParamPassedByRef*(params: Cursor): bool =
   else:
     result = false
 
+proc takesRemainingArgs*(t: Cursor): bool =
+  ## A parameter of type `t` takes all the remaining arguments of a call: a bare
+  ## `varargs`, C's `...`. The arguments of a `varargs[T]` slot are one
+  ## argument once overload resolution is done, see `compatBundleVarargsInMatch`.
+  result = t.typeKind == VarargsT and not t.childCursor.hasMore
+
 func isVoidType*(t: Cursor): bool {.inline.} =
   t.isDotToken or t.typeKind == VoidT
 

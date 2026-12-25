@@ -990,27 +990,14 @@ proc conceptConvertedType*(c: var SemContext; f: Cursor; argN, argTyp: Cursor): 
     if tryConverterMatch(c, convMatch, f, CallArg(n: argN, typ: argTyp)):
       result = convMatch.returnType
 
-func varargsHasConverter(t: Cursor): bool =
-  var t = t
-  assert t.typeKind == VarargsT
-  inc t
-  skip t
-  # Trailing StrLit is the openArray mangle hint planted by
-  # `semcompat.compatRewriteParam`, not a converter.
-  result = t.hasMore and t.kind != StrLit
-
 proc tryVarargsConverter(c: var SemContext; convMatch: var Match; f: TypeCursor, arg: CallArg): bool =
   result = false
-  var baseType = f
-  assert baseType.typeKind == VarargsT
-  inc baseType
-  var conv = baseType
-  skip conv
-  assert conv.hasMore
+  assert f.typeKind == VarargsT
+  let baseType = sub(f)
 
   var callBuf = createTokenBuf(16)
   callBuf.addParLe(HcallX, arg.n.info)
-  callBuf.addSubtree conv
+  callBuf.addSubtree varargsConv(f)
   callBuf.addSubtree arg.n
   callBuf.addParRi()
   var call = beginRead(callBuf)
@@ -1254,7 +1241,7 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
         if isVarargs:
           # Converters do not apply to a `varargs` slot's arguments: only the
           # slot's own `varargs[T, conv]` conversion does.
-          if varargsHasConverter(f) and tryVarargsConverter(c, convMatch, f, arg):
+          if not cursorIsNil(varargsConv(f)) and tryVarargsConverter(c, convMatch, f, arg):
             inc converted
             # match already built call, just use it
             let bufPos = newArgBufs.len

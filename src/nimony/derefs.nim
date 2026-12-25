@@ -683,7 +683,7 @@ proc checkForDangerousLocations(c: var Context; n: var Cursor) =
           let pk = param.typ.typeKind
           if pk in {MutT, OutT, LentT}:
             mightBeDangerous(c, n)
-          elif pk == VarargsT:
+          elif takesRemainingArgs(param.typ):
             # do not advance formal parameter:
             fnType = previousFormalParam
           skip n
@@ -961,10 +961,12 @@ proc checkObligation(c: var Context; o: var ObligationCheck; n: var Cursor; writ
         var first = true
         while n.hasMore:
           let previousFormalParam = fnType
-          let pk = if fnType.hasMore: takeLocal(fnType, SkipFinalParRi).typ.typeKind
-                   else: NoType
-          if pk == VarargsT:
-            fnType = previousFormalParam # do not advance the formal parameter
+          var pk = NoType
+          if fnType.hasMore:
+            let typ = takeLocal(fnType, SkipFinalParRi).typ
+            pk = typ.typeKind
+            if takesRemainingArgs(typ):
+              fnType = previousFormalParam # do not advance the formal parameter
           let w = pk in {MutT, OutT} or (first and write and returnsLocation)
           if first and linear and n.isSymbol and n.symId == o.root:
             # `x[k] = v` or `x[k]` of a `.linear` accessor: the element `x[k]`
@@ -1181,7 +1183,7 @@ proc trCallArgs(c: var Context; n: var Cursor; fnType: Cursor; info: NifLineInfo
           e = WantVarT
       elif pk == OutT:
         e = WantVarT
-      elif pk == VarargsT:
+      elif takesRemainingArgs(param.typ):
         # do not advance formal parameter:
         fnType = previousFormalParam
       if pk in {MutT, OutT} and checkPointerMutation(c, n):
