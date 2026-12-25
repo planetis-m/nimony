@@ -65,6 +65,7 @@ import ".." / lib / symparser
 import ".." / lib / foreignmodules
 import ".." / lengc / [leng_model]
 import ".." / lib / [lengaa, intrinsics]
+from ".." / lib / nifcdecl import rootOf
 from ".." / models / tags import IteTagId, LoopTagId
 
 type
