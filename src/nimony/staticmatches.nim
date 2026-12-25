@@ -24,7 +24,7 @@
 
 import std/assertions
 include ".." / lib / nifprelude
-import nimony_model, decls, programs, builtintypes
+import nimony_model, decls, programs, builtintypes, typenav, typeprops
 import ".." / lib / symparser
 import ".." / models / tags
 
@@ -114,9 +114,43 @@ proc isStaticValue*(n: Cursor): bool =
   ## constructor (array/set/tuple/object) whose elements are themselves static.
   isConstantImpl(n, allowOps = false)
 
-proc staticValueType*(a: Cursor): Cursor =
-  ## The type of a static value: a symbol's declared type or an aggregate
-  ## constructor's leading type node.
+proc rangeBaseKind*(t: Cursor): NimonyType =
+  ## The kind of `t`, or of its base type when it is a range.
+  var t = toTypeImpl(t)
+  if t.typeKind == RangetypeT:
+    t = toTypeImpl(t.childCursor)
+  result = t.typeKind
+
+proc hasDefaultSuffix*(n: Cursor; bits: int): bool =
+  ## Whether the `(suf …)` literal `n` has the type it would have without its
+  ## suffix: `int` or `float64`.
+  var lit = n
+  inc lit
+  var suffix = lit
+  skip suffix
+  let s = pool.strings[suffix.strId]
+  result = lit.kind == IntLit and s == "i" & $bits or
+           lit.kind == FloatLit and s == "f64"
+
+proc dropDefaultSuffixes*(dest: var TokenBuf; n: Cursor; bits: int) =
+  ## Copies the value `n`; `16'i64` becomes `16`, also inside an aggregate, so
+  ## that a symbolic one such as `[N, 1]` still matches it element by element.
+  if n.exprKind == SufX and hasDefaultSuffix(n, bits):
+    dest.addSubtree n.childCursor
+  elif n.isTagLit:
+    var it = n
+    dest.addParLe(it.cursorTagId, it.info)
+    it.into:
+      while it.hasMore:
+        dropDefaultSuffixes(dest, it, bits)
+        skip it
+      dest.addParRi(it.endInfo)
+  else:
+    dest.addSubtree n
+
+proc staticValueType*(a: Cursor; bits: int): Cursor =
+  ## The type of a static value: a symbol's declared type, an aggregate
+  ## constructor's leading type node or what `typenav` says of an expression.
   result = default(Cursor)
   if not a.hasMore: return
   case a.kind
@@ -131,9 +165,11 @@ proc staticValueType*(a: Cursor): Cursor =
       inc typ
       result = typ
     else:
-      discard
+      var types = createTypeCache(bits)
+      result = getType(types, a)
   else:
-    discard
+    var types = createTypeCache(bits)
+    result = getType(types, a)
 
 proc staticOpenArrayElemType*(t: Cursor): Cursor =
   ## If `t` (following type aliases) is an `openArray[E]` or `varargs[E]`,

@@ -767,34 +767,83 @@ proc foldValueExpr(m: var Match; a: Cursor; depth = 0): xint =
   else:
     discard
 
+proc typematch*(m: var Match; formal: Cursor; arg: Item)
+
+proc hasStaticType(m: var Match; elemType, valueType: Cursor): bool =
+  ## Whether a value of type `valueType` has the element type as it is. For a
+  ## *dependent* one such as `Shape[N]`, where an enclosing value parameter `N`
+  ## parameterizes it, unifying the two binds or checks `N`. See #2108 / issue
+  ## #2104.
+  result = staticValueTypeMatches(elemType, valueType)
+  if not result and elemType.typeKind == InvokeT and not cursorIsNil(valueType):
+    var f = elemType
+    var av = valueType
+    result = tryLinearMatch(m, f, av)
+
 proc foldStaticArg(m: var Match; elemType, a: Cursor): Cursor =
-  ## Fold `a` to the canonical typed value a value (`static`) parameter should
-  ## bind, using the shared `expreval` engine in a mode that never shells out
-  ## to a sub-compile (overload resolution must stay in-process and cheap).
-  ## `annotateConstantType` re-types the folded value against `elemType`, so an
-  ## enum-valued `const` recovers its field symbol instead of collapsing to a
-  ## bare ordinal (which would drop the enum type). Returns `default(Cursor)`
-  ## when `a` cannot be folded locally or does not match `elemType`.
+  ## Fold `a` to the one spelling its value has as a `static` argument of type
+  ## `elemType`, with the shared `expreval` engine in the mode that never shells
+  ## out to a sub-compile. `default(Cursor)` when `a` cannot be folded that way
+  ## or its value does not belong to `elemType`.
   result = default(Cursor)
   if m.context == nil: return
   var ec = initEvalContext(m.context, noExecute = true)
   var cur = a
-  let folded = eval(ec, cur)
-  if folded.isTagLit and folded.cursorTagId == nifpools.ErrT:
+  let value = eval(ec, cur)
+  if value.isTagLit and value.cursorTagId == nifpools.ErrT:
     return
-  # `folded` lives in a temporary buffer; consume it immediately by re-typing
-  # it into a fresh buffer before any other evaluation runs.
+  var target = elemType
+  let valueType = staticValueType(a, m.context.g.config.bits)
+  if hasStaticType(m, elemType, valueType):
+    target = valueType # an array for an `openArray` keeps its length
+  elif elemType.typeKind == InvokeT:
+    return
+  elif rangeBaseKind(valueType) in {IntT, UIntT} and
+      rangeBaseKind(elemType) in {IntT, UIntT, FloatT}:
+    discard "an integer is taken by value, whatever integer type it has"
+  else:
+    var arg = createMatch(m.context)
+    typematch arg, elemType, Item(n: value, typ: valueType)
+    if arg.err: return
+  if isOrdinalType(elemType):
+    let x = getConstOrdinalValue(value)
+    if x < firstOrd(m.context[], elemType) or lastOrd(m.context[], elemType) < x: return
   var buf = createTokenBuf(16)
-  annotateConstantType(buf, elemType, folded)
+  annotateConstantType(buf, target, value)
   let typed = cursorAt(buf, 0)
   if typed.isTagLit and typed.cursorTagId == nifpools.ErrT:
     return
-  result = typeToCursor(m.context[], buf, 0)
+  var canonical = createTokenBuf(16)
+  dropDefaultSuffixes(canonical, typed, m.context.g.config.bits)
+  result = typeToCursor(m.context[], canonical, 0)
 
-proc isEnumFieldSym(a: Cursor): bool =
-  if a.kind != Symbol: return false
-  let res = tryLoadSym(a.symId)
-  result = res.status == LacksNothing and res.decl.symKind == EfldY
+proc foldConcreteParts(m: var Match; dest: var TokenBuf; a: Cursor) =
+  ## Copies the symbolic value `a`. The elements of an aggregate that mention no
+  ## value parameter get the spelling they have in a concrete value: `[N, one]`
+  ## has to match `[5, 1]`.
+  if not containsGenericParams(a):
+    let value = foldStaticArg(m, staticValueType(a, m.context.g.config.bits), a)
+    dest.addSubtree(if cursorIsNil(value): a else: value)
+  elif a.exprKind in {AconstrX, TupconstrX, OconstrX}:
+    var n = a
+    dest.takeInto n:
+      dest.takeTree n # type
+      while n.hasMore:
+        if n.substructureKind == KvU and a.exprKind == TupconstrX:
+          # a folded tuple has the field names only in its type
+          foldConcreteParts(m, dest, getTupleFieldType(n))
+          skip n
+        elif n.substructureKind == KvU:
+          dest.takeInto n:
+            dest.takeTree n # field
+            foldConcreteParts(m, dest, n)
+            skip n
+            while n.hasMore: dest.takeTree n # inheritance depth
+        else:
+          foldConcreteParts(m, dest, n)
+          skip n
+  else:
+    dest.addSubtree a
 
 proc staticValueToBind(m: var Match; elemType: Cursor; a: Cursor): Cursor =
   ## For a value (`static`) generic parameter: the value to bind from `a`, or
@@ -803,84 +852,27 @@ proc staticValueToBind(m: var Match; elemType: Cursor; a: Cursor): Cursor =
   ## is matched against an `array[3, T]`. Binding only happens from such bare
   ## positions; a value is never solved backwards out of arithmetic.
   result = default(Cursor)
-  let k = elemType.typeKind
-  case a.kind
-  of IntLit:
-    if k in {IntT, UIntT}: result = a
-  of UIntLit:
-    if k in {UIntT, IntT}: result = a
-  of FloatLit:
-    if k == FloatT: result = a
-  of CharLit:
-    if k == CharT: result = a
-  of StrLit:
-    if m.context != nil and sameTrees(elemType, m.context.types.stringType):
-      result = a
-  of Symbol:
-    if isStaticTypevar(a.symId):
-      # a symbolic value: a value parameter of an enclosing generic; it is
-      # compared or substituted later, no value is computed here
-      result = a
-    elif isEnumFieldSym(a) and isOrdinalType(elemType, allowEnumWithHoles = true):
-      # an enum field is already the canonical typed value of its enum type;
-      # bind it verbatim (folding to the bare ordinal would lose the type)
-      result = a
-    else:
-      # a `const` (or other foldable symbol): resolve it through the shared
-      # expreval engine and bind the value it aliases, exactly as if that value
-      # had been written in the argument position.
-      result = foldStaticArg(m, elemType, a)
-      if result == default(Cursor) and isStaticValue(a) and
-         staticValueTypeMatches(elemType, staticValueType(a)):
-        # `const s = […]` is `array[N, T]`; fold against that type so it binds
-        # to `static[openArray[T]]` like a literal would.
-        result = foldStaticArg(m, staticValueType(a), a)
-  of TagLit:
-    case a.exprKind
-    of FalseX, TrueX:
-      if k == BoolT: result = a
-    of SufX:
-      var inner = a
-      inc inner
-      case inner.kind
-      of IntLit, UIntLit:
-        if k in {IntT, UIntT}: result = a
-      of FloatLit:
-        if k == FloatT: result = a
-      else: discard
-    else:
-      if isStaticValue(a) and staticValueTypeMatches(elemType, staticValueType(a)):
-        # a typed aggregate constructor (array/set/tuple/object), or an
-        # `openArray`/`varargs` value satisfied by an array literal
-        result = a
-      elif isStaticValue(a) and elemType.typeKind == InvokeT:
-        # a *dependent* generic element type such as `Shape[N]`, where an
-        # enclosing value parameter `N` parameterizes this parameter's type.
-        # Unify the element type against the value's concrete type (`Shape[2]`),
-        # which binds or equality-checks the enclosing parameters through the
-        # ordinary matcher. See #2108 / issue #2104.
-        let vt = staticValueType(a)
-        if not cursorIsNil(vt):
-          var f = elemType
-          var av = vt
-          if tryLinearMatch(m, f, av):
-            result = a
-      elif containsGenericParams(a):
-        # a symbolic expression over value parameters, e.g. `N1 + N2`:
-        # compared syntactically, never solved
-        result = a
-      elif k in {IntT, UIntT} and m.context != nil:
-        # a concrete value expression (an array-index `rangetype` or fully
-        # substituted arithmetic like `2 * 3`): fold it and bind the value
-        let v = foldValueExpr(m, a)
-        var err = false
-        let vv = asSigned(v, err)
-        if not (err or v.isNaN):
-          var buf = createTokenBuf(2)
-          buf.addIntLit(vv, a.info)
-          result = typeToCursor(m.context[], buf, 0)
+  if a.kind == Symbol and isStaticTypevar(a.symId):
+    # a symbolic value: a value parameter of an enclosing generic; it is
+    # compared or substituted later, no value is computed here
+    result = a
+  elif a.kind == TagLit and containsGenericParams(a):
+    # a symbolic expression over value parameters, e.g. `N1 + N2`:
+    # compared syntactically, never solved
+    if elemType.typeKind != InvokeT or not isStaticValue(a) or
+        hasStaticType(m, elemType, staticValueType(a, m.context.g.config.bits)):
+      var buf = createTokenBuf(16)
+      foldConcreteParts(m, buf, a)
+      result = typeToCursor(m.context[], buf, 0)
+  elif a.typeKind == RangetypeT:
+    var err = false
+    let len = asSigned(foldValueExpr(m, a), err)
+    if not err:
+      var buf = createTokenBuf(2)
+      buf.addIntLit(len, a.info)
+      result = foldStaticArg(m, elemType, cursorAt(buf, 0))
   else:
-    discard
+    result = foldStaticArg(m, elemType, a)
 
 proc bindStaticTypevar(m: var Match; fs: SymId; elemType: Cursor; a: Cursor): bool =
   ## Bind or check a value (`static`) generic parameter against the value `a`:
@@ -1087,8 +1079,6 @@ proc conceptMethodsForInvocation*(c: var SemContext; fn: StrId; typ: Cursor): se
       substituteTypevars(buf, cand.typ, bindings)
       result.add FnCandidate(kind: cand.kind, sym: cand.sym,
                              typ: typeToCursor(c, buf, 0), fromConcept: true)
-
-proc typematch*(m: var Match; formal: Cursor; arg: Item)
 
 proc conceptCandidateMatchesConverted(m: var Match; candSym: SymId; candDecl: Cursor;
                                       req: ConceptProbe): bool =
