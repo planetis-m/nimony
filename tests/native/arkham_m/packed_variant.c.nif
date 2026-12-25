@@ -1,0 +1,96 @@
+(.nif27)
+(stmts
+ (type :K.0 .
+  (enum
+   (u 8)
+   (efld :ka.0 0)
+   (efld :kb.0 1)
+   (efld :kc.0 2)))
+ (type :Pad.0 .
+  (array
+   (u 8)13))
+ (type :O.0
+  (pragmas
+   (packed))
+  (object .
+   (fld :h.0 .
+    (u 8))
+   (fld :k.0 . K.0)
+   (union
+    (of
+     (ranges 0)
+     (object .
+      (fld :a.0 .
+       (i 32))))
+    (of
+     (ranges 1)
+     (object .
+      (fld :c.0 .
+       (u 8))
+      (fld :x.0 .
+       (i 32))))
+    (of
+     (ranges 2)
+     (object .
+      (fld :z.0 . Pad.0))))
+   (fld :t.0 .
+    (i 32))))
+ (gvar :g.0 . O.0
+  (oconstr O.0
+   (kv h.0 1)
+   (kv k.0 1)
+   (kv c.0 2)
+   (kv x.0 20)
+   (kv t.0 3)))
+ (gvar :f.0 . O.0
+  (oconstr O.0
+   (kv h.0 1)
+   (kv k.0 0)
+   (kv a.0 10)
+   (kv t.0 5)))
+ (proc :exit.0
+  (params
+   (param :code.0 .
+    (i 32))).
+  (pragmas
+   (importc "exit"))
+  (stmts .))
+ (proc :main.0
+  (params)
+  (i 32)
+  (pragmas
+   (exportc "main"))
+  (stmts
+   (var :v.0 . O.0
+    (oconstr O.0
+     (kv h.0 1)
+     (kv k.0 1)
+     (kv c.0 2)
+     (kv x.0 4)
+     (kv t.0 7)))
+   (asgn f.0 v.0)
+   (call exit.0
+    (conv
+     (i 32)
+     (add
+      (i 32)
+      (add
+       (i 32)
+       (dot g.0 x.0 0)
+       (conv
+        (i 32)
+        (dot g.0 t.0 0)))
+      (add
+       (i 32)
+       (add
+        (i 32)
+        (dot v.0 x.0 0)
+        (dot f.0 x.0 0))
+       (add
+        (i 32)
+        (conv
+         (i 32)
+         (dot f.0 t.0 0))
+        (conv
+         (i 32)
+         (dot v.0 t.0 0))))))))))

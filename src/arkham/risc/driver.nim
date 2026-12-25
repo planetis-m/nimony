@@ -38,6 +38,7 @@ from rv32 import nil
 proc genProc(g: var CodeGen; info: ProcInfo) =
   when defined(arkhamTraceProcs):
     stderr.writeLine "arkham genProc: " & g.spelling(info.asmName)
+  g.isInterrupt = info.irqName.len > 0 and g.md.arch in {ThumbM, Rv32}
   if info.isAsm:
     g.genAsmProc(info)
     return
@@ -54,12 +55,6 @@ proc genProc(g: var CodeGen; info: ProcInfo) =
     g.noReturnProcs = noReturnProcs(g.prog)
     g.prog.memIntrinsics = memIntrinsicProcs(g.prog)
     g.cleanSigComputed = true
-  let an = analyseProc(g.buf[], info.decl, g.tvarNames, g.gvarNames,
-                       cleanCallees = g.cleanSigProcs,
-                       procIsClean = isCleanSigProc(g.prog, info.decl),
-                       noReturnCallees = g.noReturnProcs,
-                       memCallees = g.prog.memIntrinsics,
-                       facts = g.prog.facts)
   g.varType.clear()
   g.symType.clear()
   g.retAggrSym = NoTypeSym; g.retIndirect = false; g.retIsFloat = false
@@ -101,6 +96,12 @@ proc genProc(g: var CodeGen; info: ProcInfo) =
       skip pc; skip pc; skip pc
       if pc.stmtKind == StmtsS: g.recordSymTypes(pc)
       while pc.hasMore: skip pc
+  let an = analyseProc(g.buf[], info.decl, g.typeCtx, g.tvarNames, g.gvarNames,
+                       cleanCallees = g.cleanSigProcs,
+                       procIsClean = isCleanSigProc(g.prog, info.decl),
+                       noReturnCallees = g.noReturnProcs,
+                       memCallees = g.prog.memIntrinsics,
+                       facts = g.prog.facts)
   if g.prog.strictLeng:                         # `--strict`, see `lengcheck`
     checkOperandTypes(g.typeCtx, info.decl)
   # The pre-pass allocates HOMES only (decl walk); every expression decision is
@@ -137,7 +138,6 @@ proc genProc(g: var CodeGen; info: ProcInfo) =
     if g.plan.planned(pos).kind == NamedStack:
       g.frameIsAddressable = true
       break
-  g.isInterrupt = info.irqName.len > 0 and g.md.arch == Rv32
   when defined(arkhamBridgeDbg):
     dbgPeakBridges = 0
     dbgPeakHeldAtRecursion = 0

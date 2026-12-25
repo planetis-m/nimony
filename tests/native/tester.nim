@@ -436,8 +436,8 @@ proc arkhamWinTraceTableTests() =
 
 proc arkhamWinStdcallTests() =
   ## The OTHER Win64 boundary: a `{.stdcall.}` proc DEFINITION, which the OS calls
-  ## INTO. `isForeignAbiProctype` had long marshalled a call OUT through a stdcall
-  ## proctype the Windows way; the definition it points at was still generated with
+  ## INTO. A call OUT through a stdcall proctype had long been marshalled the
+  ## Windows way (`cConvMachine`); the definition it points at was still generated with
   ## arkham's own SysV arrival registers, so a callback read its first argument
   ## from rdi while Windows had put it in rcx. Nothing diagnosed it — a proc
   ## definition and a proctype are different nodes, and only the latter was asked.
@@ -790,6 +790,8 @@ const webUnsupported: seq[string] = @[
   # 4. Bodyless C externs with no host to bind them outside host-imports mode:
   #    `ulock` is a Darwin syscall wrapper, the other two libSystem varargs.
   "ulock_wake", "darwin_varargs", "darwin_varargs_many",
+  # 5. A constructor of a `{.union.}` type: not implemented there.
+  "union_constr",
 ]
 
 const webRunDivergent: seq[string] = @[
@@ -1532,6 +1534,9 @@ exec "nim c -r src/nifasm/nifasm tests/native/a64_slot_base_free.nif"
 # `(d0)` and an empty `(regs)` parameter in a typed signature, assigned with
 # `(fmov (arg p0.0) …)` and bound with `(fmov (d0) (res ret.0))`. Run under qemu below.
 exec "nim c -r src/nifasm/nifasm tests/native/a64_float_sig.nif"
+# An extern whose callback takes a type that is declared after the extern: the arm64
+# driver writes the externs first, and a signature may name a later type.
+exec "nim c -r src/nifasm/nifasm tests/native/a64_extproc_type_after.nif"
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/a64_float_sig_missing.nif", "Missing argument: p0.0")
 # The `rep movs` family names none of its operands in the tree, yet destroys rdi/rsi/rcx.
 # Reading a local homed in one of them afterwards must be rejected here — otherwise the
@@ -1576,6 +1581,21 @@ execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_cmp_not_adjac
                   "instructions were emitted between `(cmp")
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_cmp_missing.nif",
                   "this ISA has no condition flags")
+# RV32's one scratch holds the address a 2-operand `(at …)` computed. A stored
+# constant, an ALU operand, a `sc.w` operand, a far field offset or an outer
+# index would overwrite it, and a `lr.w` result would be lost in it.
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_indexed_store_imm.nif",
+                  "already holds the value being stored")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_indexed_add3_imm.nif",
+                  "needs two scratch registers here")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_scw_slots.nif",
+                  "`sc.w` needs two scratch registers here")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_far_field_store.nif",
+                  "needs a second scratch")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_nested_at_base.nif",
+                  "scratch aliases the base register (X31)")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_lrw_dest.nif",
+                  "lr.w destination must be a register")
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/cast_dest_reg.nif", "Expected memory destination")
 # The sub-width width-cast destination is an ALU-only exception: `mov` keeps the
 # strict rule, so the pointer-store protection cannot be casted away.
@@ -1913,7 +1933,8 @@ proc rv32AsmTests() =
 
 
 const rv32Quarantine = [
-    "assembler_m", "semihost_writec", "interrupt_pendsv", "atomics"]
+    "assembler_m", "semihost_writec", "interrupt_pendsv", "atomics",
+    "interrupt_live"]
 
   ## Cortex-M fixtures the RV32 pass does not run, because this directory has its
   ## own version of each: `assembler_rv32`, `semihost_writec_rv32`,
@@ -1921,6 +1942,9 @@ const rv32Quarantine = [
   ## content IS the machine — a register name, a breakpoint encoding, a trap
   ## model, an access width — so a shared fixture could only ever have tested one
   ## of the two targets. Argued in tests/native/arkham_rv32/README.md.
+  ##
+  ## `interrupt_live` has no RV32 version: what a handler must keep intact there
+  ## is a different set, and it does not save all of it yet.
 
 const rv32Rejections: seq[(string, string)] = @[
   # The `err_*` fixtures of `tests/native/arkham_m/`, judged by what RV32 says rather
@@ -3048,6 +3072,12 @@ proc arkhamCortexMTests() =
                              quoteShell(asmFile))
     if nc != 0: quit "FAILURE nifasm (cortex_m assemble) " & file & "\n" & no
     var args: seq[string] = @[]
+    if stem == "interrupt_live":
+      # Its two handlers have to arrive in the middle of what they interrupt, and
+      # one in the prologue of the other. Counting instructions makes the arrival
+      # times the same in every run.
+      args.add "-icount"
+      args.add "shift=4"
     for a in cortexMArgs: args.add a
     args.add exe
     let (po, pc) = runProgram(qemu, args)

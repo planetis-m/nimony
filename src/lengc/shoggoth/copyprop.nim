@@ -76,6 +76,7 @@ import ".." / ".." / "lib" / nifcoreparse   # re-exports nifcore
 import ".." / ".." / "lib" / nifcdecl        # stmtKind/exprKind/substructureKind
 import trackers, patchsets
 import accesspaths                            # indexesVariably
+import ".." / ".." / "lib" / lengsmry
 import cse                                    # FunctionSummary + SummaryResolver:
                                               # the read-only addr-taken
                                               # classification consults callee

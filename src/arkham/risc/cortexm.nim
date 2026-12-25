@@ -196,6 +196,20 @@ proc emitEnableFpu*(g: var CodeGen) =
   g.ab.keyword DsbM
   g.ab.keyword IsbM
 
+proc emitSkipWithoutFpu*(g: var CodeGen; done: SymId) =
+  ## Branch to `done` when `emitEnableFpu` had no effect: CPACR's CP10/CP11 bits
+  ## read back as zero on a core without an FPU, where a `vstr` would fault. Writes
+  ## r0, which is free at both ends of a handler's frame: a handler has neither
+  ## parameters nor a result.
+  let t = g.md.intRetReg
+  g.ab.tree MovA64: (g.ab.rawReg t; g.ab.intLit CpacrAddr)
+  g.ab.tree LdrA64:
+    g.ab.rawReg t
+    g.ab.tree MemX: (g.ab.rawReg t; g.ab.intLit 0)
+  g.ab.tree AndA64: (g.ab.rawReg t; g.ab.intLit CpacrFullAccessCp10Cp11)
+  g.ab.tree CmpA64: (g.ab.rawReg t; g.ab.intLit 0)
+  g.emBr(BeqA64, done)
+
 proc rejectUnsupported*(g: var CodeGen) =
   ## Everything the Cortex-M target does NOT have, refused by name at the module
   ## level before a single instruction is emitted. Each of these would otherwise

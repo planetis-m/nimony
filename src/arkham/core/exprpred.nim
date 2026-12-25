@@ -18,7 +18,7 @@ import std / [tables, sets, assertions, algorithm]
 import nifcore, nifcdecl
 import asmslots, machinedesc, analyser, planner, programs, abi
 import "../../lib" / intrinsics
-import regbind, context
+import regbind, context, typenav, typeutil, lengaa, lengsmry
 
 
 # ── fused value core: syntactic operand predicates (shared by both backends) ─
@@ -31,7 +31,7 @@ proc commutativeExpr*(ek: LengExpr): bool {.inline.} =
   ## via a `neg` after the swap — but is NOT commutative, so it is separate.
   ek in {AddC, MulC, BitandC, BitorC, BitxorC}
 
-proc isMemLeaf(n: Cursor): bool {.inline.} =
+proc isMemLeaf*(n: Cursor): bool {.inline.} =
   ## A foldable memory-load operand: a `dot`/`deref`/`at`/`pat` addressing
   ## chain in value position (folds as `op reg, [mem]` instead of pinning a
   ## register across a sibling — operands are pure, hexer un-nests calls).
@@ -283,6 +283,30 @@ proc addrRootIsOurs(g: var CodeGen; n: Cursor): bool =
     else: return false
   if c.kind != Symbol: return false
   g.plan.locationOfSym(c.symId, cursorToPosition(g.buf[], c)).kind != NoLoc
+
+proc byRefArgNeedsCopy*(g: var CodeGen; a: Cursor; tgt: CallTarget; idx: int): bool =
+  ## An aggregate above `aggrByRefThreshold` travels as a pointer to a copy the
+  ## caller owns. Is argument `idx`, the expression `a`, a variable the callee may
+  ## write, so that the copy has to be made? The callee's `(smry ...)` answers;
+  ## without one it may write everything.
+  if a.kind != Symbol and a.exprKind notin {DotC, DerefC, AtC, PatC}: return false
+  var s = FunctionSummary(callsUnknown: true)
+  if not cursorIsNil(tgt.sigType):
+    var t = tgt.sigType
+    inc t
+    skip t; skip t; skip t                      # name slot, params, return type
+    if t.hasMore: discard readSummaryPragma(t, s)
+  # Its own parameter: a write by a callee of the callee is in these flags too,
+  # so `callsUnknown` (which `paramMayWrite` adds) says nothing more about it.
+  if idx >= s.params.len or s.params[idx].writes or
+      s.params[idx].slotWritten or s.params[idx].escapes: return true
+  # Or the variable itself, by another way: only when there is one.
+  var writes = s.writesGlobal or s.callsUnknown
+  for p in s.params:
+    if p.writes or p.slotWritten or p.escapes: writes = true
+  let root = lvalueRoot(a)
+  result = writes and (root == NoSymId or root in g.plan.aliasable or
+                       g.lookupSym(root).cat in {scGlobal, scTvar})
 
 proc tailCallLeaksFrame*(g: var CodeGen; args: openArray[Cursor]): bool =
   ## Would tail-calling with these arguments hand the callee a pointer into the frame

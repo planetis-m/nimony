@@ -557,7 +557,7 @@ proc atNeedsScratch*(g: var CodeGen; atNode: Cursor): bool =
   ## into it (the `(at base idx scratch)` 3-operand form). An immediate index always
   ## folds to a displacement → never needs one. This is the x86 SIB rule; the arm64
   ## backend's analogue always returns true (it materializes every indexed address).
-  let stride = typeSizeAlign(g.prog, resolveType(g.prog, g.getType(atNode)))[0]
+  let stride = typeSizeAlign(g.prog, g.getType(atNode))[0]
   if stride in [1, 2, 4, 8]: return false
   var n = atNode
   var idxIsReg = false
@@ -1180,6 +1180,12 @@ proc genPointee*(g: var CodeGen; c: var Cursor) =
   else:
     g.genTypeBody(c)
 
+proc cConvMachine*(g: CodeGen): MachineDesc =
+  ## The platform's C convention, for a C-convention proc or proctype: how foreign
+  ## code calls and is called. `std/windows/winlean` reaches its `dynlib` imports
+  ## through such proctypes alone, so the call site has nothing else to go on.
+  if g.prog.windows or g.prog.efi: win64Machine else: sysvCOf(g.md)
+
 proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
                          amd: MachineDesc; tail: openArray[AsmSlot] = []): set[Reg] =
   ## Emit the `(params (param :pN.0 <reg|s> T)…) (result (res :ret.0 (rax) T))?` of a
@@ -1190,9 +1196,9 @@ proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
   ## reference (`genPointee`, so a self-referential proctype can't recurse forever) or
   ## inline (`genTypeBody`). Shared by `genProctypeSig` and `emitSignature`.
   ##
-  ## `amd` is `g.md` (arkham's own SysV convention) for everything arkham generates,
-  ## and `win64Machine` for a `stdcall` proctype — a pointer to foreign code, whose
-  ## signature must state where WINDOWS puts the arguments. See `isForeignAbiProctype`.
+  ## `amd` is `g.md` (arkham's own SysV convention) between arkham's own procs, and
+  ## `cConvMachine` for a C-convention proctype, whose signature must state where C
+  ## puts the arguments.
   ##
   ## A >16B by-ref aggregate RETURN is modelled as a synthetic leading pointer
   ## param `g.paramName(0)` in rdi — chibicc's hidden return pointer (`push_args`'s
@@ -1288,11 +1294,12 @@ proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
           if pl.onStack: g.ab.keyword SO
           elif pl.isFloat: g.ab.xmmReg amd.floatArgRegs[pl.fpIndex]
           elif pl.isAgg:
-            g.ab.tree RegsD: g.ab.rawReg amd.gprAt(pl)
+            g.ab.tree RegsD:
+              for w in 0 ..< pl.words: g.ab.rawReg amd.gprAt(pl, w)
           else: g.ab.rawReg amd.gprAt(pl)
           if pl.isFloat: g.ab.floatType(64)
           elif pl.isAgg and not pl.byRef:
-            g.ab.arrayType: (g.ab.uintType(64); g.ab.intLit 1)
+            g.ab.arrayType: (g.ab.uintType(64); g.ab.intLit int64(pl.words))
           else: g.ab.uintType(64)
     else:
       skip c                                    # no params slot
@@ -1341,9 +1348,9 @@ proc genProctypeSig*(g: var CodeGen; c: var Cursor) =
   ## The signature mirrors `emitSignature` EXACTLY: the positional `pN.0`/`ret.0`
   ## ABI, floats and aggregates included, so an indirect `(prepare …)` is
   ## cross-checked via `(arg pN)`/`(res ret.0)` like a direct call.
-  # A `stdcall` proctype points at foreign code, so its signature must state where
-  # WINDOWS reads the arguments, not where arkham's own convention puts them.
-  let amd = if isForeignAbiProctype(g.prog, c): win64Machine else: g.md
+  # A C-convention proctype may point at foreign code, so its signature must state
+  # where C reads the arguments, not where arkham's own convention puts them.
+  let amd = if isCConvProctype(g.prog, c): g.cConvMachine else: g.md
   g.ab.proctypeType:
     c.into:
       skip c                                    # the Empty slot (a proc has its name here)
@@ -1687,7 +1694,7 @@ proc directCallTarget*(g: var CodeGen; fsym: SymId): CallTarget =
         while d.hasMore: skip d
       g.callTarget[fsym] = CallTarget(
         indirect: true, asmName: fsym, retType: g.indirectRetType(si.decl),
-        foreignAbi: isForeignAbiProctype(g.prog, proctype),
+        foreignAbi: isCConvProctype(g.prog, proctype),
         foreignResult: isCConvProctype(g.prog, proctype))
     else:
       g.callTarget[fsym] = foreignCallTarget(g.prog, fsym)
@@ -1700,11 +1707,14 @@ proc variadicTarget*(g: var CodeGen; asmName: SymId; slots: openArray[AsmSlot];
   ## driver to emit. The tail's positions follow the convention, so the shape is
   ## what each slot IS: a double, an integer word, an aggregate by value, or one
   ## passed by reference.
+  let amd = g.cConvMachine
   var key = ""
   for s in slots.toOpenArray(fixed, slots.len - 1):
     case s.kind
     of AFloat: key.add 'f'
-    of AMem: key.add(if win64Machine.passesByRef(s.size): 'r' else: 'a')
+    of AMem:
+      if amd.passesByRef(s.size) and not amd.bigAggrOnStack: key.add 'r'
+      else: key.add 'a' & $((s.size + 7) div 8)
     else: key.add 'i'
   let ex = externOf(g.prog, asmName)
   assert ex.asmName != NoSymId, "arkham x64: a variadic call to an unknown extern " & g.spelling(asmName)
@@ -1723,10 +1733,10 @@ proc callConvOf*(g: var CodeGen; call: Cursor): MachineDesc =
   var target = call
   inc target                                        # `(call` → the target
   if isIndirectCallTarget(g.typeCtx, target):
-    if isForeignAbiProctype(g.prog, g.proctypeOfTarget(target)): win64Machine else: g.md
+    if isCConvProctype(g.prog, g.proctypeOfTarget(target)): g.cConvMachine else: g.md
   else:
     let tgt = g.directCallTarget(target.symId)
-    if tgt.foreignAbi or (tgt.extern and g.prog.windows): win64Machine else: g.md
+    if tgt.foreignAbi or tgt.extern: g.cConvMachine else: g.md
 
 proc transparentCastInner*(g: var CodeGen; c: Cursor; home: Location): tuple[hit: bool, inner: Cursor] =
   ## A conv/cast is a NO-OP when the allocator dest-threaded the SAME stack home onto
@@ -1754,7 +1764,7 @@ proc transparentCastInner*(g: var CodeGen; c: Cursor; home: Location): tuple[hit
   if innerLoc.kind != NamedStack or innerLoc.name != home.name: return
   let tc = resolveType(g.prog, tgtC)
   if isPtrType(tc) or isPtrType(resolveType(g.prog, g.getType(innerC))): return
-  if slotOf(g.prog, tc).kind == ABool and c.exprKind == ConvC: return   # `x != 0`
+  if slotOf(g.prog, tc).kind == ABool: return   # `x != 0`
   let (srcW, _) = g.srcWidthSigned(innerC)
   if intTypeWidth(tc) >= srcW: result = (true, innerC)
 

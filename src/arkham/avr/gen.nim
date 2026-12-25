@@ -1464,7 +1464,7 @@ proc genProcAvr*(g: var CodeGen; info: ProcInfo) =
   g.retLabel2 = g.lengSym(SynthMark & "epi.0")
   g.retLabelUsed2 = false
 
-  let an = analyseProc(g.buf[], info.decl, facts = g.prog.facts)
+  let an = analyseProc(g.buf[], info.decl, g.typeCtx, facts = g.prog.facts)
   g.plan = allocateProc(g.buf[], info.decl, an, g.prog, avrMachine, avrMachine, g.typeCtx)
 
   let params = g.collectParams(info.decl)

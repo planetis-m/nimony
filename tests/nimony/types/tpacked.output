@@ -3,3 +3,12 @@ natural: size=24 a=0 b=8 c=16
 small:   size=9 x=0 y=1
 array stride=13 third=26
 runtime stride=13 third=26
+union:   size=9 5 holder=11
+const:   5 6 10
+stride5: 9 0 7 0
+copy:    2 56 3 56
+param:   a5q
+base:    a12
+variant: c5t 6u 7v
+locals:  8w 1x 6z
+cstring: c5str 6two e7let 8loc

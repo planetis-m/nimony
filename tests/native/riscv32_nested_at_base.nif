@@ -1,0 +1,8 @@
+(.nif27)
+(stmts (arch riscv32)
+ (type :E.0 (object (fld :a.0 (array (i 32) 1024)) (fld :b.0 (i 32)) (fld :c.0 (array (i 32) 1023))))
+ (type :N.0 (object (fld :m.0 (array (i 32) 16)) (fld :t.0 (array (array (i 32) 3) 4)) (fld :q.0 (array (i 32) 4))))
+ (proc :main.0 (params) (result :mret.0 (x10) (i 32)) (clobber)
+  (stmts (var :arr.0 (s) (array E.0 2)) (var :nn.0 (s) (array N.0 2)) (var :blo.0 (s) (i 32)) (var :bhi.0 (s) (i 32))
+   (mov (sp)2148532224)(sub (sp)(ssize)) (mov (x13) 1) (mov (x14) 2)(lea (x15) (at (dot (at nn.0 (x13)) t.0) (x14) (x18)))(lea (x16) (at (dot (at nn.0 (x13) (x17)) t.0) (x14) (x18)))(sub3 (x12)(x15)(x16))(add (x12) 42)
+   (mov (x11) 131110)(mov blo.0 (x11))(mov bhi.0 (x12))(lea (x11) blo.0)(mov (x10)32)(semihost)(ret))))

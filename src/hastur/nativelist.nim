@@ -145,6 +145,11 @@ const
     # emits no frame for such a proc (nim-lang/nativenif#260).
   ]
 
+  NativeTestSkipMacos* = [
+    # Only the ELF object writer can store the address of an extern so far.
+    "tests/nimony/foreignnarrow/texternvalue"
+  ]
+
   NativeBlacklistLinuxX64* = [
     # The discovered suite's known failures (see `nativeSuiteDiscovers`): tests
     # that do not ask for C (`usesCBackend`) and still do not compile or run
@@ -195,7 +200,11 @@ const
     # AArch64: an integer after an object that went to the stack is there as well.
     "tests/nimony/foreignnarrow/tstackobject",
     # AArch64: the upper bits of a narrow stack parameter come from C, undefined.
-    "tests/nimony/foreignnarrow/tnarrowstack"
+    "tests/nimony/foreignnarrow/tnarrowstack",
+    # x86-64: C reads an object above 16 bytes from the stack, not through a pointer.
+    "tests/nimony/foreignnarrow/tbigobject",
+    # The address of a C function, as a value and in static data.
+    "tests/nimony/foreignnarrow/texternvalue"
   ]
 
   NativeTestFiles* = [
@@ -225,6 +234,9 @@ const
     # Two ref types whose payload symbols concatenate alike (`Foo.Obj.0.m`,
     # `FooObj.0.m`) shared one type key; arkham asserted on a missing field.
     "tests/nimony/object/trefobj_name_key",
+    # A `sink` parameter overwritten by a constructor or a call result: arkham had
+    # no store into a two-register home (and, on arm64, through a pointer home).
+    "tests/nimony/object/tsink_reassign",
     # Portable intrinsics: `(instr …)` lowers to the target's own instruction —
     # x86-64 `bsf`, AArch64 `rbit`+`clz` — so this is the one test whose point is
     # that the C and native backends agree on results they reach by different
@@ -264,6 +276,8 @@ const
     # Conversions and casts to a narrower type: arkham narrows them in a register,
     # where the C compiler does it under `nimony c`.
     "tests/nimony/typeconversions/tnarrowcasts",
+    # `cast[bool]` of an integer: arkham emits the `!= 0` itself.
+    "tests/nimony/typeconversions/tcastbool",
     # shoggoth's `(memset …)`/`(memcpy …)` nodes (#2350): arkham lowers them
     # with the inline `mem*` loops, whose operands are no longer leaves — the
     # address of `p[i]` stages its index through a scratch register.
@@ -272,6 +286,8 @@ const
     # `copyMem`/`zeroMem` on `addr` of a scalar local: arkham lowers the call as a
     # register move (`core/scalarmem.nim`) — the address and the call both vanish.
     "tests/nimony/opt/topt_scalar_memops",
+    # block-memory rows on locals that live in registers unless the analyser says otherwise
+    "tests/nimony/opt/topt_memrow_regs",
     # adjacent constant field stores merged into one wider store: native only
     # (the C backend's strict aliasing forbids it), so only this run checks it
     "tests/nimony/opt/topt_store_merge",
@@ -301,12 +317,18 @@ const
     # `std/ioring` (whose io_uring SQE is nothing but these) with it. nifasm had
     # always laid the shape out; only the declaration was missing.
     "tests/nimony/object/tunionconstr",
+    # A union constant is laid out by its named member's type; arkham used the
+    # first member's.
+    "tests/nimony/types/tunion_const",
     # `{.packed.}` — the layout the other side of an ABI already uses, stated as
     # constants because only a backend that lays types out itself can get it
     # wrong. arkham ignored the pragma entirely (and nifasm had no tag for it),
     # which surfaced as `std/ioring`'s epoll backend HANGING: `epoll_event` is 12
     # bytes and every entry past the first was read from the wrong address.
     "tests/nimony/types/tpacked",
+    # Signatures that name a type declared later, or the type they are a part of.
+    # Native by nature: under `nimony c` the C code generator orders the types.
+    "tests/nimony/types/tproctype_type_after",
     # The I/O ring, on the default backend (io_uring) — the whole of `std/ioring`
     # plus `std/posix/io_uring` through the freestanding syscall path. Native by
     # nature: these reach the kernel with structs whose layout the C compiler
@@ -448,6 +470,9 @@ proc nativeBlacklisted*(file: string): bool =
     if stem == f: return true
   when defined(windows):
     for f in NativeTestSkipWindows:
+      if stem == f: return true
+  when defined(macosx):
+    for f in NativeTestSkipMacos:
       if stem == f: return true
   when nativeSuiteDiscovers:
     for f in NativeBlacklistLinuxX64:

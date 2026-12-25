@@ -403,9 +403,10 @@ proc procValue(g: var WebGen; sym: SymId): uint32 =
 # ── object offsets ───────────────────────────────────────────────────────────
 
 proc fieldOffsetIn(g: var WebGen; objType: Cursor; field: SymId;
-                   found: var bool): int =
+                   packed: bool; found: var bool): int =
   ## Byte offset of `field` inside the RESOLVED object type `objType` (own
-  ## fields only; the caller walks inheritance). Mirrors `objSizeAlign`.
+  ## fields only; the caller walks inheritance). Mirrors `objSizeAlign`:
+  ## `packed` places every member at the running byte sum.
   result = 0
   var oc = objType
   var off = 0
@@ -420,7 +421,7 @@ proc fieldOffsetIn(g: var WebGen; objType: Cursor; field: SymId;
         # A variant payload (hexer lowers case objects to a union of
         # anonymous objects): every branch OVERLAYS at the union's offset.
         let (usz, ual) = typeSizeAlign(g.prog, oc)
-        off = align(off, int(ual))
+        off = align(off, if packed: 1 else: ual)
         var un = oc
         un.into:
           while un.hasMore:
@@ -431,7 +432,9 @@ proc fieldOffsetIn(g: var WebGen; objType: Cursor; field: SymId;
               var bodyc = unionBranchBody(un)
               if bodyc.kind != DotToken:
                 var inner = false
-                let innerOff = fieldOffsetIn(g, bodyc, field, inner)
+                # `packed` is the outer struct's: C and `unionSizeAlign` lay a
+                # branch out naturally.
+                let innerOff = fieldOffsetIn(g, bodyc, field, false, inner)
                 if inner:
                   found = true
                   result = off + innerOff
@@ -445,7 +448,7 @@ proc fieldOffsetIn(g: var WebGen; objType: Cursor; field: SymId;
         skip oc                                # pragmas
         let (fsz, fal) = typeSizeAlign(g.prog, oc)
         skip oc
-        off = align(off, fal)
+        off = align(off, if packed: 1 else: fal)
         if fn == field:
           found = true
           result = off
@@ -458,9 +461,11 @@ proc fieldOffsetIn(g: var WebGen; objType: Cursor; field: SymId;
 proc dotOffset(g: var WebGen; baseType: Cursor; field: SymId; depth: int): int =
   ## Offset of `field` accessed at inheritance `depth` (0 = this object; the
   ## base subobject always sits at 0, so depth picks WHICH body declares it).
-  var t = resolveType(g.prog, baseType)
+  ## `baseType` is the type as it is NAMED: `packed` is on the declaration.
+  var name = baseType
   var lvl = depth
   while true:
+    let t = resolveType(g.prog, name)
     if t.kind == TagLit and t.typeKind == UnionT:
       return 0                                 # plain C union: members overlay
     if t.kind != TagLit or t.typeKind != ObjectT:
@@ -475,14 +480,15 @@ proc dotOffset(g: var WebGen; baseType: Cursor; field: SymId; depth: int): int =
       while oc.hasMore: skip oc
     if lvl > 0:
       if not hasBase: err g, "dot inheritance depth exceeds bases"
-      t = resolveType(g.prog, base)
+      name = base
       dec lvl
     else:
       var found = false
-      let off = fieldOffsetIn(g, t, field, found)
+      let packed = name.kind == Symbol and typeSymIsPacked(g.prog, name.symId)
+      let off = fieldOffsetIn(g, t, field, packed, found)
       if found: return off
       if not hasBase: err g, "field not found: " & g.spell(field)
-      t = resolveType(g.prog, base)
+      name = base
 
 # ── constant initializers ────────────────────────────────────────────────────
 
@@ -626,6 +632,7 @@ proc serializeConstInto(g: var WebGen; bytes: var string; base: int;
   if v.kind == TagLit and v.exprKind == OconstrC:
     var t = v
     t.into:
+      let objName = t
       let objT = resolveType(g.prog, t)
       skip t
       while t.hasMore:
@@ -639,7 +646,7 @@ proc serializeConstInto(g: var WebGen; bytes: var string; base: int;
           if kv.hasMore and kv.kind == IntLit:
             fdepth = int(intVal(kv))
           while kv.hasMore: skip kv
-          let off = dotOffset(g, objT, field, fdepth)
+          let off = dotOffset(g, objName, field, fdepth)
           let ft = fieldType(g.prog, objT, field)
           let ftr = resolveType(g.prog, ft)
           if ftr.kind == TagLit and ftr.typeKind == FlexarrayT:
@@ -1938,7 +1945,7 @@ proc genExpr(g: var WebGen; c: Cursor) =
       var t = c
       t.into:
         let dst = widthOf(g, t)
-        let toBool = c.exprKind == ConvC and slotOf(g.prog, t).kind == ABool   # `x != 0`
+        let toBool = slotOf(g.prog, t).kind == ABool   # `x != 0`
         skip t
         let src = litWidth(g, t)
         # `cast` reinterprets the BIT PATTERN, so widening it zero-extends
