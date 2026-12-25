@@ -1111,7 +1111,7 @@ proc runPlugin*(c: var SemContext; dest: var TokenBuf; info: NifLineInfo;
   runPlugin(c, dest, info, pluginName, input, noAdditional)
 
 proc runProgram(file: string; nimcachePath, stdcachePath, stdcacheRoot: string; usedModules: HashSet[string];
-                commandLineArgs: seq[string]; native: bool; exeName: string;
+                commandLineArgs: seq[string]; native: bool; exeName, depFile: string;
                 sourceDir = ""): tuple[output: string, exitCode: int] =
   # Compile the .p.nif through the full pipeline, then run the resulting
   # binary. Compilation must keep the outer cwd (nimcache paths are relative
@@ -1137,6 +1137,8 @@ proc runProgram(file: string; nimcachePath, stdcachePath, stdcacheRoot: string; 
   if stdcachePath.len > 0:
     compileCmd.add " --stdcachedir:" & quoteShell(stdcachePath)
   compileCmd.add stdcacheArg(stdcacheRoot)
+  compileCmd.add " --depfile:"
+  compileCmd.add quoteShell(depFile)
   compileCmd.add " -o:"
   compileCmd.add quoteShell(exeAbs)
   compileCmd.add " s " & quoteShell(file)
@@ -1153,6 +1155,16 @@ proc runProgram(file: string; nimcachePath, stdcachePath, stdcacheRoot: string; 
     result = execCmdEx(runCmd, workingDir = sourceDir)
   except:
     result = (output: "failed to run: " & runCmd, exitCode: -1)
+
+proc recordProgramFiles(c: var SemContext; depFile: string) =
+  ## The program of an evaluation is built from its modules' sources, bodies
+  ## included, which no interface file covers: they are inputs of this module.
+  var buf = loadDepsFile(depFile)
+  var n = beginRead(buf)
+  n.into: # (stmts (dependency …))
+    n.loopInto:
+      recordFileDep c, pool.strings[n.strId]
+      inc n
 
 const
   writeNifModuleSuffix* = "wriwhv7qv"
@@ -1235,10 +1247,13 @@ proc runEval*(c: var SemContext; dest: var TokenBuf; srcName: string; src: Token
     if nativeEval:
       evalArgs.add "--native"
     let exeName = hostExeName(splitFile(progfile).name)
+    let sources = evalCache / srcName & ".sources.nif"
     let (output, exitCode) = runProgram(progfile, evalCache,
                                         (if isStd: evalCache else: ""),
                                         c.g.config.stdcacheRoot, usedModules,
-                                        evalArgs, nativeEval, exeName, sourceDir)
+                                        evalArgs, nativeEval, exeName, sources, sourceDir)
+    # a failed evaluation too: `compiles` turns it into a value
+    if fileExists(sources): recordProgramFiles c, sources
     if exitCode != 0:
       # `execCmdEx` ends every line it read with a newline, the last one too
       result = output.strip(leading = false)
