@@ -436,8 +436,8 @@ proc arkhamWinTraceTableTests() =
 
 proc arkhamWinStdcallTests() =
   ## The OTHER Win64 boundary: a `{.stdcall.}` proc DEFINITION, which the OS calls
-  ## INTO. `isForeignAbiProctype` had long marshalled a call OUT through a stdcall
-  ## proctype the Windows way; the definition it points at was still generated with
+  ## INTO. A call OUT through a stdcall proctype had long been marshalled the
+  ## Windows way (`cConvMachine`); the definition it points at was still generated with
   ## arkham's own SysV arrival registers, so a callback read its first argument
   ## from rdi while Windows had put it in rcx. Nothing diagnosed it — a proc
   ## definition and a proctype are different nodes, and only the latter was asked.
@@ -1532,6 +1532,9 @@ exec "nim c -r src/nifasm/nifasm tests/native/a64_slot_base_free.nif"
 # `(d0)` and an empty `(regs)` parameter in a typed signature, assigned with
 # `(fmov (arg p0.0) …)` and bound with `(fmov (d0) (res ret.0))`. Run under qemu below.
 exec "nim c -r src/nifasm/nifasm tests/native/a64_float_sig.nif"
+# An extern whose callback takes a type that is declared after the extern: the arm64
+# driver writes the externs first, and a signature may name a later type.
+exec "nim c -r src/nifasm/nifasm tests/native/a64_extproc_type_after.nif"
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/a64_float_sig_missing.nif", "Missing argument: p0.0")
 # The `rep movs` family names none of its operands in the tree, yet destroys rdi/rsi/rcx.
 # Reading a local homed in one of them afterwards must be rejected here — otherwise the

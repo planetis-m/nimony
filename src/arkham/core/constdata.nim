@@ -206,9 +206,9 @@ proc staticAddrSym(p: var Program; c: Cursor): SymId =
   if v.kind == TagLit and v.exprKind in AddrKinds:
     inc v                                              # past the (addr tag
     v = peelWrappers(v)
-    if v.kind == Symbol: result = v.symId
+    if v.kind == Symbol: result = (if isProcSym(p, v.symId): procAddrSym(p, v) else: v.symId)
   elif v.kind == Symbol:
-    if isProcSym(p, v.symId): result = v.symId
+    if isProcSym(p, v.symId): result = procAddrSym(p, v)
     else:
       let cv = constValue(p, v.symId)
       if not cursorIsNil(cv): result = staticAddrSym(p, cv)

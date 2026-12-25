@@ -423,9 +423,9 @@ proc emitStoreFLoc(g: var CodeGen; loc: Location; src: FReg; bits: int) =
 # ── by-value aggregate marshalling (SysV) ────────────────────────────────────
 # A ≤16-byte aggregate of full 8-byte fields travels in 1–2 GPRs (word i ↔ the
 # field at byte offset 8·i); a >16-byte aggregate is passed/returned by reference
-# (a pointer). This is self-consistent arkham↔arkham — NOT strict SysV, which
-# would pass a >16B argument as a stack copy (MEMORY class) and return it via a
-# hidden pointer in the first integer arg. A ≤16B result travels in rax:rdx.
+# (a pointer). For an argument that is arkham↔arkham only: C code gets and sends
+# a stack copy (SysV's MEMORY class, `bigAggrOnStack`). A ≤16B result travels in
+# rax:rdx.
 
 # ── stack frame: callee-saved save/restore + incoming stack parameters ───────
 # x86-64 has no pair store, so each used callee-saved GPR is a single `push`/`pop`.
@@ -844,7 +844,7 @@ proc emitValueImpl(g: var CodeGen; c: Cursor; dest: var Location) =
       let si = g.lookupSym(c.symId)
       if si.cat == scProc:                        # a proc as a value → its code pointer
         if dest.isTemp and not g.rb.isBoundTemp(dest.r): g.bindTemp(dest.r, dest.typ)
-        g.ab.tree LeaX64: (g.emReg dest.r; g.ab.sym si.asmName)
+        g.ab.tree LeaX64: (g.emReg dest.r; g.ab.sym procAddrSym(g.prog, c))
       else:                                       # a module-level global / tvar: load it
         var cc = c
         let loc = g.asLoc(cc)
@@ -1967,10 +1967,16 @@ proc genAggrCopyStore*(g: var CodeGen; rhs: Cursor; dst: Location; size: int) =
   if dst.kind == Mem:
     g.emitLvalue(dst.cur)                  # pick the dst lvalue's embedded values
   var dstAddr = NoReg
-  let dstE = g.aggrDstEnd(dst, dstAddr)                                  # &dst (or its slot)
+  var dstE = g.aggrDstEnd(dst, dstAddr)                                  # &dst (or its slot)
+  if dstE.slot != NoSymId and size > dst.typ.size:
+    # A block-memory row in a branch that never runs for this type (`if sizeof(T) >= 16`)
+    # may count past the slot. nifasm checks offsets into a slot, so use its address.
+    dstAddr = g.pickStagingSealed("an aggregate-copy dst address", AddrSlot)
+    g.emStackAddr(dstAddr, dstE.slot)
+    dstE = regEnd(dstAddr)
   if dst.kind == Mem: g.freeLvalTemps(dst.cur)
   var srcAddr = NoReg
-  let srcE =
+  var srcE =
     if rhs.kind == Symbol: g.aggrSrcEnd(rhs.symId, srcAddr)
     else:
       g.emitLvalue(rhs)                    # pick the src lvalue's embedded values
@@ -1978,6 +1984,10 @@ proc genAggrCopyStore*(g: var CodeGen; rhs: Cursor; dst: Location; size: int) =
       g.aggrAddrInto(rhs, srcAddr, addrSlot(), doBind = false)
       g.freeLvalTemps(rhs)
       regEnd(srcAddr)
+  if srcE.slot != NoSymId and size > g.exprSlot(rhs).size:   # as for `dst`
+    srcAddr = g.pickStagingSealed("an aggregate-copy src address", AddrSlot)
+    g.emStackAddr(srcAddr, srcE.slot)
+    srcE = regEnd(srcAddr)
   # In the top tier both addresses have already consumed the R11 bridge, so the per-word
   # transfer register is a third staging pick and can genuinely fail under pressure. Fall
   # back to the pool register `allocAggrCopy` reserved for exactly this (it can demote a
@@ -2153,6 +2163,18 @@ proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
   let (dstAggr, aggrSize) = g.dstAggrInfo(dst)
   if dstAggr and isAggrCopySrc(rhs):                     # the ONE whole-aggregate copy path
     g.genAggrCopyStore(rhs, dst, aggrSize)
+    return
+  if dst.kind == InRegPair and rhs.kind == TagLit and
+     rhs.exprKind in {OconstrC, AconstrC, CallC}:
+    # A register pair has no address to build into: build the value in a fresh
+    # `pairtmp` slot, then load its words (`x = B2(a: x.b, b: x.a)` reads the old ones).
+    let home = g.lengSym(synth("pairtmp") & $cursorToPosition(g.buf[], rhs) & ".0")
+    let tcur = g.getType(rhs)
+    g.emTypedStackVar(home, tcur)
+    g.varType[home] = tcur.symId
+    g.genStore(rhs, namedStackLoc(home, g.exprSlot(rhs)))
+    for i in 0 ..< aggrWordCount(g.prog, tcur.symId):
+      g.ab.tree MovX64: (g.emReg pairWord(dst, i); g.emWordAtSlot(home, i * 8))
     return
   if dstAggr and rhs.kind == TagLit and rhs.exprKind in {OconstrC, AconstrC} and
      constrReadsDst(rhs, dst, ordered = constrIsOrdered(g.prog, rhs)):
@@ -4281,10 +4303,9 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
       fnptrReg = stagedFnptr
     else:
       fnptrReg = fnptrLoc.r
-    let foreignAbi = isForeignAbiProctype(g.prog, proctype)
     let foreignResult = isCConvProctype(g.prog, proctype)
     if targetCur.kind == Symbol and g.rb.boundName(fnptrReg) == targetCur.symId:
-      tgt = CallTarget(asmName: targetCur.symId, retType: retType, foreignAbi: foreignAbi,
+      tgt = CallTarget(asmName: targetCur.symId, retType: retType,
                        foreignResult: foreignResult)
     else:
       let nm = g.rb.freshTmpName(g.prog.pool, "fntmp")
@@ -4295,7 +4316,7 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
         g.ab.rawReg fnptrReg
       g.rb.bindScratch(fnptrReg, nm, isPtr = false)
       fnTargetName = nm
-      tgt = CallTarget(asmName: nm, retType: retType, foreignAbi: foreignAbi,
+      tgt = CallTarget(asmName: nm, retType: retType,
                        foreignResult: foreignResult)
   else:
     tgt = g.directCallTarget(fsym)
@@ -4912,7 +4933,7 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
         # the incoming parameters of a proc C calls. An indirect call through a
         # C-convention proctype is the same boundary: a `cdecl` pointer that
         # `dlsym` filled in returned -9996 as 4294957300 (nimony#3304).
-        if (tgt.extern or tgt.foreignAbi or tgt.foreignResult) and
+        if (tgt.extern or tgt.foreignResult) and
             resSlot.kind in {AInt, AUInt, ABool} and
             resSlot.size < 8:
           g.extendTo(RAX, resSlot.size * 8, signed = resSlot.kind == AInt)
@@ -4978,7 +4999,8 @@ proc lowMask(n: int): int64 =
 
 proc emitMemInstr*(g: var CodeGen; c: Cursor; op: IntrinsicOp; dest: var Location) =
   ## A block-memory row (`programs.nim`, "the block-memory rows"): an instruction
-  ## like any other, chosen from the operands' TYPE and the byte count N:
+  ## like any other, chosen from the operands' TYPE and the byte count N by
+  ## `memRowForm`, which the analyser asks too (which operands need an address):
   ##
   ## * a scalar with N its width: `D = 0`, `D = S` (any home, the `asgn` path), or
   ##   a compare of the bytes in memory order — `bswap` both, shift the N bytes
@@ -4992,9 +5014,7 @@ proc emitMemInstr*(g: var CodeGen; c: Cursor; op: IntrinsicOp; dest: var Locatio
   ## window `emitCall` opens — which is why the analyser makes that one, and only
   ## that one, a call point. Never diverging, never a tail call.
   let ops = memRowOperands(c)
-  let countArg = memRowCountArg(ops, op)
-  let present = not cursorIsNil(countArg)
-  if present and not isConstCount(countArg):
+  if memRowIsLoop(c, op):
     g.killAllMirrors()
     let w = g.emCallerSaveOpen()
     g.bridgeStep("a call", bdTwoInRegs)
@@ -5012,23 +5032,18 @@ proc emitMemInstr*(g: var CodeGen; c: Cursor; op: IntrinsicOp; dest: var Locatio
   let l0 = memRowLoc(ops[0])
   let l1 = if memLocOperands(op) > 1: memRowLoc(ops[1]) else: l0
   let slot = g.exprSlot(l0)
-  var n = slot.size
-  if present:
-    let (ok, v) = g.tryConstFold(countArg)
-    assert ok, "arkham x64n: a block-memory row's constant count did not fold"
-    n = int(v)
-  let scalar = slot.kind in {AInt, AUInt, AFloat} and slot.size in [1, 2, 4, 8]
+  let (form, n) = memRowForm(g.prog, ops, op, slot)
   if op != CmpMemOp: dest = Location(kind: Undef)
-  if n == 0 and op != CmpMemOp: return
+  if form == mrNothing and op != CmpMemOp: return
   case op
   of ZeroMemOp:
     let d = g.memLvalDest(l0)
-    if scalar and n == slot.size:
+    if form == mrWhole:
       var lits = createTokenBuf(2, sharedPool = c.pool, sharedTags = c.tags)
       if slot.isFloat: lits.addFloatLit 0.0
       else: lits.addIntLit 0
       g.genStore(cursorAt(lits, 0), d)          # `D = 0`
-    elif scalar and n < slot.size and d.kind == InReg:
+    elif form == mrMask and d.kind == InReg:
       g.bridgeStep("a partial zero", bdTransient)
       let m = g.pickStagingSealed("a partial-zero mask", ScalarSlot)
       g.movImm(m, not lowMask(n))
@@ -5045,9 +5060,9 @@ proc emitMemInstr*(g: var CodeGen; c: Cursor; op: IntrinsicOp; dest: var Locatio
       g.giveBack p
   of CopyMemOp:
     let d = g.memLvalDest(l0)
-    if n == slot.size and (scalar or slot.kind == AMem):
+    if form == mrWhole:
       g.genStore(l1, d)                         # `D = S`, the assignment
-    elif scalar and n < slot.size and d.kind == InReg:
+    elif form == mrMask and d.kind == InReg:
       g.bridgeStep("a partial copy", bdTwoInRegs)
       let t = g.pickStagingSealed("a partial-copy value", ScalarSlot)
       var tv = regLoc(t, ScalarSlot)
@@ -5068,7 +5083,9 @@ proc emitMemInstr*(g: var CodeGen; c: Cursor; op: IntrinsicOp; dest: var Locatio
     let resSlot = slotOf(g.prog, instrTargetOf(g.prog, sub(c).symId).retType)
     let ta = g.takeMemTmp("a memory compare")
     let tb = g.takeMemTmp("a memory compare")
-    if scalar and n <= slot.size:
+    if form == mrNothing:
+      g.movImm(ta, 0)                           # no byte differs
+    elif form == mrCompare:
       for (t, v) in [(ta, l0), (tb, l1)]:
         if slot.isFloat:
           var fv = Location(kind: Undef, typ: slot)
@@ -5099,7 +5116,6 @@ proc emitMemInstr*(g: var CodeGen; c: Cursor; op: IntrinsicOp; dest: var Locatio
       let pb = g.pickStagingSealed("a memory-compare address", AddrSlot, avoid = pa)
       g.memAddrInto(l1, pb)
       let done = g.freshLabel()
-      if n == 0: g.movImm(ta, 0)
       for i in 0 ..< n:
         g.ab.tree MovX64: (g.emReg ta; g.emByteAtImm(pa, i))
         g.ab.tree MovX64: (g.emReg tb; g.emByteAtImm(pb, i))

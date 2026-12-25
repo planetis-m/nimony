@@ -505,6 +505,22 @@ proc resolvedBase*(t: Type; ctx: var GenContext; n: Cursor): Type =
     t.base = sym.typ
   result = t.base
 
+proc parseSigType(n: var Cursor; scope: sink Scope; ctx: var GenContext): Type =
+  ## The type of a parameter or result. A signature needs no layout, so in pass 1 it
+  ## may name a type of the main module that is declared later, even the one it is a
+  ## part of (an object with a callback that takes that object). It gets a
+  ## placeholder, which `pass1` fills in place at the declaration.
+  if n.kind == Symbol and ctx.inPass1:
+    let id = getSymId(n)
+    let module = ctx.pool.symbols[id].module
+    if (module == StrId(0) or module == ctx.thisModuleId) and scope.lookup(id) == nil:
+      if not ctx.forwardTypes.hasKey(id):
+        ctx.forwardTypes[id] = (Type(kind: ErrorT), n)
+      result = ctx.forwardTypes.getOrQuit(id)[0]
+      inc n
+      return
+  result = parseType(n, scope, ctx)
+
 proc parseType*(n: var Cursor; scope: sink Scope; ctx: var GenContext): Type =
   result = default(Type)
   if n.kind == Symbol:
@@ -722,7 +738,7 @@ proc parseParams*(n: var Cursor; scope: sink Scope; ctx: var GenContext): seq[Pa
       error("Expected location", loc)
 
     var typC = pr.typ
-    var typ = parseType(typC, scope, ctx)
+    var typ = parseSigType(typC, scope, ctx)
     if onStack:
       typ = Type(kind: StackOffT, offType: typ)
     result.add Param(name: name, typ: typ, reg: reg, regs: regs, viaRegs: viaRegs)
@@ -751,7 +767,7 @@ proc parseResult*(n: var Cursor; scope: sink Scope; ctx: var GenContext): seq[Pa
           error "result must be a register", n
       else:
         error("Expected location", n)
-      let typ = parseType(n, scope, ctx)
+      let typ = parseSigType(n, scope, ctx)
       result.add Param(name: name, typ: typ, reg: reg)
 
 proc parseExtprocSig*(n: var Cursor; scope: sink Scope; ctx: var GenContext): Type =

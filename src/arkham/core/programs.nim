@@ -20,7 +20,7 @@
 
 import std / [tables, assertions, sets, syncio]
 import nifcore, nifcdecl, nifcoreparse
-import asmslots, nifmodules
+import asmslots, nifmodules, diag
 import "../../lib" / [symparser, nifreader, intrinsics]
 export intrinsics
 
@@ -70,11 +70,10 @@ type
                              ## an error only for a CALL — a declaration nothing calls
                              ## (another OS's API, folded away) is harmless and nifasm
                              ## does not import it. See `checkImportLib`.
-    foreignAbi*: bool        ## the callee is FOREIGN code reached through a pointer, so
-                             ## the call marshals by the platform convention rather than
-                             ## arkham's own. Only a C-convention proctype on Windows sets
-                             ## it (see `isForeignAbiProctype`) — how `winlean`'s
-                             ## `dynlib` imports are called.
+    foreignAbi*: bool        ## the callee has a C convention (`isCConvProc`,
+                             ## `isCConvProctype`), so the call marshals by the
+                             ## platform's rather than arkham's own (x86-64's
+                             ## `cConvMachine`).
     foreignResult*: bool     ## the callee may be FOREIGN code (an indirect call through
                              ## a C-convention proctype, `isCConvProctype`), so a narrow
                              ## integer result has undefined upper bits and is re-extended.
@@ -168,7 +167,7 @@ type
     efi*: bool                             ## UEFI application (bare-metal x86-64): SysV
                                             ## inside, like every arkham image, with Win64
                                             ## at the firmware boundary in both directions
-                                            ## (`isForeignAbiProctype`, `isWin64AbiProc`).
+                                            ## (`isCConvProctype`, `isWin64AbiProc`).
                                             ## Thread-locals are Linux's FS block (nifasm's
                                             ## stub sets the base with `wrmsr`), the entry
                                             ## returns its status, and there is nothing to
@@ -748,31 +747,15 @@ proc isCConvProc*(p: Program; decl: Cursor): bool =
     if c.hasMore and hasCConvPragma(c): return true
     while c.hasMore: skip c
 
-proc isForeignAbiProctype*(p: Program; c: Cursor): bool =
-  ## Does a call THROUGH this `(proctype . Params RetType Pragmas)` leave the image?
-  ##
-  ## Only on Windows, and only for a C-convention proctype (`isCConvProctype`). It
-  ## matters because arkham's own convention is SysV whatever the OS (see
-  ## `generateX64`), so a pointer to foreign code is the one indirect call that must
-  ## be marshalled the Win64 way. `std/windows/winlean` reaches its `dynlib` imports
-  ## exactly like this: each is a function-pointer global that `GetProcAddress`
-  ## fills in, so the call site has only the proctype to go on.
-  ##
-  ## This used to ask for `stdcall` only. A `cdecl` proctype is the same thing on
-  ## x86-64 — the platform ABI — and is how a library loaded by hand is called:
-  ## `cast[proc (…) {.cdecl.}](GetProcAddress(…))` put its arguments in rdi/rsi
-  ## while the DLL read rcx/rdx (nim-lang/nimony#3304).
-  (p.windows or p.efi) and isCConvProctype(p, c)
-
 proc isWin64AbiProc*(p: Program; decl: Cursor): bool =
   ## Does the OS call INTO this `(proc :name Params RetType Pragmas Body)`?
   ##
-  ## The mirror of `isForeignAbiProctype`, and the half that was missing: that one
-  ## answers "arkham calls OUT through this pointer, so marshal Win64", this one
-  ## answers "something outside the image calls this proc, so RECEIVE Win64". A
+  ## The mirror of a call through a C-convention proctype (`isCConvProctype`): that
+  ## one leaves the image, so it marshals Win64 (`cConvMachine`); here something
+  ## outside the image calls this proc, so it must RECEIVE Win64. A
   ## C-convention proc DEFINITION is that shape — `CreateThread`'s start routine, a
   ## window procedure, a `qsort` comparator, any callback handed to foreign code.
-  ## It must agree with `isForeignAbiProctype`, or a callback stored in a `cdecl`
+  ## It must agree with `isCConvProctype`, or a callback stored in a `cdecl`
   ## proctype would be sent one convention and receive the other.
   ##
   ## Without it such a proc was generated like every other: its parameters read out
@@ -1110,7 +1093,12 @@ proc collect*(buf: var TokenBuf; inputPath: string; tags: TagPool;
                                                   argBits: firstIntParamBits(procStart))
         elif importcN in ["memcpy", "memmove", "memset", "memcmp"]:
           # C mem* intrinsic: lowered inline (no libc dependency) — see genMemIntrin.
-          result.callTarget[pname] = CallTarget(memIntrin: importcN, retType: retType, sigType: sigType)
+          var asmN = NoSymId
+          if crtEntry:                              # as a value it is libc's function
+            asmN = result.lengSym(extprocAsmName(importcN, thisModuleSuffix(result)))
+            result.externOrder.add Extern(asmName: asmN, decl: procStart, extName: importcN)
+          result.callTarget[pname] = CallTarget(asmName: asmN, memIntrin: importcN,
+                                                retType: retType, sigType: sigType)
         elif importcN in ["__builtin_ctzll", "__builtin_ctz",
                           "__builtin_clzll", "__builtin_clz",
                           "__builtin_popcountll", "__builtin_popcount",
@@ -1174,12 +1162,11 @@ proc collect*(buf: var TokenBuf; inputPath: string; tags: TagPool;
           let asmN = if entry: result.lengSym("main.0") else: pname
           result.callTarget[pname] = CallTarget(asmName: asmN, extern: false,
                                                 retFloat: retFloat, retType: retType, sigType: sigType,
-                                                # A `stdcall` DEFINITION receives Windows'
-                                                # convention (`isWin64AbiProc`), so a call to
-                                                # it from inside the image must send that —
-                                                # the same flag an indirect call through a
-                                                # `stdcall` proctype already sets.
-                                                foreignAbi: isWin64AbiProc(result, procStart))
+                                                # A DEFINITION with a C convention receives
+                                                # the platform's, so a call to it from inside
+                                                # the image must send that — the same flag an
+                                                # indirect call through such a proctype sets.
+                                                foreignAbi: isCConvProc(result, procStart))
           result.procs.add ProcInfo(asmName: asmN, decl: procStart, isEntry: entry,
                                     isAsm: asmProc, isNaked: nakedProc, irqName: irqN)
       else:
@@ -1329,6 +1316,7 @@ proc foreignCallTarget*(p: var Program; sym: SymId): CallTarget =
   # the foreign module's `<importc>.sys.<that module>` (its suffix is `s.module`).
   if importcN in ["memcpy", "memmove", "memset", "memcmp"]:
     result = CallTarget(memIntrin: importcN, retType: retType, sigType: sigType)
+    if p.crtEntry: result.asmName = p.lengSym(extprocAsmName(importcN, s.module))
   elif importcN in ["__builtin_ctzll", "__builtin_ctz",
                     "__builtin_clzll", "__builtin_clz",
                     "__builtin_popcountll", "__builtin_popcount",
@@ -1361,7 +1349,17 @@ proc foreignCallTarget*(p: var Program; sym: SymId): CallTarget =
   else:
     result = CallTarget(asmName: sym, extern: false, retFloat: retFloat,
                         retType: retType, sigType: sigType,
-                        foreignAbi: isWin64AbiProc(p, declCur))
+                        foreignAbi: isCConvProc(p, declCur))
+
+proc procAddrSym*(p: var Program; c: Cursor): SymId =
+  ## The asm symbol whose address is the value of the proc symbol `c`: what a
+  ## direct call to it reaches.
+  let t = if p.callTarget.hasKey(c.symId): p.callTarget.getOrQuit(c.symId)
+          else: foreignCallTarget(p, c.symId)
+  if t.syscall or t.asmName == NoSymId:
+    lengError c, "`" & userName(symString(p.pool, c.symId)) & "` is compiled inline " &
+      "and has no address; wrap it in a proc to use it as a value"
+  result = t.asmName
 
 proc instrTargetOf*(p: var Program; sym: SymId): InstrTarget =
   ## The row an `(instr SYM …)` names, resolving across modules. A same-module
@@ -1909,6 +1907,49 @@ proc memRowCountArg*(ops: seq[Cursor]; op: IntrinsicOp): Cursor =
   ## the size of the first location's type).
   let nLoc = memLocOperands(op)
   result = if ops.len > nLoc: ops[nLoc] else: default(Cursor)
+
+type
+  MemRowForm* = enum
+    ## What a row without a loop is lowered to. `memRowForm` alone decides it; the
+    ## analyser reads off it which operands need an address (`memRowAddressed`), and
+    ## `emitMemInstr` of each back end selects its code by it.
+    mrNothing    ## no byte
+    mrWhole      ## `D = 0` or `D = S`, the assignment of the whole location
+    mrMask       ## some bytes of an integer variable: a mask if `D` is in a register;
+                 ## if it is in memory, the same as `mrMemory`
+    mrCompare    ## a compare of two values in registers
+    mrMemory     ## moves or compares of the bytes in memory
+
+proc constFold*(p: var Program; c: Cursor): (bool, int64)
+
+proc memRowForm*(p: var Program; ops: seq[Cursor]; op: IntrinsicOp;
+                 slot: AsmSlot): tuple[form: MemRowForm, size: int] =
+  ## The form and the byte count of a row whose first location has the type `slot`.
+  let countArg = memRowCountArg(ops, op)
+  var size = slot.size
+  if not cursorIsNil(countArg):
+    let (ok, v) = constFold(p, countArg)
+    assert ok, "arkham: a block-memory row's constant count did not fold"
+    size = int(v)
+  # Not a scalar wider than a register (a 64-bit value on a 32-bit target).
+  let scalar = slot.kind in {AInt, AUInt, AFloat} and slot.size in [1, 2, 4, 8] and
+               slot.size <= wordSize()
+  let form =
+    if size == 0: mrNothing
+    elif op == CmpMemOp:
+      if scalar and size <= slot.size: mrCompare else: mrMemory
+    elif size == slot.size and (scalar or (op == CopyMemOp and slot.kind == AMem)): mrWhole
+    elif scalar and not slot.isFloat and size < slot.size and
+         memRowLoc(ops[0]).kind == Symbol: mrMask
+    else: mrMemory
+  result = (form: form, size: size)
+
+proc memRowAddressed*(form: MemRowForm; op: IntrinsicOp): int =
+  ## The first location operand that must have an address, and so every one after it.
+  case form
+  of mrMemory: 0
+  of mrMask: 1                                  # `D` may stay in its register
+  of mrNothing, mrWhole, mrCompare: memLocOperands(op)
 
 proc memRowIsLoop*(instr: Cursor; op: IntrinsicOp): bool =
   ## A row whose byte count is a runtime value: lowered as a loop, a call point.

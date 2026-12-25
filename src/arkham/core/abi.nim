@@ -74,10 +74,11 @@ proc planCall*(md: MachineDesc; slots: openArray[AsmSlot]; retByRef: bool;
   ## Classify `slots` (caller: one per argument expression; callee: one per
   ## declared parameter) against the target's argument registers. An aggregate
   ## that does not fit in the REMAINING integer arg registers goes ENTIRELY on
-  ## the stack and consumes NO register (so a later, smaller arg can still take
-  ## a free one). Stack offsets round each slot up to one target WORD, matching
-  ## nifasm's `alignedSize` (so the callee's load offset == the caller's `(arg)`);
-  ## on the 64-bit targets that word is the familiar eightbyte.
+  ## the stack. A later, smaller arg can still take a register it left free, except
+  ## on AArch64, whose C convention closes the integer registers there. Stack
+  ## offsets round each slot up to one target WORD, matching nifasm's `alignedSize`
+  ## (so the callee's load offset == the caller's `(arg)`); on the 64-bit targets
+  ## that word is the familiar eightbyte.
   let w = wordSize()
   result = CallPlan(retByRef: retByRef)
   var gp = if retByRef: 1 else: 0
@@ -152,11 +153,14 @@ proc planCall*(md: MachineDesc; slots: openArray[AsmSlot]; retByRef: bool;
       continue
     if s.kind == AMem:
       pp.isAgg = true
-      pp.byRef = md.passesByRef(s.size)
+      let inMemory = md.bigAggrOnStack and md.passesByRef(s.size)
+      pp.byRef = md.passesByRef(s.size) and not inMemory
       pp.words = if pp.byRef: 1 else: (s.size + w - 1) div w
-      if gp + pp.words <= md.intArgRegs.len:
+      if gp + pp.words <= md.intArgRegs.len and not inMemory:
         pp.gpFirst = gp; gp += pp.words
       else:
+        # AAPCS64 rule C.13: no later argument takes a register that is left over.
+        if md.arch == Arm64: gp = md.intArgRegs.len
         pp.onStack = true; pp.byteOff = stackOff
         stackOff += (if pp.byRef: w else: (s.size + w - 1) and not (w - 1))
     elif s.kind == AFloat:

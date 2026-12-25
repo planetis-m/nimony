@@ -1,0 +1,49 @@
+(.nif27)
+(stmts
+ (proc :exit.0
+  (params
+   (param :code.0 .
+    (i 32))).
+  (pragmas
+   (importc "exit"))
+  (stmts .))
+ (proc :zeroMemIns.0
+  (params
+   (param :d.0 .
+    (ptr
+     (f 32)))
+   (param :n.0 .
+    (i 32))).
+  (pragmas
+   (intrinsic "zeroMemIns"))
+  (stmts .))
+ (proc :clearLow.0
+  (params
+   (param :x.0 .
+    (f 32)))
+  (f 32).
+  (stmts
+   (var :f.0 .
+    (f 32)x.0)
+   (instr zeroMemIns.0
+    (haddr f.0)2)
+   (ret f.0)))
+ (proc :main.0
+  (params)
+  (i 32)
+  (pragmas
+   (exportc "main"))
+  (stmts
+   (var :r.0 .
+    (f 32)
+    (call clearLow.0
+     (suf 1.50001 "f32")))
+   (var :code.1 .
+    (i 32)1)
+   (if
+    (elif
+     (eq r.0
+      (suf 1.5 "f32"))
+     (stmts
+      (asgn code.1 42))))
+   (call exit.0 code.1))))

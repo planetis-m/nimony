@@ -31,6 +31,7 @@ import nifcore
 import nifcdecl
 import asmslots
 import programs                          # the block-memory rows' operand helpers
+import typenav
 import "../../lib" / intrinsics
 
 include compat2   # getOrQuit on host Nim
@@ -241,6 +242,7 @@ type
     memCallees: Table[SymId, IntrinsicOp] ## the block-memory row procs (`zeroMemIns` …)
                                ## this module applies (`Program.memIntrinsics`). An `(instr …)`
                                ## on one is a call point: see `analyseMemInstr`.
+    tc: TypeCtx                ## what the block-memory rows' operand types are read from
     noReturnPositions: seq[int] ## token position of every DIVERGING call. Kept out of
                                ## `callPositions` (they deny nothing for `AllRegs`), but
                                ## still consulted for the fixed-role registers: `DivRegOk`
@@ -331,19 +333,33 @@ proc analyseInstr(c: var Context; n: var Cursor) =
   ## and `haddr` says the callee wants d's LOCATION, not a pointer value. A
   ## register IS a location, so — unlike a real `(addr d)` — this must not mark d
   ## address-taken and force it onto the stack. Keeping the two tags apart in Leng
-  ## is what makes that distinction available here at all.
+  ## is what makes that distinction available here at all. `haddr` is only ever
+  ## inserted for a `var`/`out` parameter, and on an intrinsic a `var` parameter
+  ## IS the inout operand (`doc/intrinsics.md` §4.1).
   ##
-  ## Purely syntactic, so no access to the row table is needed: `haddr` is only
-  ## ever inserted for a `var`/`out` parameter, and on an intrinsic a `var`
-  ## parameter IS the inout operand (`doc/intrinsics.md` §4.1).
+  ## What does need an address is a location whose bytes the row works on in memory;
+  ## only the block-memory rows have such forms (`programs.memRowAddressed`).
+  let op = c.memCallees.getOrDefault(sub(n).symId, NoIntrinsicOp)
+  let nLoc = memLocOperands(op)
+  var addressed = nLoc
+  if op != NoIntrinsicOp:
+    let ops = memRowOperands(n)
+    let slot = c.tc.exprSlot(memRowLoc(ops[0]))
+    addressed = memRowAddressed(memRowForm(c.tc.prog[], ops, op, slot).form, op)
   n.into:
     skip n                              # the callee symbol
+    var i = 0
     while n.hasMore:
-      if n.kind == TagLit and n.exprKind == HaddrC:
+      if i >= addressed and i < nLoc:
+        inc c.inAddr
+        analyse(c, n)
+        dec c.inAddr
+      elif n.kind == TagLit and n.exprKind == HaddrC:
         n.into:
           while n.hasMore: analyse(c, n)   # a read+write of the local, not an escape
       else:
         analyse(c, n)
+      inc i
 
 proc isMemInstr*(n: Cursor; memCallees: Table[SymId, IntrinsicOp]): bool =
   ## Is `n` an `(instr SYM …)` on a block-memory row (`zeroMemIns` …) whose byte
@@ -947,7 +963,7 @@ when defined(arkhamPeakLive):
     stderr.write "  ACROSSCALL proc=" & c.spell(pname) & " max-live-across-one-call=" & $acrossPeak &
       " @call=" & $acrossCall & " (ncalls=" & $c.callPositions.len & ")\n"
 
-proc analyseProc*(buf: var TokenBuf; procDecl: Cursor;
+proc analyseProc*(buf: var TokenBuf; procDecl: Cursor; tc: TypeCtx;
                   tvars: HashSet[SymId] = initHashSet[SymId]();
                   gvars: HashSet[SymId] = initHashSet[SymId]();
                   cleanCallees: HashSet[SymId] = initHashSet[SymId]();
@@ -960,7 +976,7 @@ proc analyseProc*(buf: var TokenBuf; procDecl: Cursor;
   ## buffer `procDecl` points into (for cursor → position mapping).
   var c = Context(tvars: tvars, gvars: gvars, cleanCallees: cleanCallees,
                   noReturnCallees: noReturnCallees, memCallees: memCallees,
-                  procIsClean: procIsClean, buf: addr buf, facts: facts)
+                  procIsClean: procIsClean, buf: addr buf, facts: facts, tc: tc)
   var n = procDecl
   assert n.stmtKind == ProcS
   when defined(arkhamPeakLive):
