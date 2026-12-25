@@ -331,14 +331,18 @@ type
                                      ## Empty on x86-64, which reserves a single
                                      ## `stagingBridgeReg` instead.
     floatBridgeReg*: FReg            ## the SIMD/FP twin of `produceBridge`.
-    memIntrinScratch*: array[3, Reg] ## three volatiles the inline `memcpy`/`memset`
+    memIntrinScratch*: array[3, Reg] ## three registers the inline `memcpy`/`memset`
                                      ## lowering uses for its loop counter and its
                                      ## two byte temporaries, on top of the three
-                                     ## argument registers it reads.
+                                     ## argument registers it reads. The loop
+                                     ## writes them raw and nothing saves them, so
+                                     ## each must be free at any call: an argument
+                                     ## register, a volatile temp or a bridge,
+                                     ## never a callee-saved home (`checkMachine`).
                                      ##
                                      ## Named here because it was `(R3, R4, R5)` —
                                      ## AArch64's, written as literal slots. Those
-                                     ## are volatile scratch on Arm and `gp`, `tp`
+                                     ## are volatile scratch there and `gp`, `tp`
                                      ## and `t0` on RISC-V, two of which the ABI
                                      ## reserves for the whole program. A slot
                                      ## literal in shared code is only ever right
@@ -755,9 +759,11 @@ proc checkMachine*(md: MachineDesc) =
   ## docs above and none of them was checked.
   # The memcpy/memset scratch triple is read by the `risc/` lowering only, and a
   # slot literal there is right by coincidence (design.md, "Fixed-register roles
-  # must be stated, not assumed"): all three or none, distinct, and each one an
-  # register the allocator hands out — anything else (`gp`/`tp` on RISC-V, rsp/rbp
-  # were x86-64 to read it) is a register the lowering has no right to.
+  # must be stated, not assumed"): all three or none, distinct, and each one a
+  # volatile register the allocator hands out or an emitter bridge. No value lives
+  # in those across a call, and the loop is a call point. A callee-saved register
+  # holds such values and the raw write bypasses the prologue's save; any other
+  # (`gp`/`tp` on RISC-V) is a register the lowering has no right to.
   if md.memIntrinScratch[0] != NoReg:
     var mem: set[Reg] = {}
     for r in md.memIntrinScratch:
@@ -767,9 +773,9 @@ proc checkMachine*(md: MachineDesc) =
         "machine " & md.targetName & " names the same register twice in `memIntrinScratch`"
       mem.incl r
       assert r in md.intArgRegs or r in md.intTempRegs or
-               r in md.intLocalTempRegs or r in md.intCalleeSaved,
+               r in md.intLocalTempRegs or r in md.bridgeRegs,
         "machine " & md.targetName & " names " & $r & " as memcpy scratch, which is " &
-        "not a register its allocator hands out"
+        "neither a volatile register its allocator hands out nor an emitter bridge"
   if md.bridgeRegs.len == 0:
     # x86-64 reserves a single `stagingBridgeReg` instead of a bridge list.
     assert md.stagingBridgeReg != NoReg,
