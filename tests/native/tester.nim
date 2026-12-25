@@ -1576,6 +1576,21 @@ execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_cmp_not_adjac
                   "instructions were emitted between `(cmp")
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_cmp_missing.nif",
                   "this ISA has no condition flags")
+# RV32's one scratch holds the address a 2-operand `(at …)` computed. A stored
+# constant, an ALU operand, a `sc.w` operand, a far field offset or an outer
+# index would overwrite it, and a `lr.w` result would be lost in it.
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_indexed_store_imm.nif",
+                  "already holds the value being stored")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_indexed_add3_imm.nif",
+                  "needs two scratch registers here")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_scw_slots.nif",
+                  "`sc.w` needs two scratch registers here")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_far_field_store.nif",
+                  "needs a second scratch")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_nested_at_base.nif",
+                  "scratch aliases the base register (X31)")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_lrw_dest.nif",
+                  "lr.w destination must be a register")
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/cast_dest_reg.nif", "Expected memory destination")
 # The sub-width width-cast destination is an ALU-only exception: `mov` keeps the
 # strict rule, so the pointer-store protection cannot be casted away.

@@ -1,0 +1,6 @@
+(layout
+ (flash (startAddress 0) (megabytes 4))
+ (sram  (startAddress 536870912) (megabytes 4))
+ (stacks (slots 1) (kilobytes 16) (tvar (bytes 1024)))
+ (heap   (megabytes 1))
+ (core 0))
