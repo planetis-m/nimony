@@ -19,6 +19,7 @@
 ## (`gvarSites`)
 ## an extern's `call [rip+slot]` (`rkIatCall`)  `R_X86_64_GOTPCRELX` against the
 ##                                             undefined symbol
+## an extern's address (`gvarSites`)           `R_X86_64_REX_GOTPCRELX`, likewise
 ## a thread-local operand (`Bytes.tlsSites`)   `R_X86_64_TPOFF32` against `.tdata`
 ##                                             (`.tbss` without initializers)
 ## a symbol-address field in a rodata blob,    `R_X86_64_64`
@@ -39,6 +40,8 @@
 ## a global's `adrp` + `add`/folded `ldr`/`str`  `R_AARCH64_ADR_PREL_PG_HI21` +
 ## (`gvarSites`)                               `_ADD_ABS_LO12_NC` / `_LDSTn_ABS_LO12_NC`
 ## an extern's `bl` (`ExtProcInfo.callSites`)   `R_AARCH64_CALL26` against the
+##                                             undefined symbol
+## an extern's address (`gvarSites`)           a global's pair, against the
 ##                                             undefined symbol
 ## a thread-local's `add` pair after           `R_AARCH64_TLSLE_ADD_TPREL_HI12` +
 ## `mrs tpidr_el0` (`tlvSites`)                `_LO12_NC` against `.tdata`
@@ -110,9 +113,15 @@ proc rela(offset: int; sym: int; typ: uint32; addend: int64): Elf64_Rela =
              r_info: (Elf64_Xword(sym) shl 32) or Elf64_Xword(typ),
              r_addend: Elf64_Sxword(addend))
 
-proc target(w: ObjWriter; a: GenContext; sym: Symbol; found: var bool): (int, int64) =
+proc undefSym(w: var ObjWriter; extName: string): int =
+  result = w.undef.getOrDefault(extName, -1)
+  if result < 0:
+    result = w.addSym(extName, STB_GLOBAL, STT_NOTYPE, 0, 0, 0)
+    w.undef[extName] = result
+
+proc target(w: var ObjWriter; a: GenContext; sym: Symbol; found: var bool): (int, int64) =
   ## The section symbol and addend an absolute reference to `sym` resolves to: a
-  ## proc or rodata label in `.text`, a global in `.data`.
+  ## proc or rodata label in `.text`, a global in `.data`, an extern itself.
   found = true
   result = (0, 0'i64)
   case sym.kind
@@ -125,6 +134,8 @@ proc target(w: ObjWriter; a: GenContext; sym: Symbol; found: var bool): (int, in
       found = false
   of skGvar:
     result = (SymData, int64(sym.size))
+  of skExtProc:
+    result = (w.undefSym(sym.extName), 0'i64)
   else:
     found = false
 
@@ -139,12 +150,6 @@ proc absReloc(w: var ObjWriter; a: GenContext; sec: int;
   if found:
     if sec == SecData: w.relaData.add rela(offset, s, w.abs64, addend)
     else: w.relaText.add rela(offset, s, w.abs64, addend)
-
-proc undefSym(w: var ObjWriter; extName: string): int =
-  result = w.undef.getOrDefault(extName, -1)
-  if result < 0:
-    result = w.addSym(extName, STB_GLOBAL, STT_NOTYPE, 0, 0, 0)
-    w.undef[extName] = result
 
 proc addBytes[T](dest: var seq[byte]; x: T) =
   let at = dest.len
@@ -215,7 +220,9 @@ proc writeElfObject*(a: var GenContext; outfile: string) {.canRaise.} =
     # folded unsigned-offset `ldr`/`str` (bits[29:24] == 0x39) whose imm12 is
     # scaled by the access size in bits[31:30] — the same test `writeElf` makes.
     for (pos, sym) in a.gvarSites:
-      w.relaText.add rela(pos, SymData, R_AARCH64_ADR_PREL_PG_HI21, int64(sym.size))
+      var found = false
+      let (s, addend) = w.target(a, sym, found)
+      w.relaText.add rela(pos, s, R_AARCH64_ADR_PREL_PG_HI21, addend)
       let lo = readWord(code, pos + 4)
       let lowKind =
         if ((lo shr 24) and 0x3F'u32) == 0x39'u32:
@@ -225,7 +232,7 @@ proc writeElfObject*(a: var GenContext; outfile: string) {.canRaise.} =
           of 2: R_AARCH64_LDST32_ABS_LO12_NC
           else: R_AARCH64_LDST64_ABS_LO12_NC
         else: R_AARCH64_ADD_ABS_LO12_NC
-      w.relaText.add rela(pos + 4, SymData, lowKind, int64(sym.size))
+      w.relaText.add rela(pos + 4, s, lowKind, addend)
     # An extern's `bl` placeholder: the linker supplies the target, or a PLT stub.
     for ext in a.extProcs:
       if ext.callSites.len > 0:
@@ -241,7 +248,10 @@ proc writeElfObject*(a: var GenContext; outfile: string) {.canRaise.} =
   # and `emitMovRipPlaceholder` are laid out alike), so A = offset - 4.
   if not a64:
     for (pos, sym) in a.gvarSites:
-      w.relaText.add rela(pos + 3, SymData, R_X86_64_PC32, int64(sym.size) - 4)
+      var found = false
+      let (s, addend) = w.target(a, sym, found)
+      let kind = if sym.kind == skExtProc: R_X86_64_REX_GOTPCRELX else: R_X86_64_PC32
+      w.relaText.add rela(pos + 3, s, kind, addend - 4)
   # An extern's `call [rip+disp32]` (FF 15): the linker supplies the GOT slot, or
   # relaxes the call to a direct one.
   var extBySlot = initTable[int, string]()
