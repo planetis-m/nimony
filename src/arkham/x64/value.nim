@@ -2201,6 +2201,16 @@ proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
       let tcur = g.getType(rhs)
       g.emTypedStackVar(home, tcur)
       if tcur.kind == Symbol: g.varType[home] = tcur.symId
+      var dst = dst
+      if dst.kind == Mem and dst.cur.kind == Symbol:
+        # A pointer-homed parameter in a volatile register: the call destroys the
+        # pointer, which the copy below needs. It waits in a stack slot.
+        let at = g.plan.homeOfSym(dst.cur.symId)
+        if at.kind == InReg and at.r notin g.md.intCalleeSavedSet:
+          let slot = g.mintSpillName("resptr")
+          g.declSpillSlot(slot, typeToSlot(g.prog.ptrTypeOf(tcur)), isFloat = false)
+          g.ab.tree MovX64: (g.emStackMem(slot); g.emReg at.r)
+          dst = stackPtrLoc(slot, tcur.symId, dst.typ)
       g.genStore(rhs, namedStackLoc(home, g.exprSlot(rhs)))   # a temp: unobservable
       # The copy holds `&dst` and a data word at once (`genAggrCopyStore`'s budget).
       g.bridgeRaise(bdTwoInRegs, "a call result copy")
