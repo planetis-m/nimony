@@ -1,0 +1,75 @@
+(.nif27)
+(stmts
+ (proc :exit.0 (params (param :code.0 . (i 32))) . (pragmas (importc "exit")) (stmts .))
+ (type :Big.0 . (object . (fld :a.0 . (i 32)) (fld :b.0 . (i 32)) (fld :c.0 . (i 32))))
+ (type :Ints.0 . (array (i 32) 4))
+ (type :Floats.0 . (array (f 32) 4))
+ (gvar :ticks.0 . (i 32) 0)
+ (gvar :lows.0 . (i 32) 0)
+ (gvar :hf.0 . (f 32) 1.5)
+ (gvar :hb.0 . Big.0 .)
+ (gvar :wb.0 . Big.0 .)
+ (gvar :x.0 . Ints.0 (aconstr Ints.0 3 1 4 1))
+ (gvar :y.0 . Ints.0 .)
+ (gvar :f.0 . Floats.0 (aconstr Floats.0 1.0 2.5 3.25 4.0))
+ (proc :w4.0 (params (param :p.1 . (i 32)) (param :v.1 . (i 32))) . .
+  (stmts (asgn (deref (cast (ptr (i 32)) p.1)) v.1)))
+ (proc :readTicks.0 (params (param :p.2 . (ptr (i 32)))) (i 32) . (stmts (ret (deref p.2))))
+ (proc :mk.0 (params (param :k.0 . (i 32))) Big.0 .
+  (stmts
+   (var :r.3 . Big.0 (oconstr Big.0 (kv a.0 k.0) (kv b.0 (add (i 32) k.0 1)) (kv c.0 (mul (i 32) k.0 3))))
+   (ret r.3)))
+ (proc :onTick.0 (params) . (pragmas (interrupt "SysTick"))
+  (stmts
+   (asgn ticks.0 (add (i 32) ticks.0 1))
+   (asgn hb.0 (call mk.0 ticks.0))
+   (asgn hf.0 (add (f 32) (mul (f 32) hf.0 0.5)
+    (conv (f 32) (add (i 32) (conv (i 32) (mul (f 32) hf.0 3.0)) ticks.0))))))
+ (proc :onLow.0 (params) . (pragmas (interrupt "IRQ8"))
+  (stmts
+   (asgn (deref (cast (ptr (i 32)) 1073741836)) 1)
+   (asgn lows.0 (add (i 32) lows.0 1))))
+ (proc :ints.0 (params (param :r.4 . (i 32))) (i 32) .
+  (stmts
+   (var :s.4 . (i 32) r.4) (var :i.4 . (i 32) 0)
+   (while (lt i.4 4)
+    (stmts
+     (asgn (at y.0 i.4) (add (i 32) (mul (i 32) (at x.0 i.4) r.4) (at x.0 (sub (i 32) 3 i.4))))
+     (asgn s.4 (add (i 32) s.4 (mul (i 32) (at y.0 i.4) (at x.0 (sub (i 32) 3 i.4)))))
+     (asgn i.4 (add (i 32) i.4 1))))
+   (ret s.4)))
+ (proc :wide.0 (params (param :r.5 . (i 32))) (i 32) .
+  (stmts
+   (var :s.5 . (i 32) 0) (var :i.5 . (i 32) 0)
+   (while (lt i.5 4)
+    (stmts
+     (asgn wb.0 (call mk.0 (add (i 32) r.5 i.5)))
+     (asgn s.5 (sub (i 32) (add (i 32) s.5 (mul (i 32) (dot wb.0 a.0 0) (dot wb.0 b.0 0))) (dot wb.0 c.0 0)))
+     (asgn i.5 (add (i 32) i.5 1))))
+   (ret s.5)))
+ (proc :floats.0 (params (param :r.6 . (i 32))) (i 32) .
+  (stmts
+   (var :s.6 . (f 32) 0.0) (var :i.6 . (i 32) 0)
+   (while (lt i.6 4)
+    (stmts
+     (asgn s.6 (sub (f 32)
+      (add (f 32) s.6 (mul (f 32) (at f.0 i.6) (conv (f 32) (add (i 32) (at x.0 i.6) r.6))))
+      (mul (f 32) (at f.0 (sub (i 32) 3 i.6)) 0.5)))
+     (asgn i.6 (add (i 32) i.6 1))))
+   (ret (conv (i 32) (mul (f 32) s.6 8.0)))))
+ (proc :main.0 (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :e1.0 . (i 32) (call ints.0 3))
+   (var :e2.0 . (i 32) (call wide.0 3))
+   (var :e3.0 . (i 32) (call floats.0 3))
+   (var :bad.0 . (i 32) 0)
+   (call w4.0 3758154760 224) (call w4.0 3758153984 256)
+   (call w4.0 1073741832 996) (call w4.0 1073741828 996) (call w4.0 1073741824 9)
+   (call w4.0 3758153748 499) (call w4.0 3758153752 0) (call w4.0 3758153744 7)
+   (while (lt (call readTicks.0 (addr ticks.0)) 60000)
+    (stmts
+     (if (elif (neq (call ints.0 3) e1.0) (stmts (asgn bad.0 (bitor (i 32) bad.0 1)))))
+     (if (elif (neq (call wide.0 3) e2.0) (stmts (asgn bad.0 (bitor (i 32) bad.0 2)))))
+     (if (elif (neq (call floats.0 3) e3.0) (stmts (asgn bad.0 (bitor (i 32) bad.0 4)))))))
+   (if (elif (eq lows.0 0) (stmts (asgn bad.0 (bitor (i 32) bad.0 8)))))
+   (call exit.0 (sub (i 32) 42 bad.0)))))

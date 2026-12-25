@@ -705,16 +705,14 @@ proc emitVfpMemAccessM*(ctx: var GenContext; sd: thumb2.FloatRegister;
       thumb2.emitAdd3(ctx.buf.data, thumb2.IP, mem.base, thumb2.IP)
       thumb2.emitVldrVstr(ctx.buf.data, sd, thumb2.IP, 0, isLoad)
     return
-  if mem.shift == 0:
-    thumb2.emitAdd3(ctx.buf.data, thumb2.IP, mem.base, mem.index)
-  else:
-    thumb2.emitLslImm(ctx.buf.data, thumb2.IP, mem.index, mem.shift)
-    thumb2.emitAdd3(ctx.buf.data, thumb2.IP, mem.base, thumb2.IP)
-  if not thumb2.fitsVldrVstrImm(mem.offset):
-    thumb2.emitAddImm(ctx.buf.data, thumb2.IP, thumb2.IP, uint32(mem.offset))
-    thumb2.emitVldrVstr(ctx.buf.data, sd, thumb2.IP, 0, isLoad)
-    return
-  thumb2.emitVldrVstr(ctx.buf.data, sd, thumb2.IP, mem.offset, isLoad)
+  var base = mem.base
+  var offset = mem.offset
+  if not thumb2.fitsVldrVstrImm(offset):
+    thumb2.emitAddImm(ctx.buf.data, thumb2.IP, base, uint32(offset))
+    base = thumb2.IP
+    offset = 0
+  thumb2.emitAddLsl(ctx.buf.data, thumb2.IP, base, mem.index, mem.shift)
+  thumb2.emitVldrVstr(ctx.buf.data, sd, thumb2.IP, offset, isLoad)
 
 proc loadToRegM*(ctx: var GenContext; dest: thumb2.Register; op: OperandM; n: Cursor) =
   ## Materialize `op` into `dest`. The one place that decides how each operand

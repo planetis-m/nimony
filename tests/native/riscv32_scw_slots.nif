@@ -1,0 +1,7 @@
+(.nif27)
+(stmts (arch riscv32)
+ (proc :main.0 (params) (result :mret.0 (x10) (i 32)) (clobber)
+  (stmts (var :pad.0 (s) (array (i 32) 4)) (var :arr.0 (s) (array (i 32) 4)) (var :src.0 (s) (i 32)) (var :blo.0 (s) (i 32)) (var :bhi.0 (s) (i 32))
+   (mov (sp)2148532224)(sub (sp)(ssize)) (mov (x13) 1) (mov (x12) 7) (mov (mem (at arr.0 (x13))) (x12))
+   (mov (x14) 7)(mov src.0 (x14))(lea (x15) arr.0)(mov (x14) 35)(mov (mem (x15)) (x14))(mov blo.0 (x15))(lrw (x16) (x15))(scw (x17) src.0 blo.0)(mov (x12) (mem (x15)))
+   (mov (x11) 131110)(mov blo.0 (x11))(mov bhi.0 (x12))(lea (x11) blo.0)(mov (x10)32)(semihost)(ret))))

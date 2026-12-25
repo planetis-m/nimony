@@ -490,7 +490,7 @@ proc emit3Rv(ctx: var GenContext; op: AluOp; d: rv.Register;
     emitAluRv(ctx, op, d, d, b, n)
   else:
     let br = toRegRv(ctx, b, n)
-    if br == d:
+    if br == d or (br == RvScratch and a.kind == okMem and a.mem.needsScratchRv):
       error("RV32: `" & $op & "` needs two scratch registers here (codegen bug)", n)
     loadToRegRv(ctx, d, a, n)
     emitAluRv(ctx, op, d, d, OperandRv(kind: okReg, reg: br), n)
@@ -577,8 +577,7 @@ proc genLeaRv(n: var Cursor; ctx: var GenContext) =
     elif rv.fitsImm12(int64(src.mem.offset)):
       rv.emitAddi(ctx.buf.data, d, src.mem.base, src.mem.offset)
     else:
-      rv.emitLi(ctx.buf.data, d, cast[uint32](src.mem.offset))
-      rv.emitAdd(ctx.buf.data, d, src.mem.base, d)
+      emitFarAddrRv(ctx, d, src.mem.base, src.mem.offset, n)
   else:
     if src.gvarSym != nil: emitGvarAddrRv(ctx, d, src.gvarSym)
     elif src.isCode or int(src.label) != 0: rv.emitLaAbs(ctx.buf, d, src.label)
@@ -1014,7 +1013,7 @@ proc genInstRv(n: var Cursor; ctx: var GenContext) =
     inc n
     let d = parseDestRv(n, ctx)
     let a = parseOperandRv(n, ctx)
-    rv.emitLrW(ctx.buf.data, toRegRv(ctx, d, n), toRegRv(ctx, a, n))
+    rv.emitLrW(ctx.buf.data, regOfRv(d, "lr.w destination", n), toRegRv(ctx, a, n))
   of ScwRv:
     # `(scw St D S)` → `sc.w St, D, (S)`. `St` is the DESTINATION — zero on
     # success — so it is parsed first and must differ from `D`, which is read.
@@ -1022,10 +1021,14 @@ proc genInstRv(n: var Cursor; ctx: var GenContext) =
     let st = parseDestRv(n, ctx)
     let d = parseOperandRv(n, ctx)
     let a = parseOperandRv(n, ctx)
-    let (stR, dR, aR) = (toRegRv(ctx, st, n), toRegRv(ctx, d, n), toRegRv(ctx, a, n))
+    let (stR, dR, aR) = (regOfRv(st, "sc.w status", n), toRegRv(ctx, d, n),
+                         toRegRv(ctx, a, n))
     if stR == dR:
       error("RV32: `sc.w`'s status and value registers must differ — the status " &
             "is written and the value is read by the same instruction", n)
+    elif dR == aR and dR == RvScratch:
+      error("RV32: `sc.w` needs two scratch registers here; load the address " &
+            "into a register first", n)
     else:
       rv.emitScW(ctx.buf.data, stR, aR, dR)
   of MretRv:

@@ -152,6 +152,7 @@ const
   ## because `vcvt` between an integer and a float goes through the FPU: turning
   ## `(fcvtzs <gpr> <sreg>)` into machine code takes a float register to convert
   ## INTO, and the source may still be live. Same reasoning as r12/IP.
+  FloatIP* = F30
 
   ## Never allocate: nifasm's IP, the link register, sp, and the abstract slots
   ## that map to no Cortex-M register.
@@ -206,7 +207,9 @@ let
     bridgeRegs: @BridgeRegs,
     atomicScratch: [R10, R11, ProduceBridge],
     floatBridgeReg: F31,                   # `machine.FloatBridgeReg`; s31 here
-    memIntrinScratch: [R3, R4, R5],
+    memIntrinScratch: [R3, R10, R11],
+                                # r3 is the only volatile the three arguments
+                                # leave; the other two are the staging bridges
     caps: {SubwordExtend, Freestanding, AllFlagBranches, BitScanOps},
                                 # `BitScanOps`: ARMv7E-M HAS `clz`/`rbit`/`rev`,
                                 # and nifasm's Thumb selector has rows for all
