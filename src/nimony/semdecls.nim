@@ -866,7 +866,6 @@ proc resolveDeferredLocal(c: var SemContext; ident: StrId): bool =
   # `getOrDefault` (not `[]`) to avoid the raising `Table.[]` in effect-checked
   # code; `hasKey` above already guarantees the key is present.
   var decl = c.deferredLocals.getOrDefault(ident, default(Cursor))
-  c.deferredLocals.del ident  # resolve at most once
   # A plain `if` (not `case`) because this is a partial map over the handful of
   # local-decl kinds; `case n.stmtKind` would demand an `else`, which the source
   # validator forbids (it enforces exhaustive enumeration for tag discriminators).
@@ -891,6 +890,7 @@ proc resolveDeferredLocal(c: var SemContext; ident: StrId): bool =
   skip typ  # export marker
   skip typ  # pragmas
   if typ.isDotToken: return false  # inferred: needs the init value
+  c.deferredLocals.del ident  # resolve at most once
   if not typeSymsAvailable(c, typ): return false
   var scratch = createTokenBuf()
   # Force the signature phase so `semLocal` takes its value-verbatim path
@@ -2233,6 +2233,10 @@ proc buildInnerObjDecl(c: var SemContext; decl: Cursor; sym: var SymId): TokenBu
   if isGlobal: c.makeGlobalSym(objName)
   else: c.makeLocalSym(objName)
   sym = pool.symId(objName)
+  # Compile-time evaluation names the object of a sum type, see `exprexec`;
+  # the backquote keeps the name apart from any a program can write.
+  let nameId = pool.strings.getOrIncl("`" & basename & ".Obj")
+  discard c.typeDeclScope.addNonOverloadable(nameId, Sym(kind: TypeY, name: sym, pos: ImportedPos))
 
   var n = decl
   result.addParLe(n.cursorTagId, n.info) # (type
@@ -2423,10 +2427,6 @@ proc declareSumTypeBranches(c: var SemContext; dest: var TokenBuf; n: var Cursor
         efldBuf.addSubtree efldStart
         programs.publish sym, efldBuf, c.phase
         c.typeDeclScope.addOverloadable(name, Sym(kind: EfldY, name: sym, pos: ImportedPos))
-
-proc isAnumDecl(n: Cursor): bool =
-  ## the declaration of a sum type's synthesized `anum`
-  n.stmtKind == TypeS and asTypeDecl(n).body.typeKind == AnumT
 
 proc isEarlyCheckedType(c: var SemContext; s: SymId): bool =
   ## Checked ahead of its in-order visit by `tryTypeObjectEarly`.

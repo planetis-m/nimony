@@ -748,9 +748,13 @@ template evalBitnot(c0: var EvalContext; n: var Cursor) {.dirty.} =
     cannotEval orig
 
 proc ordinalImpl(typ: Cursor): Cursor =
-  ## The implementation of a set element type, with `distinct` layers removed.
+  ## The implementation of an ordinal type, with `distinct` layers removed.
   result = toTypeImpl(typ)
   while result.typeKind == DistinctT: result = toTypeImpl(result.childCursor)
+
+proc isUncheckedEnum*(typ: Cursor): bool =
+  let impl = ordinalImpl(typ)
+  result = impl.typeKind in {EnumT, HoleyEnumT} and asEnumDecl(impl).isUnchecked
 
 proc intToToken(result: var TokenBuf; x: int; typ: Cursor) =
   let typ = ordinalImpl(typ)
@@ -1066,11 +1070,8 @@ proc evalCast(c: var EvalContext; typ, val, opnd, nOrig: Cursor): Cursor =
     else:
       result = boolValue(c, x != zero())
   elif dtk in {EnumT, HoleyEnumT, AnumT}:
-    let x = getConstOrdinalValue(val)
-    if isNaN(x):
-      cannotEval nOrig
-    else:
-      result = val
+    # the bits an enum of this size keeps, as a cast to its base type does
+    result = evalCast(c, targetType.childCursor, val, opnd, nOrig)
   elif dtk in {PointerT, PtrT, RefT, CstringT}:
     if val.exprKind == NilX:
       result = val
@@ -1789,7 +1790,7 @@ proc annotateOrdinal(buf: var TokenBuf; typ: var Cursor; n: Cursor; err: var boo
       skip fields, SkipType
       if decl.kind == AnumT:
         skip fields, AnyType
-      var done = false
+      var done = decl.isUnchecked # no values to compare with
       while fields.hasMore and not done:
         let field = takeLocal(fields, SkipFinalParRi)
         var val = field.val
@@ -2117,10 +2118,12 @@ type
     lo*, hi*: xint
 
 proc enumBounds*(n: Cursor): Bounds =
+  ## NaN bounds for an enum without checked fields.
   assert n.typeKind in {EnumT, HoleyEnumT, AnumT}
   var n = n
   let kind = n.typeKind
   result = Bounds(lo: createNaN(), hi: createNaN())
+  if asEnumDecl(n).isUnchecked: return
   n.into:
     skip n # Basetype
     if kind == AnumT:

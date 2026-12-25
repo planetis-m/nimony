@@ -290,6 +290,10 @@ func asTypeDecl*(c: Cursor): TypeDecl =
   var c = c
   result = takeTypeDecl(c, SkipInclBody)
 
+func isAnumDecl*(n: Cursor): bool =
+  ## the declaration of a sum type's synthesized `anum`
+  n.stmtKind == TypeS and asTypeDecl(n).body.typeKind == AnumT
+
 type
   ObjectDecl* = object
     kind*: TypeKind
@@ -367,6 +371,12 @@ func asEnumDecl*(c: Cursor): EnumDecl =
     var x = c
     inc x
     result.baseType = x
+
+func isUnchecked*(e: EnumDecl): bool =
+  ## Sem fills in the base type once it has checked every field. Until then,
+  ## in the enum itself and before its type section is checked, the fields
+  ## are as written: identifiers, without values.
+  e.baseType.isDotToken
 
 type
   TupleField* = object

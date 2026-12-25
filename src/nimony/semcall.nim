@@ -1053,6 +1053,11 @@ proc runCompiledMacroPlugin(c: var SemContext; dest: var TokenBuf; it: var Item;
     # …)` diagnostics or other sem rewrites the user never wrote.
     var argsBuf = createTokenBuf(30)
     argsBuf.addParLe StmtsS, cs.callNodeInfo
+    if cs.hasNamedArgs:
+      # the plugin binds its input by position, and it knows no default values
+      var m = createMatch(addr c)
+      let ordered = orderArgs(m, getProcDecl(finalFn).params, cs.args)
+      if not (m.err or m.insertedParam): cs.args = ordered
     for a in cs.args:
       if not cursorIsNil(a.orig):
         argsBuf.addSubtree a.orig
