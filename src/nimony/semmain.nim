@@ -41,6 +41,14 @@ type
     buf1: TokenBuf
     moduleLineInfo: NifLineInfo
 
+proc addExportNames(dest: var TokenBuf; names: HashSet[StrId]) =
+  ## In alphabetical order: a set's order depends on the ids of the names,
+  ## which change with an edit that is no interface change.
+  var sorted: seq[string] = @[]
+  for s in names: sorted.add pool.strings[s]
+  sort sorted
+  for s in sorted: dest.addIdent(pool.strings.getOrIncl(s), NoLineInfo)
+
 proc buildIndexExports(c: var SemContext): TokenBuf =
   if c.exports.len == 0:
     return initTokenBuf()
@@ -56,15 +64,13 @@ proc buildIndexExports(c: var SemContext): TokenBuf =
       if ex.list.len != 0:
         result.addParLe(TagId(FromexportIdx), NoLineInfo)
         result.addStrLit(path, NoLineInfo)
-        for s in ex.list:
-          result.addIdent(s, NoLineInfo)
+        addExportNames result, ex.list
         result.addParRi()
     of ImportExcept:
       let kind = if ex.list.len == 0: ExportIdx else: ExportexceptIdx
       result.addParLe(TagId(kind), NoLineInfo)
       result.addStrLit(path, NoLineInfo)
-      for s in ex.list:
-        result.addIdent(s, NoLineInfo)
+      addExportNames result, ex.list
       result.addParRi()
 
 proc importedChecksums(c: var SemContext): seq[string] =
@@ -77,10 +83,10 @@ proc importedChecksums(c: var SemContext): seq[string] =
   ## leaves the importer's `.s.nif` with the old one (doc/internals/ic.md).
   ## Modules further down are covered because each checksum covers its own
   ## module's imports. The other members of this module's import cycle are
-  ## left out: they are semchecked in the same node.
+  ## left out, they have no index yet: `semcheckCycleGroup` adds their interface.
   result = @[]
   var cyclic = initHashSet[string]()
-  for (suffix, _) in c.deferredCyclicImports: cyclic.incl suffix
+  for (suffix, _, _) in c.deferredCyclicImports: cyclic.incl suffix
   var suffixes: seq[string] = @[]
   for suffix, _ in c.processedModules:
     if suffix notin cyclic: suffixes.add suffix
@@ -188,7 +194,7 @@ proc initProcSections(c: var SemContext; sections: var IndexSections) =
   ## a `{.cyclic.}` group keeps its init proc and is called directly: the
   ## indexes of the other members do not exist yet when this one is written.
   var cyclic = c.cycleGroup
-  for (suffix, _) in c.deferredCyclicImports: cyclic.incl suffix
+  for (suffix, _, _) in c.deferredCyclicImports: cyclic.incl suffix
   var seen = initHashSet[string]()
   for _, i in c.importedModules:
     if i.fromPlugin.len == 0:
@@ -208,8 +214,8 @@ proc initProcSections(c: var SemContext; sections: var IndexSections) =
     else:
       InitForwards
 
-proc writeOutput(c: var SemContext; dest: var TokenBuf; outfile: string) =
-  importPluginImports c
+proc writeOutput(c: var SemContext; dest: var TokenBuf; outfile: string;
+                 groupInterface: seq[string]) =
   # Insert `(import (kv suffix "path") …)` at the beginning of the (stmts ...)
   # so the hexer sees it before any executable code. The path is paired with
   # the suffix so downstream tools (dagon doc-gen) have the source location
@@ -245,7 +251,7 @@ proc writeOutput(c: var SemContext; dest: var TokenBuf; outfile: string) =
   var sections = IndexSections(
     converters: move c.converterIndexMap,
     exportBuf: buildIndexExports(c),
-    importedChecksums: importedChecksums(c))
+    importedChecksums: importedChecksums(c) & groupInterface)
   initProcSections(c, sections)
   onRaiseQuit createIndex(outfile, root, true, sections)
   writeNewDepsFile c, outfile
@@ -727,7 +733,7 @@ proc resolveCyclicImports(c: var SemContext) =
   ## Populate importTab and iface for deferred cyclic imports by scanning
   ## prog.mem. Call after phase1 (type symbols) and again after phase2 (proc
   ## symbols). Uses addIfAbsent so repeated calls are safe.
-  for (targetSuffix, moduleSym) in c.deferredCyclicImports:
+  for (targetSuffix, moduleSym, filter) in c.deferredCyclicImports:
     let module = addr c.importedModules.mgetOrPut(moduleSym, ImportedModule())
     for symId in prog.mem.symIds:
       let modSuffix = pool.symModule(symId)
@@ -740,8 +746,19 @@ proc resolveCyclicImports(c: var SemContext) =
       # it instantiates from that itself.
       if modSuffix == targetSuffix and not pool.symIsInstantiation(symId):
         let nameId = pool.symNameId(symId)
-        c.importTab.mgetOrPut(nameId, @[]).addIfAbsent(moduleSym)
+        if filterAllows(filter, nameId):
+          c.importTab.mgetOrPut(nameId, @[]).addIfAbsent(moduleSym)
         module.iface.mgetOrPut(nameId, @[]).addIfAbsent(symId)
+
+proc importCyclicConverters(c: var SemContext;
+                            converters: Table[string, seq[(SymId, SymId)]]) =
+  ## Make the converters of deferred cyclic imports applicable, as
+  ## `loadInterface` does for a plain import. `converters` maps the suffix of
+  ## each group member to its exported converters. Call after phase2.
+  for (suffix, _, filter) in c.deferredCyclicImports:
+    for (root, conv) in converters.getOrDefault(suffix):
+      if filterAllows(filter, pool.symNameId(conv)):
+        c.converters.mgetOrPut(root, @[]).addIfAbsent(conv)
 
 proc initSemContext(suffix: string; config: ProgramContext; moduleFlags: set[ModuleFlag];
                     commandLineArgs, hostCommandLineArgs: seq[string]; canSelfExec: bool): SemContext =
@@ -873,19 +890,37 @@ proc semcheckCycleGroup(infiles, outfiles: seq[string]; config: sink NifConfig;
     if modules[i].c.deferredCyclicImports.len > 0:
       resolveCyclicImports(modules[i].c)
 
+  var converters = initTable[string, seq[(SymId, SymId)]]()
+  for i in 0..<modules.len:
+    converters[modules[i].c.thisModuleSuffix] = modules[i].c.converterIndexMap
+  for i in 0..<modules.len:
+    importCyclicConverters(modules[i].c, converters)
+
   # Phase 3: Check bodies for all modules
   for i in 0..<modules.len:
     modules[i].dest = phase3(modules[i].c, modules[i].buf1, modules[i].moduleLineInfo)
 
-  # Post-processing and output for each module.
+  # Post-processing for each module. An importer's nimsem node depends on the
+  # index of the group's first member only, so every index covers the interface
+  # of the whole group: declarations, imports and exports. Nothing is written
+  # before every member is free of errors: a fresh output would make this node
+  # look up to date.
+  var groupInterface: seq[string] = @[]
   for i in 0..<modules.len:
     semcheckPostProcess modules[i].c, modules[i].dest
     runPluginRounds modules[i].c, modules[i].dest, modules[i].n0
     if reportErrors(modules[i].dest) == 0:
       maybeValidatePostSem modules[i].dest, modules[i].outfile
-      writeOutput modules[i].c, modules[i].dest, modules[i].outfile
+      importPluginImports modules[i].c
+      groupInterface.add interfaceChecksum(modules[i].dest)
+      for checksum in importedChecksums(modules[i].c): groupInterface.add checksum
+      let exports = buildIndexExports(modules[i].c)
+      if exports.len != 0: groupInterface.add toString(exports)
     else:
       quit 1
+  sort groupInterface
+  for i in 0..<modules.len:
+    writeOutput modules[i].c, modules[i].dest, modules[i].outfile, groupInterface
 
 proc semcheck*(infiles, outfiles: seq[string]; config: sink NifConfig; moduleFlags: set[ModuleFlag];
                commandLineArgs, hostCommandLineArgs: sink seq[string]; canSelfExec: bool) =
@@ -918,6 +953,7 @@ proc semcheck*(infiles, outfiles: seq[string]; config: sink NifConfig; moduleFla
 
   if reportErrors(dest) == 0:
     maybeValidatePostSem dest, outfile
-    writeOutput c, dest, outfile
+    importPluginImports c
+    writeOutput c, dest, outfile, @[]
   else:
     quit 1

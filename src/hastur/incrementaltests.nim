@@ -1124,6 +1124,46 @@ proc incrementalTests*() =
     sleep 1100
     runInit("lose", midCode, "leaf\nmain 3 true 6", false)
 
+  # A C header is an input of the objects whose `.c` includes it, one found
+  # through `-isystem` as well: its edit runs the C compiler for them and the
+  # link, and the build after that has nothing to do.
+  block:
+    inc phases
+    let root = absolutePath("nimcache" / "incremental-header")
+    removeDir root
+    createDir root
+    writeFile root / "app.nim",
+      "import std/syncio\nproc hx(): cint {.importc: \"HX\", header: \"x.h\".}\necho hx()\n"
+    let cmd = nimony.quoteShell & " c -r --silentMake --report --nimcache:" & (root / "cache").quoteShell &
+              " " & quoteShell("--passC:-isystem" & root) & " " & quoteShell(root / "app.nim")
+    for (label, value, compiled) in [("header-cold", 7, -1), ("header-edit", 8, 1), ("header-settle", 8, 0)]:
+      if label != "header-settle": writeFile root / "x.h", "#define HX() " & $value & "\n"
+      let r = run(label, cmd)
+      expect lastOutput.contains("\n" & $value & "\n"), label & ": expected " & $value & ", got: " & lastOutput
+      if r.len == 2 and compiled >= 0:
+        expect reportField(r[1], "cc") == compiled,
+               label & ": cc ran " & $reportField(r[1], "cc") & " times (expected " & $compiled & ")"
+
+  # `-MP` adds a rule for each header to the dependency file: the object of a
+  # `.compile`d file still is current until its header changes.
+  block:
+    inc phases
+    let root = absolutePath("nimcache" / "incremental-mp")
+    removeDir root
+    createDir root
+    writeFile root / "k.c", "#include \"k.h\"\nint k(void) { return K; }\n"
+    writeFile root / "app.nim",
+      "import std/syncio\n{.compile(\"k.c\", \"-MP\").}\nproc k(): cint {.importc, cdecl.}\necho k()\n"
+    let cmd = nimony.quoteShell & " c -r --silentMake --report --nimcache:" & (root / "cache").quoteShell &
+              " " & quoteShell(root / "app.nim")
+    for (label, value, compiled) in [("mp-cold", 7, -1), ("mp-settle", 7, 0), ("mp-edit", 8, 1)]:
+      if label != "mp-settle": writeFile root / "k.h", "#define K " & $value & "\n"
+      let r = run(label, cmd)
+      expect lastOutput.contains("\n" & $value & "\n"), label & ": expected " & $value & ", got: " & lastOutput
+      if r.len == 2 and compiled >= 0:
+        expect reportField(r[1], "cc") == compiled,
+               label & ": cc ran " & $reportField(r[1], "cc") & " times (expected " & $compiled & ")"
+
   # Phase 22: a `=wasMoved` that an imported module gains or loses changes
   # which modules have startup code, without an edit of theirs (#3555).
   # `model` gets the hook for the type of a field and loses it again. The
@@ -1170,6 +1210,134 @@ proc incrementalTests*() =
           expect actual == expected, label & ": " & name & " has " & $actual & ", expected " & $expected
         else:
           failures.add label & ": missing index: " & index
+
+  # Phase 23: a `{.cyclic.}` group is one nimsem node, and its importers depend
+  # on the index of its first member alone, so that index has to cover the other
+  # members. `app` reaches `first` before `second`, whose edit it used to miss.
+  block:
+    inc phases
+    let root = absolutePath("nimcache" / "incremental-cyclic")
+    let first = "import second {.cyclic.}\nexport second.value, second.check\n" &
+      "type Outer* = object\n  inner*: Inner\nproc start*(): int = 1\n"
+    let second = "import first {.cyclic.}\nimport plain\nexport plain.extra\n" &
+      "type Inner* = object\n  x*: int\nproc value*(): int = start() + 1\n" &
+      "func check*[T](x: T): bool {.inline.} = putIt(x)\n"
+    let plain = "{.feature: \"staticContracts\".}\n" &
+      "func needPositive(x: int): bool {.inline, requires: x > 0.} =\n  result = x > 1\n" &
+      "func putIt*[T](x: T): bool {.inline.} =\n  discard x\n  needPositive(3)\n" &
+      "proc extra*(): int = 7\n"
+    let cmd = absolutePath(nimony).quoteShell & " c -r --silentMake --report --nimcache:cache app.nim"
+    var output = ""
+    proc runCyc(label: string; fails = false): int =
+      ## Returns how often nimsem ran.
+      let (o, ec) = execCmdEx(cmd, workingDir = root)
+      output = o.strip
+      if (ec != 0) != fails:
+        failures.add label & (if fails: ": expected an error, got: " else: ": compile failed: ") & output
+      let r = parseNifmakeReports(o)
+      result = if r.len > 0: reportField(r[0], "nimsem") else: 0
+    proc start(label, app, expected: string) =
+      removeDir root
+      createDir root
+      writeFile root / "first.nim", first
+      writeFile root / "second.nim", second
+      writeFile root / "plain.nim", plain
+      writeFile root / "app.nim", "import std/syncio\n" & app
+      discard runCyc(label & "-cold")
+      expect output.endsWith(expected), label & "-cold: expected '" & expected & "', got: " & output
+    proc edit(label, file, content, old, by: string) =
+      let edited = content.replace(old, by)
+      expect edited != content, label & ": the edit no longer applies to " & file
+      writeFile root / file, edited
+
+    # a re-exported proc changes its return type, then only a body changes:
+    start "cyclic-type", "import first\necho \"value \", value()\n", "value 2"
+    let floats = second.replace("value*(): int = start() + 1", "value*(): float = 2.5")
+    edit "cyclic-type", "second.nim", second, "value*(): int = start() + 1", "value*(): float = 2.5"
+    discard runCyc("cyclic-type")
+    expect output.endsWith("value 2.5"), "cyclic-type: expected 'value 2.5', got: " & output
+    edit "cyclic-body", "second.nim", floats, "= 2.5", "= 3.5"
+    let semmed = runCyc("cyclic-body")
+    expect output.endsWith("value 3.5"), "cyclic-body: expected 'value 3.5', got: " & output
+    expect semmed == 1, "cyclic-body: nimsem ran " & $semmed &
+           " times (expected 1: a body-only edit is no interface change)"
+
+    # a type that `app` reaches only through `first` grows:
+    start "cyclic-size", "import first\nconst size = sizeof(Outer)\necho \"size \", size\n", "size 8"
+    edit "cyclic-size", "second.nim", second, "  x*: int\n", "  x*: int\n  y*: int\n"
+    discard runCyc("cyclic-size")
+    expect output.endsWith("size 16"), "cyclic-size: expected 'size 16', got: " & output
+
+    # a member's plain import changes behind a re-exported generic:
+    start "cyclic-import", "import first\necho \"check \", check(3)\n", "check true"
+    edit "cyclic-import", "plain.nim", plain, "{.inline, requires: x > 0.}", "{.inline.}"
+    discard runCyc("cyclic-import")
+    expect output.endsWith("check true"), "cyclic-import: expected 'check true', got: " & output
+
+    # a member that `app` imports directly stops exporting a symbol:
+    start "cyclic-export", "import first, second\necho \"extra \", extra()\n", "extra 7"
+    edit "cyclic-export", "second.nim", second, "export plain.extra\n", ""
+    discard runCyc("cyclic-export", fails = true)
+    expect output.contains("undeclared identifier: 'extra'"),
+           "cyclic-export: expected an undeclared identifier, got: " & output
+
+    # an error in a member is reported until it is fixed:
+    start "cyclic-error", "import first\necho \"value \", value()\n", "value 2"
+    edit "cyclic-error", "second.nim", second, "start() + 1", "undeclared()"
+    discard runCyc("cyclic-error", fails = true)
+    discard runCyc("cyclic-error-again", fails = true)
+
+  # Phase 24: the exports of a module are part of its interface. `app` reaches
+  # `names` through `outer` and `facade`, and its nimsem node depends on the
+  # index of `outer` alone: an edit of only the `export` line of `facade` used
+  # to leave `app` as it was. The order in which the index lists the names must
+  # not depend on the other identifiers of the module, or a body-only edit
+  # would change the interface.
+  block:
+    inc phases
+    let root = absolutePath("nimcache" / "incremental-exports")
+    let cmd = absolutePath(nimony).quoteShell & " c -r --silentMake --report --nimcache:cache app.nim"
+    var output = ""
+    proc runExp(label, facade, expected: string): seq[ReportEntry] =
+      ## Builds with `facade` as the re-exporting module; the frontend's report.
+      let file = root / "facade.nim"
+      if not fileExists(file) or readFile(file) != facade: writeFile file, facade
+      output = execCmdEx(cmd, workingDir = root).output
+      expect expected in output,
+             label & ": expected '" & expected & "', got: " & output.strip
+      let r = parseNifmakeReports(output)
+      result = if r.len > 0: r[0] else: @[]
+
+    removeDir root
+    createDir root
+    var names = ""
+    var list: seq[string] = @[]
+    for i in 0..13:
+      list.add "name" & $i
+      names.add "proc name" & $i & "*(x: int): string = \"int" & $i & "\"\n"
+    writeFile root / "names.nim", names
+    writeFile root / "outer.nim", "import facade\nexport facade\n"
+    writeFile root / "other.nim", "proc name0*(x: float): string = \"float\"\n"
+    writeFile root / "app.nim", "import std/syncio\nimport outer, other\necho \"got \", name0(1)\n"
+    discard runExp("export-cold", "import names\nexport names except name0\n", "got float")
+    discard runExp("export-more", "import names\nexport names\n", "got int0")
+    let settled = runExp("export-settle", "import names\nexport names\n", "got int0")
+    expect reportField(settled, "total") == 0,
+           "export-settle: re-ran " & $reportField(settled, "total") & " commands"
+    writeFile root / "app.nim", "import std/syncio\nimport outer\necho \"got \", name0(1)\n"
+    discard runExp("export-all", "import names\nexport names\n", "got int0")
+    discard runExp("export-fewer", "import names\nexport names except name0\n",
+                   "undeclared identifier: 'name0'")
+
+    let exports = "import names\nexport " & list.join(", ") & "\n"
+    var locals = ""
+    for i in 0..8: locals.add "  let local" & $i & " = " & $i & "\n  discard local" & $i & "\n"
+    discard runExp("export-list", "proc body*(): int =\n  result = 1\n" & exports, "got int0")
+    let semmed = runExp("export-body", "proc body*(): int =\n" & locals & "  result = 1\n" & exports,
+                        "got int0")
+    expect reportField(semmed, "nimsem") == 1,
+           "export-body: nimsem ran " & $reportField(semmed, "nimsem") &
+           " times (expected 1: a body-only edit is no interface change)"
 
   let dt = epochTime() - t0
   if failures.len > 0:

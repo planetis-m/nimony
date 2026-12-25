@@ -1677,6 +1677,7 @@ proc semIdentImpl(c: var SemContext; dest: var TokenBuf; n: var Cursor; ident: S
                   flags: set[SemFlag]; nearestIsUnique: var bool): Sym =
   let mode =
     if AllowOverloads in flags: FindOverloads
+    elif AllowModuleSym in flags: FindQualifier
     else: InnerMost
   let insertPos = dest.len
   let info = n.endInfo

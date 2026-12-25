@@ -254,6 +254,9 @@ type
     selfModuleSym*: SymId
     instantiatedFrom*: seq[NifLineInfo]
     importTab*: OrderedTable[StrId, seq[SymId]] ## mapping of identifiers to modules containing the identifier
+    reexportedModules*: OrderedTable[StrId, seq[SymId]]
+      ## the modules that imported modules re-export, by name. An `import` in
+      ## this module declares its module's name in the toplevel scope instead.
     globals*, locals*: Table[string, int]
     fieldCounts*: Table[string, int]
       ## Per-name field counts for the object type currently being declared.
@@ -408,7 +411,7 @@ type
       ## call. `semmain.initProcSections` asks that when the module is checked
       ## and not `semLocal` at the declaration: a hook can be registered after
       ## the global, by a template that expands to it.
-    deferredCyclicImports*: seq[(string, SymId)] # (module suffix, module sym) for cyclic imports to resolve after phase1
+    deferredCyclicImports*: seq[(string, SymId, ImportFilter)] # (module suffix, module sym, filter) for cyclic imports to resolve after phase1
     cycleGroup*: HashSet[string]
       ## Module suffixes of this `{.cyclic.}` group, including this module.
       ## Any import of a member is deferred like an explicit `{.cyclic.}`
