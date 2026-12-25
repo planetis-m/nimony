@@ -55,3 +55,28 @@ proc bigSelf(x: sink V; i: int): int {.noinline.} =
 
 echo bigCall(V(a: 1, b: 2, c: 3))
 assert bigSelf(V(a: 1, b: 2, c: 3), 1) == 453
+
+# its address is taken: the callee might see it, so the result is copied in after the call
+proc mkSum(a, b, c: int): V {.noinline.} = V(a: a, b: b, c: a + b + c)
+proc rotPtr(p: ptr V): V {.noinline.} = V(a: p.b, b: p.c, c: p.a)
+proc addrCall(x: sink V): int {.noinline.} =
+  let p = addr x
+  x = mkV(6)
+  result = p[].a
+proc addrSecond(i: int; x: sink V): int {.noinline.} =
+  let p = addr x
+  x = mkSum(i, i + 1, i + 2)
+  result = (p[].a * 10 + p[].b) * 100 + p[].c
+proc addrBranch(x: sink V; b: bool): int {.noinline.} =
+  let p = addr x
+  if b: x = mkV(8)
+  result = p[].a
+proc addrRead(x: sink V): int {.noinline.} =
+  let p = addr x
+  x = rotPtr(p)
+  result = (p[].a * 10 + p[].b) * 10 + p[].c
+
+assert addrCall(mkV(4)) == 6
+assert addrSecond(3, mkV(1)) == 3412
+assert addrBranch(mkV(1), true) == 8 and addrBranch(mkV(1), false) == 1
+assert addrRead(mkV(1)) == 231
