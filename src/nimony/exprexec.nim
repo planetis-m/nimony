@@ -986,6 +986,7 @@ proc executeExpr*(s: var SemContext; expr: Cursor; expectedType: TypeCursor;
             c.dest.copyIntoKind CallS, info:
               c.dest.addSymUse pool.symId("raised.0." & writeNifModuleSuffix), info
 
+  genStringCall(c, "writeNifRaw", EvalFinished)
   c.dest.copyIntoKind CallS, info:
     c.dest.addSymUse pool.symId("teardown.0." & writeNifModuleSuffix), info
 

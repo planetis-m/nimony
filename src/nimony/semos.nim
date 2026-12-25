@@ -6,7 +6,7 @@
 
 ## Path handling and `exec` like features as `sem.nim` needs it.
 
-from std / strutils import multiReplace, startsWith, split, strip
+from std / strutils import multiReplace, startsWith, endsWith, split, strip
 from std / algorithm import sort
 import std / [tables, sets, os, envvars, syncio, formatfloat, assertions, dirs, paths, times]
 from std / osproc import execCmdEx, startProcess, waitForExit, close,
@@ -1052,6 +1052,9 @@ proc execPlugin(pluginExe, inputFile, outputFile, inputFileB: string) =
   if inputFileB.len > 0:
     cmd &= " "
     cmd &= quoteShell(inputFileB)
+  # A plugin can `quit 0` without a result: the one of an earlier run must not
+  # pass for it.
+  vfsRemove outputFile
   exec cmd
 
 proc runPlugin*(c: var SemContext; dest: var TokenBuf; info: NifLineInfo;
@@ -1168,6 +1171,9 @@ proc recordProgramFiles(c: var SemContext; depFile: string) =
 
 const
   writeNifModuleSuffix* = "wriwhv7qv"
+  EvalFinished* = "\n(.finished)"
+    ## The program of an evaluation writes this after its result. `quit 0` ends
+    ## the program without it, possibly with a part of the result written.
 
 func evalCacheDir*(c: SemContext): string =
   ## The nimcache of the builds that compile-time evaluation in this module
@@ -1199,6 +1205,7 @@ proc runEval*(c: var SemContext; dest: var TokenBuf; srcName: string; src: Token
   let isStd = c.g.config.stdcachePath.len > 0 and
               c.g.config.nifcachePath == c.g.config.stdcachePath
   let progfile = evalCache / srcName.addFileExt(".p.nif")
+  let outfile = evalCache / srcName.addFileExt(".out.nif")
   try:
     createDir(path(evalCache))
     # The program is the input of its build's nimsem node, and that node
@@ -1248,20 +1255,25 @@ proc runEval*(c: var SemContext; dest: var TokenBuf; srcName: string; src: Token
       evalArgs.add "--native"
     let exeName = hostExeName(splitFile(progfile).name)
     let sources = evalCache / srcName & ".sources.nif"
+    # The program can end before it opens the file: what an earlier build's
+    # evaluation wrote must not pass for its result.
+    vfsRemove outfile
     let (output, exitCode) = runProgram(progfile, evalCache,
                                         (if isStd: evalCache else: ""),
                                         c.g.config.stdcacheRoot, usedModules,
                                         evalArgs, nativeEval, exeName, sources, sourceDir)
     # a failed evaluation too: `compiles` turns it into a value
     if fileExists(sources): recordProgramFiles c, sources
-    if exitCode != 0:
-      # `execCmdEx` ends every line it read with a newline, the last one too
-      result = output.strip(leading = false)
-    else:
-      let outfile = evalCache / srcName.addFileExt(".out.nif")
-      var r = rd.open(outfile)
+    let value = if exitCode == 0 and fileExists(outfile): readFile(outfile) else: ""
+    if value.endsWith(EvalFinished):
+      var r = rd.openFromBuffer(value, extractModuleSuffix(outfile))
       parse(r, dest)
       rd.close(r)
       result = ""  # success: caller interprets "" as no error
+    else:
+      # `execCmdEx` ends every line it read with a newline, the last one too
+      result = output.strip(leading = false)
+      if result.len == 0:
+        result = "the evaluation ended the program with exit code " & $exitCode
   except:
     result = "I/O error while evaluating " & srcName
