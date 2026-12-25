@@ -12,7 +12,7 @@ import std/[syncio, os, osproc, tables, hashes, assertions, strutils]
 import std/[dirs, paths]
 include ".." / lib / compat2
 
-import ".." / lib / [nifpools, bitabs, nifindexes, symparser]
+import ".." / lib / [nifpools, bitabs, nifindexes, symparser, vfs]
 import ".." / lib / [nifreader, nifchecksums]
 from ".." / lib / nifcoreparse import parse
 import ".." / models / [tags]
@@ -433,6 +433,9 @@ proc runMacroPlugin*(exePath, workCache, caller: string; dest: var TokenBuf;
   let stem = macroFileStem(macroSym) & "." & caller
   let inputPath = workCache / stem & ".in.nif"
   let outputPath = workCache / stem & ".out.nif"
+  # A macro can `quit 0` without a result: the one of an earlier call must not
+  # pass for it.
+  vfsRemove outputPath
   try:
     writeFile(inputPath, toString(args))
   except:
@@ -449,7 +452,7 @@ proc runMacroPlugin*(exePath, workCache, caller: string; dest: var TokenBuf;
   except:
     echo "Macro plugin: failed to invoke ", cmd
     return false
-  if exitCode != 0:
+  if exitCode != 0 or not fileExists(outputPath):
     echo "Macro plugin execution failed:"
     echo output
     return false
