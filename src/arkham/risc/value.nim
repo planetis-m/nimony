@@ -1202,11 +1202,12 @@ proc aggrArgTemp(g: var CodeGen; a: Cursor): SymId =
   g.genStore(a, namedStackLoc(result, g.exprSlot(a)))
 
 proc aggrArgAddr*(g: var CodeGen; a: Cursor; dst: Reg) =
-  ## Put the ADDRESS of an aggregate call-argument SOURCE into `dst` (a usable scratch
-  ## register). Mirrors the register-marshalling source dispatch — a symbol local/global,
-  ## a by-ref param pointer already in a register, or an lvalue — but yields an address,
-  ## which the stack-passed path reads through. Any other source has none until
-  ## `aggrArgTemp` built it.
+  ## Put the ADDRESS of a by-value aggregate call-argument SOURCE into `dst` (a usable
+  ## scratch register). Mirrors the register-marshalling source dispatch — a symbol
+  ## local/global, a param that arrived on the stack (its home is a pointer to the
+  ## incoming bytes), or an lvalue — but yields an address, which the stack-passed path
+  ## reads through. Any other source has none until `aggrArgTemp` built it, and an
+  ## argument passed by reference is always such a temp.
   if isMemLeaf(a):
     g.emitLvalue(a)
     g.aggrAddrInto(a, dst, addrSlot(), doBind = false)
@@ -1218,8 +1219,8 @@ proc aggrArgAddr*(g: var CodeGen; a: Cursor; dst: Reg) =
     else:
       let home = a.symId
       let hl = g.plan.locationOfSym(home, cursorToPosition(g.buf[], a))
-      if hl.kind == InReg: g.movReg(dst, hl.r)          # by-ref param: pointer already in a reg
-      elif hl.kind == StackPtr: g.emScalarLoad(dst, hl.ptrName)   # its slot holds the pointer
+      if hl.kind == InReg: g.movReg(dst, hl.r)          # stack-passed param: &incoming is in a reg
+      elif hl.kind == StackPtr: g.emScalarLoad(dst, hl.ptrName)   # … or in a slot
       elif hl.kind == InRegPair:
         # A ≤16B by-value aggregate the allocator kept in a GPR PAIR — it has no
         # address at all, so there is nothing to `lea`. Give it one: a slot of its own,
@@ -4196,7 +4197,7 @@ proc emitCall*(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = false;
   # reads its register — the common case, in source order, and how a computed
   # scalar is built straight in its register. A source that sits in ANOTHER
   # argument's register (a parameter still in its incoming register, a pair home,
-  # a by-reference pointer) is just a move whose read the resolver orders — or,
+  # a pointer to a stack-passed object) is just a move whose read the resolver orders — or,
   # in a cycle, redirects through a copy.
   #
   # A source must SURVIVE phase 1. No RISC instruction pins an argument register
@@ -4565,6 +4566,7 @@ proc emitCall*(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = false;
           if a.kind != Symbol: home = g.aggrArgTemp(a)
           let hh = g.plan.homeOfSym(home)
           case hh.kind
+          # A param that arrived on the stack: its home is a pointer to those bytes.
           of InReg: fromPtr(regLoc(hh.r, addrSlot()))
           of StackPtr: fromPtr(namedStackLoc(hh.ptrName, addrSlot()))
           of InRegPair:
