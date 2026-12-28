@@ -55,7 +55,6 @@ import ".." / ".." / "lib" / nifcoreparse   # re-exports nifcore
 import ".." / ".." / "lib" / nifcdecl        # stmtKind/twoWayParts/hasArm
 import ".." / ".." / "models" / tags          # tag ids for synthesis
 import ".." / nifmodules                      # MainModule
-import ".." / ".." / "lib" / lengsmry
 import cse                                    # SummaryResolver, FunctionSummaryTable
 
 type

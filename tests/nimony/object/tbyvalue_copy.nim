@@ -23,6 +23,11 @@ proc writesPointee(x: Vec3; p: ptr Vec3): int {.noinline.} =
   p.a = 5
   result = x.a
 
+# Windows passes a pointer in its C convention
+proc writesPointeeC(x: Vec3; p: ptr Vec3): int {.cdecl, noinline.} =
+  p.a = 5
+  result = x.a
+
 proc onStack(a, b, c, d, e, f, h, i: int; x: Vec3; p: ptr Vec3): int {.noinline.} =
   p.a = 5
   result = x.a + a + i
@@ -33,6 +38,14 @@ proc writesBlock(x: Block; p: ptr Block; i: int): int {.noinline.} =
 
 proc writesParam(x: sink Vec3): int {.noinline.} =
   x.a = x.a + 10
+  result = x.a
+
+type Holder = object
+  p: ptr Vec3
+
+proc writesViaLocal(x: Vec3; h: Holder): int {.cdecl, noinline.} =
+  let q = h.p
+  q.a = 5
   result = x.a
 
 proc viaIndirect(f: proc (x: Vec3): int {.nimcall.}): int {.noinline.} =
@@ -55,6 +68,17 @@ proc main() =
   {.cast(assumeSync).}:
     gb.a[3] = 1
     echo "bycopy ", writesBlock(gb, addr gb, 3), " ", gb.a[3]
+
+  var c = Vec3(a: 1, b: 2, c: 3)
+  echo "cdecl ", writesPointeeC(c, addr c), " ", c.a
+
+  var r = Vec3(a: 1, b: 2, c: 3)
+  echo "local pointer ", writesViaLocal(r, Holder(p: addr r)), " ", r.a
+
+  # `add` moves the buffer that its argument is in
+  var s = @[Vec3(a: 1, b: 2, c: 3)]
+  s.add s[0]
+  echo "element ", s[1].a, " ", s[1].b, " ", s[1].c
 
   let kept = Vec3(a: 1, b: 2, c: 3)
   echo "sink ", writesParam(kept), " ", kept.a

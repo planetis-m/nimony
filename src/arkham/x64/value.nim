@@ -471,20 +471,27 @@ proc genAggrInPlace*(g: var CodeGen; c: Cursor; p: Reg)
 proc genZeroFill*(g: var CodeGen; p: Reg; total: int)
 proc binMemLval(g: var CodeGen; op: X64Inst; dest: Reg; c: Cursor)
 
-proc aggrArgSource(g: var CodeGen; a: Cursor; tcur: Cursor; tn: SymId; copy: bool):
-                  (SymId, Reg, bool) =
-  ## Reach the bytes of a NON-LVALUE aggregate call argument `a` of nominal type `tn`,
-  ## and describe where they are as `(home, ptrReg, isTvar)`: a named stack slot
-  ## (`home`), a pointer already in a register (`ptrReg` — a >16B by-ref param), or a
+proc aggrArgTemp(g: var CodeGen; a: Cursor; tcur: Cursor): SymId =
+  ## A stack slot of the caller's own holding the value of the aggregate argument `a`
+  ## of nominal type `tcur`.
+  result = g.lengSym(synth("aggtmp") & $cursorToPosition(g.buf[], a) & ".0")
+  g.emTypedStackVar(result, tcur)
+  g.varType[result] = tcur.symId
+  g.genStore(a, namedStackLoc(result, g.exprSlot(a)))
+
+proc aggrArgSource(g: var CodeGen; a: Cursor; tcur: Cursor): (SymId, Reg, bool) =
+  ## Reach the bytes of a NON-LVALUE aggregate call argument `a` of nominal type `tcur`
+  ## that is passed by value, and describe where they are as `(home, ptrReg, isTvar)`: a
+  ## named stack slot (`home`), a pointer already in a register (`ptrReg` — a
+  ## pointer-homed param), or a
   ## module-level symbol read through its address (both empty/`NoReg`; `isTvar` picks
   ## FS-relative over RIP-relative). An `(oconstr …)`/`(aconstr …)` is BUILT here into a
-  ## synthetic slot and reported as that `home`, and with `copy` so is any other `a`
-  ## (see `byRefArgNeedsCopy`). Shared by the register-passed and the
+  ## synthetic slot and reported as that `home`. Shared by the register-passed and the
   ## stack-passed marshalling in `emitCallInner` — only the destination differs.
   var home = NoSymId
   var ptrReg = NoReg
   var isTvar = false
-  if a.kind == Symbol and not copy:
+  if a.kind == Symbol:
     let sloc = g.plan.locationOfSym(a.symId, cursorToPosition(g.buf[], a))
     if sloc.kind in {NamedStack, StackPtr}:
       # By NAME either way: the readers (`transferAggrWords`, `aggrSrcEnd`,
@@ -494,7 +501,7 @@ proc aggrArgSource(g: var CodeGen; a: Cursor; tcur: Cursor; tn: SymId; copy: boo
     elif sloc.kind == InRegPair:
       home = a.symId                           # structToRegs reads the pair from the name
     elif sloc.kind == InReg:
-      ptrReg = sloc.r                             # a >16B by-ref param: its pointer is already in a reg
+      ptrReg = sloc.r                             # its pointer is already in a reg
     elif g.lookupSym(a.symId).cat == scGlobal:
       discard                                     # a global: read through &global (home == "")
     elif g.lookupSym(a.symId).cat == scTvar:
@@ -502,12 +509,8 @@ proc aggrArgSource(g: var CodeGen; a: Cursor; tcur: Cursor; tn: SymId; copy: boo
     else:
       raiseAssert "arkham x64: aggregate symbol arg neither local nor global: " & g.spelling(a.symId) &
         " (locKind=" & $sloc.kind & ")"
-  else:                                           # oconstr/aconstr/copy: build into a temp
-    let pos = cursorToPosition(g.buf[], a)
-    home = g.lengSym(synth("aggtmp") & $pos & ".0")
-    g.emTypedStackVar(home, tcur)
-    g.varType[home] = tn
-    g.genStore(a, namedStackLoc(home, g.exprSlot(a)))
+  else:                                           # oconstr/aconstr: build into a temp
+    home = g.aggrArgTemp(a, tcur)
   (home, ptrReg, isTvar)
 
 proc binFold(g: var CodeGen; op: X64Inst; dest: Reg; loc: Location; opCur: Cursor) =
@@ -4196,9 +4199,7 @@ type
     msPtrWord      ## word `idx` of the aggregate the register `r` points to
     msSlotPtrWord  ## word `idx` of the aggregate the slot `loc` holds a pointer to
     msGlobalWord   ## word `idx` of the global (or thread-local) `name`
-    msHomeAddr     ## `&name`, a stack home (a `StackPtr` home: the pointer it holds)
-    msGlobalAddr   ## `&name`, a module-level global
-    msTvarAddr     ## `&name`, a thread-local
+    msHomeAddr     ## `&name`, a named stack slot
     msFloatBits    ## the bit pattern of the double in the float park `loc` (a Win64
                    ## variadic double in a register position, `ParamPlace.floatBits`)
   ArgMove = object
@@ -4544,8 +4545,6 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
         g.loadWord(dst, s, m.idx, m.bytes)
         g.giveBack s
       of msHomeAddr: g.emAggrHomeAddr(dst, m.name)
-      of msGlobalAddr: g.emGlobalAddr(dst, m.name)
-      of msTvarAddr: g.emTvarAddr(dst, m.name)
       of msFloatBits:
         var f = m.loc.f
         if m.loc.kind != InFReg:
@@ -4736,14 +4735,14 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
         template fromPtr(p: Location) =
           ## Every word through the pointer at `p` (a register or a slot).
           for m in ms.mitems:
-            if pl.byRef:
-              if p.kind == InReg: (m.kind = msReg; m.r = p.r; m.reads = {p.r})
-              else: (m.kind = msLoc; m.loc = p)
-            elif p.kind == InReg: (m.kind = msPtrWord; m.r = p.r; m.reads = {p.r})
+            if p.kind == InReg: (m.kind = msPtrWord; m.r = p.r; m.reads = {p.r})
             else: (m.kind = msSlotPtrWord; m.loc = p)
-        let copy = pl.byRef and g.byRefArgNeedsCopy(a, tgt, j)
         var staged = NoReg
-        if not copy and a.kind == TagLit and a.exprKind in {DotC, DerefC, AtC, PatC}:
+        if pl.byRef:
+          # The pointer the ABI passes is to a copy the caller makes.
+          ms[0].kind = msHomeAddr
+          ms[0].name = g.aggrArgTemp(a, tcur)
+        elif a.kind == TagLit and a.exprKind in {DotC, DerefC, AtC, PatC}:
           # The address is the computed part. When every word goes now it needs
           # a register only for the moves that follow at once; else a park.
           g.emitLvalue(a)
@@ -4767,34 +4766,22 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
         else:
           # In memory already, or BUILT into memory here (a constructor into its
           # synthetic slot) — which is what phase 1 exists for.
-          let (home, ptrReg, isTvar) = g.aggrArgSource(a, tcur, tn, copy)
-          let hl = (if home != NoSymId and a.kind == Symbol and not copy:
+          let (home, ptrReg, isTvar) = g.aggrArgSource(a, tcur)
+          let hl = (if home != NoSymId and a.kind == Symbol:
                       g.plan.locationOfSym(home, cursorToPosition(g.buf[], a))
                     else: noLoc)
           if ptrReg != NoReg:
             fromPtr(regLoc(ptrReg, AddrSlot))
           elif hl.kind == StackPtr:
             fromPtr(namedStackLoc(hl.ptrName, AddrSlot))
-          elif hl.kind == InRegPair and not pl.byRef:
+          elif hl.kind == InRegPair:
             for m in ms.mitems:
               m.kind = msReg; m.r = pairWord(hl, m.idx); m.reads = {m.r}
           else:
-            var name = home
-            if hl.kind == InRegPair:
-              # Passed by reference, so it needs an address: a slot of its own.
-              name = g.lengSym(synth("pairaddr") & $cursorToPosition(g.buf[], a) & ".0")
-              g.emTypedStackVar(name, tcur)
-              for k in 0 ..< aggrWordCount(g.prog, tn):
-                g.ab.tree MovX64: (g.emWordAtSlot(name, k * 8); g.emReg pairWord(hl, k))
-            elif home == NoSymId:
-              name = a.symId
             for m in ms.mitems:
-              m.name = name; m.isTvar = isTvar
-              m.kind =
-                if home != NoSymId or hl.kind == InRegPair:
-                  (if pl.byRef: msHomeAddr else: msSlotWord)
-                elif pl.byRef: (if isTvar: msTvarAddr else: msGlobalAddr)
-                else: msGlobalWord
+              m.name = (if home != NoSymId: home else: a.symId)
+              m.isTvar = isTvar
+              m.kind = (if home != NoSymId: msSlotWord else: msGlobalWord)
         if pl.onStack:
           g.storeOutgoing(ms)
         elif now:
