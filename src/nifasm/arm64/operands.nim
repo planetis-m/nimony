@@ -721,7 +721,9 @@ proc parseDestA64*(n: var Cursor; ctx: var GenContext): OperandA64 =
     result.typ =
       if paramPtr.typ.kind in {TypeKind.ObjectT, TypeKind.ArrayT, TypeKind.UnionT}: Type(kind: RegisterT, regBits: 64)
       else: paramPtr.typ
-  elif n.kind == TagLit and (n.tag == MemTagId or n.tag == DotTagId or n.tag == AtTagId):
+  elif n.kind == TagLit and (n.tag == MemTagId or n.tag == DotTagId or n.tag == AtTagId or
+                             n.tag == CastTagId):
+    # `(cast T (mem …))` as a DESTINATION retypes, and so sizes, the store.
     let op = parseOperandA64(n, ctx)
     if op.kind != okMem:
       error("Expected memory destination", n)

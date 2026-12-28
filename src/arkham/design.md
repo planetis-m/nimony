@@ -608,12 +608,9 @@ expression evaluator:
   the emit-time staging pool dry once optimization filled the volatiles with call-free
   locals. The tier is picked by `aggrSrcEnd`/`aggrDstEnd` and carried in `AggrEnd`.
 
-  **The `risc/` backend does not do this yet.** Its `copyAggr` takes two `Reg`s, so a named
-  slot end is always lea'd into a bridge first — the untiered shape x86-64 used to
-  have. nifasm accepts `(mem name off)` on both Arm targets now, so what is missing is
-  the arkham half: port `AggrEnd`/`slotEnd`/`regEnd` across. Unlike the x86-64 spelling
-  change that unblocked it, that one CHANGES the emitted code, so it wants its own
-  measurement rather than a byte-identity gate.
+  The `risc/` backend addresses a named DESTINATION this way, and the source of
+  `flatCopyToPtr`. A named source of `genAggrCopyStore` is still lea'd into a register
+  first.
 
 - **Aggregate results.** A ≤16-byte aggregate is returned by value in the result
   registers (x0:x1 / rax:rdx); a larger one is returned through a hidden pointer

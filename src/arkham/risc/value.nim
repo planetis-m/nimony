@@ -408,7 +408,8 @@ proc prematLval*(g: var CodeGen; c: Cursor) =
       # The caller ordered this AFTER the index, so nothing between this point and the
       # consuming `(mem …)` tree can clobber a volatile — any register with no live
       # binding will do, and taking one leaves both bridges for the operand reloads
-      # that have no other answer. A bridge only if even that finds nothing.
+      # that have no other answer. If even that finds nothing, the register the
+      # caller is about to overwrite (`lateBaseSpare`), and a bridge last.
       # `freeLvalTemps` drops it with the rest of the lvalue's temps either way
       # (`dropBridge` is `unbindTemp`, which also clears the reserve flag).
       var s = g.pickUnboundReg()
@@ -417,22 +418,21 @@ proc prematLval*(g: var CodeGen; c: Cursor) =
         g.pickedRegs.incl s
         g.bindTemp(s, ScalarSlot)
       else:
-        s = g.tryTakeBridge()
-        if s == NoReg and g.lateBaseSpare != NoReg:
-          # Nothing free and both bridges are staging. The caller named one register
-          # it is about to OVERWRITE anyway — `place`'s load destination, which it
-          # only offers after proving this address does not read it. `&g` goes there
-          # and the load consuming it reads `[s + idx]` back into `s`. Without this
-          # the shape `x op globalArray[i]` has no third register to stand in and the
-          # compilation stops outright; a set literal's membership test is exactly
-          # that shape, and inlining puts one inside an enclosing binary operator.
+        if g.lateBaseSpare != NoReg:
+          # The caller named one register it is about to OVERWRITE anyway — `place`'s
+          # load destination or the target of a `lea` — which it only offers after
+          # proving this address does not read it. `&g` goes there and the consuming
+          # instruction reads `[s + idx]` back into `s`. It comes before a bridge
+          # because it costs nothing, and the caller may be holding the bridges: the
+          # shape `x op globalArray[i]` has no third register, nor has a copy from
+          # `globalArray[i]` whose stride needs a scratch of its own.
           #
           # BORROWED, not taken: the register stays the caller's, so the matching
           # `unbindLvalTemps` must not release it (it is still holding the loaded
           # value the caller is about to consume).
           s = g.lateBaseSpare
           borrowed = true
-        elif s == NoReg:
+        else:
           s = g.takeBridge()                              # asserts: genuinely nothing left
       g.emGlobalAddr(s, c.symId)
       let gpos = g.posOf(c)
@@ -1729,9 +1729,9 @@ proc aggrAddrLoc*(g: var CodeGen; loc: Location; dest: Reg) =
 
 proc genAggrCopyStore*(g: var CodeGen; rhs: Cursor; dst: Location; size: int;
                        srcSlot = NoSymId) =
-  ## THE whole-aggregate copy `dst = rhs`: reduce BOTH sides to an address in a register
-  ## (`aggrAddrLoc`/`aggrAddrInto`), then `copyAggr`. The allocator reserved
-  ## `[dstAddr, srcAddr]`; the per-field transfer register is a staging bridge (x14/x15),
+  ## THE whole-aggregate copy `dst = rhs`: reduce the source, and a destination that is
+  ## not a named stack slot, to an address in a register (`aggrAddrLoc`/`aggrAddrInto`),
+  ## then `copyAggr`. The per-field transfer register is a staging bridge (x14/x15),
   ## taken here — both addresses are already in `a[0]`/`a[1]`, so a bridge is free — sparing
   ## a pool GPR so the copy fits under high register pressure.
   ## `srcSlot`: copy out of that named stack slot instead of `rhs` (the
@@ -1790,12 +1790,15 @@ proc genAggrCopyStore*(g: var CodeGen; rhs: Cursor; dst: Location; size: int;
           g.emReg pairWord(srcPair, i)
       g.dropBridge addrR
     return
-  var a0, a1: Reg
+  var a0 = NoReg
+  var a1: Reg
   var h0 = dontCare
   var h1 = dontCare
   var b0 = NoReg
   var b1 = NoReg
-  block:
+  # A named slot is addressed as `(mem name off)` and costs no register (`AggrEnd`).
+  let dstNamed = dst.kind == NamedStack
+  if not dstNamed:
     var r = g.pickTempReg()
     if r == NoReg: r = g.pickHeldReg()
     # Before a bridge: any register with no LIVE binding (`pickUnboundReg`). The copy
@@ -1806,10 +1809,10 @@ proc genAggrCopyStore*(g: var CodeGen; rhs: Cursor; dst: Location; size: int;
       g.pickedRegs.incl r; h0 = regLoc(r, ScalarSlot, isTemp = true); a0 = r
     else:
       b0 = g.takeBridge(); a0 = b0
-  if dst.kind == Mem:
-    g.emitLvalue(dst.cur)                  # pick the dst lvalue's embedded values
-  g.bindTemp(a0, ScalarSlot); g.aggrAddrLoc(dst, a0)             # &dst
-  if dst.kind == Mem: g.freeLvalTemps(dst.cur)
+    if dst.kind == Mem:
+      g.emitLvalue(dst.cur)                  # pick the dst lvalue's embedded values
+    g.bindTemp(a0, ScalarSlot); g.aggrAddrLoc(dst, a0)             # &dst
+    if dst.kind == Mem: g.freeLvalTemps(dst.cur)
   # The SOURCE register is reserved only NOW, after `&dst` is in `a0`. Reserving
   # both up front used to hand the two bridges out before either address was
   # materialized — and materializing a `Mem` destination whose base or index is
@@ -1837,9 +1840,10 @@ proc genAggrCopyStore*(g: var CodeGen; rhs: Cursor; dst: Location; size: int;
     tmp = g.takeProduceBridge(addrSlot())   # both staging bridges gone: r8/x16 serves
   else:
     tmp = g.takeBridge(addrSlot())
-  g.copyAggr(a0, a1, size, tmp)
+  g.copyAggr((if dstNamed: slotEnd(dst.name) else: regEnd(a0)), regEnd(a1), size, tmp)
   g.dropBridge tmp                   # unbind (uniform for a bridge or x16)
-  g.unbindTemp(a1); g.unbindTemp(a0)
+  g.unbindTemp(a1)
+  if not dstNamed: g.unbindTemp(a0)
   g.freeVal(h1); g.freeVal(h0)
 
 proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
