@@ -1254,9 +1254,10 @@ proc marshalStackAggrArg(g: var CodeGen; a: Cursor; paramNm: SymId) =
   ## Write an aggregate call argument that did NOT fit the integer arg registers to its
   ## outgoing stack slot(s) `(mem (sp) (arg paramNm [k]))`. The fixed frame keeps SP
   ## constant, so the source is read and the slots written at stable offsets — no
-  ## held-scratch survivors across a `sub sp`. A >16B aggregate passes ONE pointer word;
-  ## a ≤16B by-value one passes its eightbytes (a FULL eightbyte as a raw `(u 64)` word,
-  ## a trailing PARTIAL eightbyte through `loadAggrTail` — exact bytes, no over-read).
+  ## held-scratch survivors across a `sub sp`. A >16B aggregate passes ONE word, the
+  ## pointer to a copy made here; a ≤16B by-value one passes its eightbytes (a FULL
+  ## eightbyte as a raw `(u 64)` word, a trailing PARTIAL eightbyte through
+  ## `loadAggrTail` — exact bytes, no over-read).
   ##
   ## Both staging bridges are live here (the source address and the word carrier), so
   ## the one tail shape that would need a third scratch — a 3/5/6/7-byte aggregate,
@@ -1270,10 +1271,10 @@ proc marshalStackAggrArg(g: var CodeGen; a: Cursor; paramNm: SymId) =
   let sz = aggrByteSize(g.prog, tn)
   let byRef = sz > g.md.aggrByRefThreshold
   # No bridge is held while the source is computed: its own steps may need them all
-  # (RV32 has two). A source without an address is built first, and the address of an
-  # lvalue goes to a pool register if there is one.
-  let isLval = isMemLeaf(a)
-  let tmp = if isLval or a.kind == Symbol: NoSymId else: g.aggrArgTemp(a)
+  # (RV32 has two). The caller's copy (`byRef`) and a source without an address are
+  # built first, and the address of an lvalue goes to a pool register if there is one.
+  let isLval = isMemLeaf(a) and not byRef
+  let tmp = if byRef or not (isLval or a.kind == Symbol): g.aggrArgTemp(a) else: NoSymId
   var src = if isLval: g.pickTempReg() else: NoReg
   let pooled = src != NoReg
   if pooled:
@@ -1284,7 +1285,7 @@ proc marshalStackAggrArg(g: var CodeGen; a: Cursor; paramNm: SymId) =
   if tmp != NoSymId:
     g.ab.tree LeaA64: (g.emReg src; g.ab.sym tmp)
   else:
-    g.aggrArgAddr(a, src)                               # &source (by-value) / the pointer (by-ref)
+    g.aggrArgAddr(a, src)
   if byRef:
     g.ab.tree MovA64:
       g.ab.tree MemX: (g.emReg SP; g.ab.tree ArgX: g.ab.sym paramNm)
@@ -3704,9 +3705,7 @@ type
     msSlotPtrWord  ## word `idx` of the aggregate the slot `loc` holds a pointer to
     msHomeWord     ## word `idx` of the aggregate in the stack home `name`
     msGlobalWord   ## word `idx` of the global (or thread-local) `name`
-    msHomeAddr     ## `&name`, a stack home
-    msGlobalAddr   ## `&name`, a module-level global
-    msTvarAddr     ## `&name`, a thread-local
+    msHomeAddr     ## `&name`, a named stack slot
     msWideTrunc    ## the low word of the 64-bit value in slot `name`
     msWideWord     ## word `idx` of the 64-bit value in slot `name`
   ArgMove = object
@@ -4320,8 +4319,6 @@ proc emitCall*(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = false;
           g.dropBridge b
         of msHomeAddr:
           g.ab.tree LeaA64: (g.emReg dst; g.ab.sym m.name)
-        of msGlobalAddr: g.emGlobalAddr(dst, m.name)
-        of msTvarAddr: g.genTlvAddr(m.name, dst)
         of msWideTrunc: g.wideArgTruncated(m.name, dst)
         of msWideWord: g.wideLoad(dst, slotWide(m.name), m.idx)
     proc emitMove(g: var CodeGen; m: ArgMove) {.closure.} =
@@ -4537,12 +4534,13 @@ proc emitCall*(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = false;
         template fromPtr(p: Location) =
           ## Every word through the pointer at `p` (a register or a slot).
           for m in ms.mitems:
-            if pl.byRef:
-              if p.kind == InReg: (m.kind = msReg; m.r = p.r; m.reads = {p.r})
-              else: (m.kind = msLoc; m.loc = p)
-            elif p.kind == InReg: (m.kind = msPtrWord; m.r = p.r; m.reads = {p.r})
+            if p.kind == InReg: (m.kind = msPtrWord; m.r = p.r; m.reads = {p.r})
             else: (m.kind = msSlotPtrWord; m.loc = p)
-        if a.kind == TagLit and a.exprKind in {DotC, DerefC, AtC, PatC}:
+        if pl.byRef:
+          # The pointer the ABI passes is to a copy the caller makes.
+          ms[0].kind = msHomeAddr
+          ms[0].name = g.aggrArgTemp(a)
+        elif a.kind == TagLit and a.exprKind in {DotC, DerefC, AtC, PatC}:
           # The address is the computed part: into a park, words read through it.
           g.emitLvalue(a)
           let p = g.park(addrSlot())
@@ -4559,31 +4557,23 @@ proc emitCall*(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = false;
           let isTvar = g.lookupSym(aSym).cat == scTvar
           for m in ms.mitems:
             m.name = aSym; m.isTvar = isTvar
-            m.kind =
-              if not pl.byRef: msGlobalWord
-              elif isTvar: msTvarAddr
-              else: msGlobalAddr
+            m.kind = msGlobalWord
         else:
           # In memory already, or BUILT into memory here (a constructor into its
           # synthetic slot) — which is what phase 1 exists for.
           var home = aSym
-          if a.kind != Symbol:
-            home = g.lengSym(synth("aggtmp") & $g.posOf(a) & ".0")
-            g.emTypedStackVar(home, tcur)
-            g.varType[home] = tn
-            g.genStore(a, namedStackLoc(home, callArgSlots[j]))
+          if a.kind != Symbol: home = g.aggrArgTemp(a)
           let hh = g.plan.homeOfSym(home)
           case hh.kind
           of InReg: fromPtr(regLoc(hh.r, addrSlot()))
           of StackPtr: fromPtr(namedStackLoc(hh.ptrName, addrSlot()))
           of InRegPair:
-            assert not pl.byRef, "arkham risc: a pair-homed aggregate passed by reference"
             for m in ms.mitems:
               m.kind = msReg; m.r = pairWord(hh, m.idx); m.reads = {m.r}
           else:
             for m in ms.mitems:
               m.name = home
-              m.kind = (if pl.byRef: msHomeAddr else: msHomeWord)
+              m.kind = msHomeWord
         if now: g.resolve(ms)
         else: g.deferMoves(j, ms)
       elif pl.isFloat:

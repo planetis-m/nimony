@@ -237,6 +237,9 @@ const
     # A `sink` parameter overwritten by a constructor or a call result: arkham had
     # no store into a two-register home (and, on arm64, through a pointer home).
     "tests/nimony/object/tsink_reassign",
+    # An object passed through a pointer is a copy: the callee must not see a later
+    # write to the variable, nor the caller a write to the `sink` parameter.
+    "tests/nimony/object/tbyvalue_copy",
     # Portable intrinsics: `(instr …)` lowers to the target's own instruction —
     # x86-64 `bsf`, AArch64 `rbit`+`clz` — so this is the one test whose point is
     # that the C and native backends agree on results they reach by different
