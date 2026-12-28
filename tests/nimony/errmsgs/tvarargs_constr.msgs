@@ -1,0 +1,3 @@
+tests/nimony/errmsgs/tvarargs_constr.nim(2, 18) Trace: instantiation from here
+tests/nimony/errmsgs/tvarargs_constr.nim(2, 19) Error: type mismatch: got: string but wanted: int64
+tests/nimony/errmsgs/tvarargs_constr.nim(4, 58) Error: undeclared identifier: nope
