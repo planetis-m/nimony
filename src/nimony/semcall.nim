@@ -1360,7 +1360,12 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
       semExpr c, dest, magicExpr, cs.flags
       it.typ = magicExpr.typ
     elif finalFn.kind == IteratorY and PreferIterators notin cs.flags:
-      buildErr c, dest, cs.callNodeInfo, "Iterators can be called only in `for` statements"
+      if {AllowEmpty, KeepChoices} <= cs.flags:
+        # An argument: a template may put it, an `unpack()` too, where it is
+        # valid. No parameter with a type accepts it.
+        it.typ = c.types.autoType
+      else:
+        buildErrAt c, dest, cs.beforeCall, "Iterators can be called only in `for` statements"
     elif m[idx].inferred.len > 0:
       # Move out of the seq — see convMatch note above. The seq goes out
       # of scope right after resolveOverloads returns.
@@ -1538,7 +1543,7 @@ proc semCall(c: var SemContext; dest: var TokenBuf; it: var Item; flags: set[Sem
     dest: createTokenBuf(16),
     genericDest: initTokenBuf(),
     source: source,
-    flags: {InTypeContext, AllowEmpty, PreferIterators}*flags
+    flags: {InTypeContext, AllowEmpty, PreferIterators, KeepChoices}*flags
   )
   cs.scope = it.n
   it.n = sub(it.n)

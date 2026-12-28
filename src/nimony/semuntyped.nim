@@ -96,6 +96,7 @@ type
     currentInjects: HashSet[StrId]
     params, gensyms: HashSet[SymId]
     inNestedRoutine: int
+    inNestedTemplate: int ## or macro: its own check resolves its `unpack()`
     noGenSym: int
     inTemplateHeader: int
     whenFrames: seq[WhenFrame]
@@ -528,7 +529,9 @@ proc semTemplRoutineDecl(c: var UntypedCtx; dest: var TokenBuf; n: var Cursor; k
     semTemplType c, dest, n # return type
     semTemplPragmas c, dest, n # pragmas
     semTemplBody c, dest, n # effects
+    if k in {TemplateY, MacroY}: inc c.inNestedTemplate
     semTemplBody c, dest, n # body
+    if k in {TemplateY, MacroY}: dec c.inNestedTemplate
     dec c.inNestedRoutine
     closeScope c
     if isGeneric:
@@ -563,6 +566,33 @@ proc semTemplOfLabels(c: var UntypedCtx; dest: var TokenBuf; n: var Cursor) =
               semTemplBody c, dest, n
       else:
         semTemplBody c, dest, n
+
+proc isUnpackCall(call: Cursor): bool =
+  ## Is `call` the magic `unpack()`, with no other `unpack` in scope?
+  result = false
+  if call.exprKind in CallKinds:
+    var fn = sub(call)
+    var next = fn
+    skip next
+    if next.hasMore: return
+    if fn.exprKind in {OchoiceX, CchoiceX}:
+      fn = sub(fn)
+      next = fn
+      skip next
+    if fn.isSymbol and not next.hasMore:
+      let res = tryLoadSym(fn.symId)
+      result = res.status == LacksNothing and res.decl.symKind == IteratorY and
+        asRoutine(res.decl).exported.exprKind == UnpackX
+
+const UnpackLoopErr* = "`unpack()` needs a template with a `varargs` parameter, one loop variable and no other `unpack` in scope"
+
+proc hasOneLoopVar*(vars: Cursor): bool =
+  ## Is `vars`, of a `for` loop, one variable?
+  result = false
+  if vars.substructureKind == UnpackflatU:
+    var n = sub(vars)
+    skip n
+    result = not n.hasMore
 
 proc semTemplBody*(c: var UntypedCtx; dest: var TokenBuf; n: var Cursor) =
   case n.kind
@@ -796,6 +826,15 @@ proc semTemplBody*(c: var UntypedCtx; dest: var TokenBuf; n: var Cursor) =
           skip n
       else:
         semTemplBodySons c, dest, n
+    of CallKinds:
+      let start = dest.len
+      let info = n.info
+      semTemplBodySons c, dest, n
+      if c.mode == UntypedTemplate and c.inNestedTemplate == 0 and
+          isUnpackCall(readonlyCursorAt(dest, start)):
+        # as in a checked body, for `expandTemplateImpl`
+        dest.shrink start
+        dest.addParPair UnpackX, info
     else:
       semTemplBodySons c, dest, n
   else:

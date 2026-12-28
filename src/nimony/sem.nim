@@ -4198,6 +4198,16 @@ proc semTypeofLoopBody(c: var SemContext; dest: var TokenBuf; n: var Cursor; bod
   n = body.n
   bodyType = body.typ
 
+proc inVarargsTemplate(c: SemContext): bool =
+  ## Is this the body of a template with a `varargs` parameter, or inside it?
+  result = false
+  var r = c.routine
+  while r != nil and not result:
+    if r.kind == TemplateY:
+      let res = tryLoadSym(r.sym)
+      result = res.status == LacksNothing and hasVarargsSlot(asRoutine(res.decl))
+    r = r.parent
+
 proc semFor(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let info = it.n.info
   var bodyType = c.types.autoType
@@ -4221,6 +4231,14 @@ proc semFor(c: var SemContext; dest: var TokenBuf; it: var Item) =
     # precise "undeclared identifier: 'x'" under the generic "cannot call
     # expression of type auto" (nim-lang/nimony#2553).
     discard "already produced an error"
+  elif dest[beforeCall].kind == TagLit and dest[beforeCall].tagId == TagId(UnpackTagId):
+    if not (hasOneLoopVar(it.n) and inVarargsTemplate(c)):
+      dest.shrink forHeadPos
+      buildErr c, dest, callInfo, UnpackLoopErr
+      it.n = forStart; skip it.n
+      producesNoReturn c, dest, info, it.typ
+      return
+    if iterCall.typ.typeKind == AutoT: iterCall.typ = c.types.untypedType
   elif isIteratorCall(c, dest, beforeCall):
     if isRecursiveInlineIterCall(c, dest, beforeCall):
       dest.shrink beforeCall
