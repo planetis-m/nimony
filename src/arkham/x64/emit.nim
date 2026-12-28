@@ -1180,12 +1180,6 @@ proc genPointee*(g: var CodeGen; c: var Cursor) =
   else:
     g.genTypeBody(c)
 
-proc cConvMachine*(g: CodeGen): MachineDesc =
-  ## The platform's C convention, for a C-convention proc or proctype: how foreign
-  ## code calls and is called. `std/windows/winlean` reaches its `dynlib` imports
-  ## through such proctypes alone, so the call site has nothing else to go on.
-  if g.prog.windows or g.prog.efi: win64Machine else: sysvCOf(g.md)
-
 proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
                          amd: MachineDesc; tail: openArray[AsmSlot] = []): set[Reg] =
   ## Emit the `(params (param :pN.0 <reg|s> T)…) (result (res :ret.0 (rax) T))?` of a
@@ -1196,9 +1190,9 @@ proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
   ## reference (`genPointee`, so a self-referential proctype can't recurse forever) or
   ## inline (`genTypeBody`). Shared by `genProctypeSig` and `emitSignature`.
   ##
-  ## `amd` is `g.md` (arkham's own SysV convention) between arkham's own procs, and
-  ## `cConvMachine` for a C-convention proctype, whose signature must state where C
-  ## puts the arguments.
+  ## `amd` is `g.md` (arkham's own SysV convention) for everything arkham generates,
+  ## and `win64Machine` for a `stdcall` proctype — a pointer to foreign code, whose
+  ## signature must state where WINDOWS puts the arguments. See `isForeignAbiProctype`.
   ##
   ## A >16B by-ref aggregate RETURN is modelled as a synthetic leading pointer
   ## param `g.paramName(0)` in rdi — chibicc's hidden return pointer (`push_args`'s
@@ -1348,9 +1342,9 @@ proc genProctypeSig*(g: var CodeGen; c: var Cursor) =
   ## The signature mirrors `emitSignature` EXACTLY: the positional `pN.0`/`ret.0`
   ## ABI, floats and aggregates included, so an indirect `(prepare …)` is
   ## cross-checked via `(arg pN)`/`(res ret.0)` like a direct call.
-  # A C-convention proctype may point at foreign code, so its signature must state
-  # where C reads the arguments, not where arkham's own convention puts them.
-  let amd = if isCConvProctype(g.prog, c): g.cConvMachine else: g.md
+  # A `stdcall` proctype points at foreign code, so its signature must state where
+  # WINDOWS reads the arguments, not where arkham's own convention puts them.
+  let amd = if isForeignAbiProctype(g.prog, c): win64Machine else: g.md
   g.ab.proctypeType:
     c.into:
       skip c                                    # the Empty slot (a proc has its name here)
@@ -1694,7 +1688,7 @@ proc directCallTarget*(g: var CodeGen; fsym: SymId): CallTarget =
         while d.hasMore: skip d
       g.callTarget[fsym] = CallTarget(
         indirect: true, asmName: fsym, retType: g.indirectRetType(si.decl),
-        foreignAbi: isCConvProctype(g.prog, proctype),
+        foreignAbi: isForeignAbiProctype(g.prog, proctype),
         foreignResult: isCConvProctype(g.prog, proctype))
     else:
       g.callTarget[fsym] = foreignCallTarget(g.prog, fsym)
@@ -1707,13 +1701,13 @@ proc variadicTarget*(g: var CodeGen; asmName: SymId; slots: openArray[AsmSlot];
   ## driver to emit. The tail's positions follow the convention, so the shape is
   ## what each slot IS: a double, an integer word, an aggregate by value, or one
   ## passed by reference.
-  let amd = g.cConvMachine
+  let amd = if g.prog.windows: win64Machine else: g.md
   var key = ""
   for s in slots.toOpenArray(fixed, slots.len - 1):
     case s.kind
     of AFloat: key.add 'f'
     of AMem:
-      if amd.passesByRef(s.size) and not amd.bigAggrOnStack: key.add 'r'
+      if amd.passesByRef(s.size) and not amd.aggrArgOnStack(s.size): key.add 'r'
       else: key.add 'a' & $((s.size + 7) div 8)
     else: key.add 'i'
   let ex = externOf(g.prog, asmName)
@@ -1733,10 +1727,10 @@ proc callConvOf*(g: var CodeGen; call: Cursor): MachineDesc =
   var target = call
   inc target                                        # `(call` → the target
   if isIndirectCallTarget(g.typeCtx, target):
-    if isCConvProctype(g.prog, g.proctypeOfTarget(target)): g.cConvMachine else: g.md
+    if isForeignAbiProctype(g.prog, g.proctypeOfTarget(target)): win64Machine else: g.md
   else:
     let tgt = g.directCallTarget(target.symId)
-    if tgt.foreignAbi or tgt.extern: g.cConvMachine else: g.md
+    if tgt.foreignAbi or (tgt.extern and g.prog.windows): win64Machine else: g.md
 
 proc transparentCastInner*(g: var CodeGen; c: Cursor; home: Location): tuple[hit: bool, inner: Cursor] =
   ## A conv/cast is a NO-OP when the allocator dest-threaded the SAME stack home onto

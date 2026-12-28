@@ -153,7 +153,7 @@ proc planCall*(md: MachineDesc; slots: openArray[AsmSlot]; retByRef: bool;
       continue
     if s.kind == AMem:
       pp.isAgg = true
-      let inMemory = md.bigAggrOnStack and md.passesByRef(s.size)
+      let inMemory = md.aggrArgOnStack(s.size)
       pp.byRef = md.passesByRef(s.size) and not inMemory
       pp.words = if pp.byRef: 1 else: (s.size + w - 1) div w
       if gp + pp.words <= md.intArgRegs.len and not inMemory:

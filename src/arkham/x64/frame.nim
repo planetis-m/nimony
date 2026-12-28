@@ -232,7 +232,7 @@ proc emitSysvExtprocDecl*(g: var CodeGen; asmName: SymId; extName: string; decl:
     g.ab.tree ExtprocD:
       g.ab.symDef asmName
       g.ab.str extName
-      let paramRegs = g.emitParamsAndResult(c, byRef = false, sysvCOf(x64Machine), tail)
+      let paramRegs = g.emitParamsAndResult(c, byRef = false, x64Machine, tail)
       g.emitAbiClobber(paramRegs)
     while c.hasMore: skip c                       # drain the importc decl's pragmas + body
 
@@ -675,6 +675,24 @@ proc emitStackParamLoadsX64*(g: var CodeGen; decl: Cursor) =
         g.rb.unsealF s
       else:
         raiseAssert "arkham x64: stack-passed float parameter home " & $loc.kind & ": " & g.spelling(nm)
+    elif pl.isAgg and not pl.byRef and g.plan.homeOfSym(nm).kind in {InReg, StackPtr}:
+      # The incoming bytes are this proc's own copy: its home is their address.
+      let loc = g.plan.homeOfSym(nm)
+      g.varType[nm] = tns[i]
+      template leaIncoming(r: Reg) =
+        g.ab.tree LeaX64:
+          g.emReg r
+          g.ab.tree MemX: (g.ab.rawReg g.stackArgBaseReg; g.ab.intLit off)
+      if loc.kind == InReg:
+        g.rawHomeRegs.incl loc.r
+        leaIncoming(loc.r)
+        if arkhamNameAggrBase: g.emRegAggrPtrVar(nm, loc.r, tns[i])
+      else:
+        g.emByRefPtrStackVar(nm, tns[i])
+        let s = g.pickStagingSealed("a stack-param aggregate address", AddrSlot)
+        leaIncoming(s)
+        g.ab.tree MovX64: (g.emStackMem(loc.ptrName); g.emReg s)
+        g.giveBack s
     elif pl.isAgg and not pl.byRef:
       # A by-value aggregate passed entirely on the stack: declare its `(s)` home and
       # copy its eightbytes in from the incoming area `[stackArgBaseReg + byteOff + k*8]`

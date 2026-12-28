@@ -1263,7 +1263,8 @@ proc allocParams(b: var Builder; params: var Cursor; hasCall: bool) =
         #    `emitStackParamLoadsX64`), consuming NO arg register — the SysV skip rule, so a
         #    later smaller param may still take a free GPR. Same home shape as `aggrSmall`.
         #  * >16B → by-REFERENCE (`aggrByRef`): a pointer (in a reg, or on the stack if none
-        #    is free), like a scalar.
+        #    is free), like a scalar. SysV instead puts the bytes on the stack
+        #    (`aggrStack`), and the home is a pointer to them.
         let aggrSmall = pl.isAgg and not pl.byRef and not pl.onStack
         let aggrStack = pl.isAgg and not pl.byRef and pl.onStack
         let aggrByRef = pl.isAgg and pl.byRef
@@ -1315,21 +1316,23 @@ proc allocParams(b: var Builder; params: var Cursor; hasCall: bool) =
           else:
             b.recordSym(pos, name, namedStackLoc(name, slot))
             b.plan.noteAggrSlot(slot)
-        elif aggrStack and b.md.arch in {X86, Avr}:
+        elif aggrStack and (b.md.arch == Avr or
+                            b.md.arch == X86 and not b.entryMd.passesByRef(slot.size)):
           # (No early `continue`/`return`: that skips the `into` epilogue.) These home the
           # aggregate in its own `(s)` slot; only a register-passed one consumes GPRs.
-          # A stack-passed by-value aggregate keeps a slot home ONLY on x86-64, where
-          # `emitStackParamLoadsX64` COPIES the incoming stack bytes into it (and on AVR,
-          # where `genProcAvr` copies them out of the caller's argument block). On AArch64
-          # a stack-passed by-value aggregate instead gets a POINTER home in a register
-          # (below, like a by-ref aggregate): `emitStackParamLoads` computes `&incoming`
+          # A stack-passed by-value aggregate keeps a slot home ONLY on x86-64 when it is
+          # no larger than a register-passed one, where `emitStackParamLoadsX64` COPIES the
+          # incoming stack bytes into it (and on AVR, where `genProcAvr` copies them out of
+          # the caller's argument block). Anything larger, and on AArch64 any
+          # stack-passed by-value aggregate, instead gets a POINTER home in a register
+          # (below, like a by-ref aggregate): `emitStackParamLoads*` computes `&incoming`
           # with `Lea` and the body reads fields through it — no copy.
           b.recordSym(pos, name, namedStackLoc(name, slot))
           b.plan.noteAggrSlot(slot)
         else:
           # `effSlot` is the in-register value: the scalar itself, or a pointer — to
-          # the aggregate copy (by-ref), or to the incoming stack bytes (a64 stack-passed
-          # by-value aggregate, `aggrStack`; on x86-64 those took the slot path above).
+          # the aggregate copy (by-ref), or to the incoming stack bytes (`aggrStack`,
+          # unless it took the slot path above).
           let effSlot = if aggrByRef or aggrStack: addrSlot() else: slot
           # `viaPtr` names the spill shape for those two: the value is the AGGREGATE,
           # but a memory home holds only its ADDRESS. `spillTo` would say `NamedStack`,

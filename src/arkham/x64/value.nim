@@ -422,10 +422,9 @@ proc emitStoreFLoc(g: var CodeGen; loc: Location; src: FReg; bits: int) =
 
 # ── by-value aggregate marshalling (SysV) ────────────────────────────────────
 # A ≤16-byte aggregate of full 8-byte fields travels in 1–2 GPRs (word i ↔ the
-# field at byte offset 8·i); a >16-byte aggregate is passed/returned by reference
-# (a pointer). For an argument that is arkham↔arkham only: C code gets and sends
-# a stack copy (SysV's MEMORY class, `bigAggrOnStack`). A ≤16B result travels in
-# rax:rdx.
+# field at byte offset 8·i); a >16-byte one is copied into the stack-argument area
+# (class MEMORY, `aggrArgOnStack`) and returned through a hidden pointer in the
+# first integer argument. A ≤16B result travels in rax:rdx.
 
 # ── stack frame: callee-saved save/restore + incoming stack parameters ───────
 # x86-64 has no pair store, so each used callee-saved GPR is a single `push`/`pop`.
@@ -4310,9 +4309,10 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
       fnptrReg = stagedFnptr
     else:
       fnptrReg = fnptrLoc.r
+    let foreignAbi = isForeignAbiProctype(g.prog, proctype)
     let foreignResult = isCConvProctype(g.prog, proctype)
     if targetCur.kind == Symbol and g.rb.boundName(fnptrReg) == targetCur.symId:
-      tgt = CallTarget(asmName: targetCur.symId, retType: retType,
+      tgt = CallTarget(asmName: targetCur.symId, retType: retType, foreignAbi: foreignAbi,
                        foreignResult: foreignResult)
     else:
       let nm = g.rb.freshTmpName(g.prog.pool, "fntmp")
@@ -4323,7 +4323,7 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
         g.ab.rawReg fnptrReg
       g.rb.bindScratch(fnptrReg, nm, isPtr = false)
       fnTargetName = nm
-      tgt = CallTarget(asmName: nm, retType: retType,
+      tgt = CallTarget(asmName: nm, retType: retType, foreignAbi: foreignAbi,
                        foreignResult: foreignResult)
   else:
     tgt = g.directCallTarget(fsym)
@@ -4376,11 +4376,10 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
                not tgt.indirect and not resultByRef and not foreignCall and
                not g.win64Entry and  # `(popframe)` would skip the xmm6–15 restore
                not g.isInterrupt     # … and `jmp` would skip the `iretq`
-  # An aggregate LARGER than `aggrByRefThreshold` is passed indirectly on both x64
-  # ABIs (SysV 16, Win64 8): the caller allocates the copy in its OWN frame and hands
-  # the callee a pointer to it. `(popframe)` gives that frame back before the `jmp`,
-  # and the callee's frame starts exactly where ours was — so it overwrites the
-  # argument it was called with, through the pointer it was handed. Declining is the
+  # An aggregate that `passesByRef` is a copy in the caller's OWN frame: in the outgoing
+  # stack area under SysV (`onStack`), and in a slot the callee gets a pointer to under
+  # Win64 (`byRef`). `(popframe)` gives that frame back before the `jmp`, and the callee's frame starts exactly where ours was — so it overwrites the
+  # argument it was called with. Declining is the
   # only answer: the copy is the ABI's, not an optimization we may skip.
   #
   # `frameIsAddressable` does not cover it, and neither does `tailCallLeaksFrame`
@@ -4941,7 +4940,7 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
         # the incoming parameters of a proc C calls. An indirect call through a
         # C-convention proctype is the same boundary: a `cdecl` pointer that
         # `dlsym` filled in returned -9996 as 4294957300 (nimony#3304).
-        if (tgt.extern or tgt.foreignResult) and
+        if (tgt.extern or tgt.foreignAbi or tgt.foreignResult) and
             resSlot.kind in {AInt, AUInt, ABool} and
             resSlot.size < 8:
           g.extendTo(RAX, resSlot.size * 8, signed = resSlot.kind == AInt)

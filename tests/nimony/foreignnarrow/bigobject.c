@@ -6,6 +6,7 @@ long long bigArgs(int x, S24 s, int y, S17 t, int z) {
   return x * 10000000 + s.a * 1000000 + s.b * 100000 + s.c * 10000 + y * 1000 +
          t.a[0] * 100 + t.a[16] * 10 + z;
 }
+long long bigFirst(S24 s, int z) { return s.a * 1000 + s.b * 100 + s.c * 10 + z; }
 Cb bigArgsPtr(void) { return bigArgs; }
 long long callBig(Cb cb) {
   S24 s = {2, 3, 4};
