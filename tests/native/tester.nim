@@ -279,6 +279,12 @@ const arkhamRejections: seq[(string, string)] = @[
   # have arranged, because `.assembler` schedules nothing for it.
   ("err_asm_call_arg", "argument 1 of an `.assembler` call is passed in rdi"),
   ("err_asm_call_result", "a call's result arrives in rax"),
+  # A pin states where the ABI puts the parameter, and what precedes it decides
+  # that: an object of two words takes two registers, a larger one none at all.
+  ("err_asm_param_stack", "parameter `s` is passed on the stack by the C ABI"),
+  ("err_asm_param_after_pair", "parameter `v` is passed in rdx by the C ABI, but is pinned to rsi"),
+  ("err_asm_param_float", "parameter `f` is passed in a floating-point register"),
+  ("err_asm_varargs", "an `.assembler` proc cannot be `{.varargs.}`"),
   ("err_asm_rsp_framed", "only a `{.naked.}` proc, which has no frame, may name it"),
   ("err_syscall_not_naked", "must be `{.assembler, naked.}`"),
   # A symbol means its VALUE in static data too: a global's address is written
