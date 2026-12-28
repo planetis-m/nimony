@@ -510,7 +510,7 @@ proc semPragma*(c: var SemContext; dest: var TokenBuf; n: var Cursor; crucial: v
           c.semExprCB(c, dest, conv, {KeepMagics, AllowOverloads})
           n = conv.n
       return
-    elif kind in {IteratorY, ParamY}:
+    elif kind in {IteratorY, ParamY, MacroY}:
       buildErr c, dest, n.info, "`varargs` pragma is only allowed on procs, proc types and templates"
     else:
       crucial.hasVarargs = n.info
