@@ -1256,9 +1256,10 @@ proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
               # reads it by name (the prologue moves it into a stack home / pointer
               # reg raw), so it is emitted with the `(regs …)` location, which nifasm
               # treats as ABI-only — NOT bound — so a raw `(reg)` consumption stays
-              # legal. A >16B aggregate travels by-ref as a pointer in ONE GPR; a
-              # ≤16B by-value aggregate spans `pl.words` consecutive GPRs (one per
-              # eightbyte). `(arg pN k)` at a call site selects word k.
+              # legal. An aggregate passed by reference (`pl.byRef`, Win64 only) is a
+              # pointer in ONE GPR; a by-value one spans `pl.words` consecutive GPRs
+              # (one per eightbyte) or is on the stack, as every >16B one is under
+              # SysV. `(arg pN k)` at a call site selects word k.
               g.ab.tree ParamD:
                 g.ab.symDef g.paramName(pl.ord)
                 if not pl.onStack:

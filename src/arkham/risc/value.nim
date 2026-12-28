@@ -4093,10 +4093,10 @@ proc emitCall*(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = false;
   # called with, through the pointer it was handed. Declining is the only
   # answer here: the copy is the ABI's, not an optimization we may skip.
   #
-  # x86-64 reaches this too, and needs the same guard — `abi.planCall` is shared,
-  # so `byRef` above the threshold (SysV 16, Win64 8) is arkham's rule on BOTH
-  # backends and the copy lands in the caller's frame either way. The x64 twin of
-  # this is the `pl.byRef` arm of the `plan.args` loop in `x64/value.nim`.
+  # x86-64 needs the same guard: the copy lands in the caller's frame there too, in
+  # the outgoing stack area (SysV) or behind a pointer (Win64). The x64 twin of
+  # this is the `plan.args` loop in `x64/value.nim`, by its `pl.onStack` and its
+  # `pl.byRef` test.
   #
   # `frameIsAddressable` does not cover it either, on either backend: it scans
   # `plan.symPos`, the DECLARED symbols, while these copies are minted by the

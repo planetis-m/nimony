@@ -1,0 +1,29 @@
+(.nif27)
+(stmts
+ (proc :exit.0
+  (params
+   (param :code.0 .
+    (i 32))).
+  (pragmas
+   (importc "exit"))
+  (stmts .))
+ (proc :subject.0
+  (params
+   (param :a.0
+    (pragmas
+     (register "x0"))
+    (u 64))
+   (param :va.0 .
+    (varargs))).
+  (pragmas
+   (assembler)
+   (cdecl)
+   (varargs))
+  (stmts .))
+ (proc :main.0
+  (params)
+  (i 32)
+  (pragmas
+   (exportc "main"))
+  (stmts
+   (call exit.0 0))))

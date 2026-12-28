@@ -303,6 +303,7 @@ const arkhamA64Rejections: seq[(string, string)] = @[
   ("err_a64_mem_arith", "Arm arithmetic reads registers only"),
   ("err_a64_narrow_shl", "`shl` on a 32-bit local has no AArch64 two-address form"),
   ("err_a64_adds_imm", "`adds3` takes a 12-bit immediate"),
+  ("err_a64_asm_varargs", "an `.assembler` proc cannot be `{.varargs.}`"),
 ]
 
 proc arkhamRejectionTests(arkham: string) =

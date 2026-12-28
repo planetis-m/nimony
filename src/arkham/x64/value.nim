@@ -4378,9 +4378,10 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
                not g.isInterrupt     # … and `jmp` would skip the `iretq`
   # An aggregate that `passesByRef` is a copy in the caller's OWN frame: in the outgoing
   # stack area under SysV (`onStack`), and in a slot the callee gets a pointer to under
-  # Win64 (`byRef`). `(popframe)` gives that frame back before the `jmp`, and the callee's frame starts exactly where ours was — so it overwrites the
-  # argument it was called with. Declining is the
-  # only answer: the copy is the ABI's, not an optimization we may skip.
+  # Win64 (`byRef`). `(popframe)` gives that frame back before the `jmp`, and the
+  # callee's frame starts exactly where ours was — so it overwrites the argument it
+  # was called with. Declining is the only answer: the copy is the ABI's, not an
+  # optimization we may skip.
   #
   # `frameIsAddressable` does not cover it, and neither does `tailCallLeaksFrame`
   # below: the first scans `plan.symPos`, the DECLARED symbols, and the second the
