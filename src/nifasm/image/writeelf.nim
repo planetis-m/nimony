@@ -78,8 +78,11 @@ proc rejectExternCall(name: string) {.noreturn.} =
 
 proc rejectExternAddrs*(a: GenContext) =
   ## Only `writeElfObject` can store the address of an extern; every other writer
-  ## would leave a wrong one.
+  ## would leave a wrong one. A syscall has no address for any of them.
   template check(s: Symbol) =
+    if s.kind == skSysProc:
+      quit "nifasm: `" & a.nameOf(s.name) & "` is a system call here and has no " &
+           "address; wrap it in a proc to use it as a value"
     if s.kind == skExtProc:
       if a.target.format == ImageFormat.Elf: rejectExternCall(s.extName)
       quit "nifasm: the address of the external symbol `" & s.extName &

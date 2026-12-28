@@ -807,6 +807,7 @@ const webRunDivergent: seq[string] = @[
   "futex_wake",       # a futex/mmap program cannot be served by a web host:
   "mmap_anon",        # the syscall is a loud trap (`unreachable`), by design
   "positioned_file",  # raw Linux file syscalls have no web host implementation
+  "syscall_aliases",
   "scope_slot_reuse", # reads a dead scope's slot — the answer 7 is arkham's
                       # stack layout, not a language guarantee
   "emptyaconstr_big", # 2.4 MB array LOCALS: past the 1 MB web shadow stack
@@ -2886,6 +2887,8 @@ const cortexMUnsupported: seq[string] = @[
   # SP-masked thread-local base exists.
   "mmap_anon", "futex_wake", "positioned_file", "ulock_wake", "darwin_varargs", "darwin_varargs_many",
   "naked_stacktrace_x64",
+  # `fcntl` declared twice; `tests/native/arkham_m/semihost_aliases` is its twin here.
+  "syscall_aliases",
 
   # `(onerr ACTION FN ARGS…)` — no arkham backend lowers it (and, unlike the
   # by-name refusals above, `genStmt2` asserts on it). Fine: neither `hexer` nor

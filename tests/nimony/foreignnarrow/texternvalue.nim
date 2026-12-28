@@ -2,12 +2,12 @@
 # the one C sees.
 
 import std/syncio
+import deps/mexternvalue
 
 {.compile: "externvalue.c".}
 {.feature: "assumeSync".}
 
 type
-  Fn = proc (x: int): int {.cdecl.}
   Obj = object
     x: int
     f: Fn
@@ -21,6 +21,7 @@ proc memcpy(d, s: pointer; n: csize_t): pointer {.importc: "memcpy", cdecl.}
 
 var global: Fn = labs
 var table = [labs, addOne]
+var fromOther: Fn = absOf
 var inObject = Obj(x: 1, f: addOne)
 
 proc main() {.noinline.} =
@@ -30,5 +31,9 @@ proc main() {.noinline.} =
   echo local(8), " ", applyFn(labs, -9), " ", applyFn(global, -10)
   echo global == nil, " ", isLabs(labs), " ", isLabs(global), " ", isLabs(addOne)
   echo isMemcpy(cast[pointer](memcpy))
+  # Another module's C function: one address, whichever module takes it.
+  local = absOf
+  echo local(-11), " ", fromOther(-12), " ", inOther(-13), " ", isLabs(local), " ",
+    local == global, " ", fromOther == inOther
 
 main()

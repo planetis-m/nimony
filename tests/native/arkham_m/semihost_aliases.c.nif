@@ -1,0 +1,64 @@
+(.nif27)
+(.indexat 960             )
+(stmts
+ (proc :writeWide.0
+  (params
+   (param :fd.0 .
+    (i 32))
+   (param :buf.0 .
+    (ptr
+     (c 8)))
+   (param :n.0 .
+    (i 64)))
+  (i 64)
+  (pragmas
+   (importc "write"))
+  (stmts .))
+ (proc :writeWord.0
+  (params
+   (param :fd.0 .
+    (i 32))
+   (param :buf.0 .
+    (ptr
+     (c 8)))
+   (param :n.0 .
+    (i 32)))
+  (i 32)
+  (pragmas
+   (importc "write"))
+  (stmts .))
+ (proc :exit.0
+  (params
+   (param :code.0 .
+    (i 32))).
+  (pragmas
+   (importc "exit"))
+  (stmts .))
+ (proc :die.0
+  (params
+   (param :code.0 .
+    (i 32))).
+  (pragmas
+   (importc "exit"))
+  (stmts .))
+ (proc :main.0
+  (params)
+  (i 32)
+  (pragmas
+   (exportc "main"))
+  (stmts
+   (var :a.0 .
+    (i 64)
+    (call writeWide.0 1 "wide\0A" 5))
+   (var :b.0 .
+    (i 32)
+    (call writeWord.0 1 "word\0A" 5))
+   (if
+    (elif
+     (eq b.0 5)
+     (stmts
+      (call die.0
+       (add
+        (i 32)37 b.0)))))
+   (call exit.0 1)
+   (ret 0))))(.index)

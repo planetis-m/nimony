@@ -1713,8 +1713,7 @@ proc variadicTarget*(g: var CodeGen; asmName: SymId; slots: openArray[AsmSlot];
     else: key.add 'i'
   let ex = externOf(g.prog, asmName)
   assert ex.asmName != NoSymId, "arkham x64: a variadic call to an unknown extern " & g.spelling(asmName)
-  result = g.lengSym(derivedName(g.prog.cNameOfAsmName(asmName) & ".0", "cva" & key) & "." &
-                     thisModuleSuffix(g.prog))
+  result = variadicShapeName(g.prog, asmName, key)
   for v in g.variadicExterns:
     if v.asmName == result: return
   g.variadicExterns.add VariadicExtern(asmName: result, extName: ex.extName, dll: ex.dll,

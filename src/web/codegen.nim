@@ -2922,12 +2922,7 @@ proc genCallFrom(g: var WebGen; t: var Cursor; wantValue: bool) =
     skip t                                   # a tree callee: PAST the subtree,
                                              # `inc` would step into it
   if known and ct.syscall:
-    # The syscall's C name is encoded in the target's asmName as
-    # `` <c>`sys.0.<mod> `` (arkham #165 put the role in the identifier);
-    # `cNameOfAsmName` strips the backtick role tag.
-    var base = g.spell(nm)
-    if ct.asmName != NoTypeSym: base = g.prog.cNameOfAsmName(ct.asmName)
-    genSyscall(g, base, target, t, wantValue)
+    genSyscall(g, ct.sysName, target, t, wantValue)
   elif known and ct.memIntrin.len > 0:
     genMemIntrin(g, ct.memIntrin, t, wantValue)
   elif known and ct.bitBuiltin.len > 0:

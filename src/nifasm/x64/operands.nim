@@ -830,6 +830,9 @@ proc parseOperand*(n: var Cursor; ctx: var GenContext; takesAddress = false): Op
       )
       result.typ = sym.typ
       inc n
+    elif sym != nil and sym.kind == skSysProc:
+      error("`" & name & "` is a system call here and has no address; " &
+            "wrap it in a proc to use it as a value", n)
     elif sym != nil and sym.kind == skExtProc:
       # An extern used as a value: a site the object writer turns into a
       # relocation, like a global's.

@@ -20,7 +20,7 @@
 
 import std / [tables, assertions, sets, syncio]
 import nifcore, nifcdecl, nifcoreparse
-import asmslots, nifmodules, diag
+import asmslots, nifmodules
 import "../../lib" / [symparser, nifreader, intrinsics]
 export intrinsics
 
@@ -40,12 +40,15 @@ type
                              ## outgoing stack-argument area (Win64 shadow space + the
                              ## 5th+ arguments). Darwin externs declare no signature and
                              ## leave this nil — they marshal into raw ABI registers.
+    inlined*: bool           ## arkham compiles a CALL to it inline (`memcpy`, a bit
+                             ## builtin): only a use as a value needs the C function
 
   CallTarget* = object
     asmName*: SymId          ## the asm-NIF symbol to call
     extern*: bool            ## true → (extcall), false → (call)
     syscall*: bool           ## true → a Linux syscall: emitted as a `(syproc …)` and
                              ## invoked inline via `(syscall)`/`(svc)` (no libc, no PLT)
+    sysName*: string         ## the syscall's C name (when `syscall`)
     sysNr*: int              ## x86-64 Linux syscall number (when `syscall`)
     sysNrA64*: int           ## AArch64 Linux syscall number (when `syscall`); `-1` if
                              ## the name has no syscall on that arch
@@ -110,7 +113,8 @@ type
                              ## body must be one that declares all of them.
 
   SyscallProc* = object
-    asmName*: SymId          ## the `(syproc …)` symbol name (e.g. `mmap.0`)
+    asmName*: SymId          ## the `(syproc …)` symbol: the importc proc's own
+    cName*: string           ## the C function's name (e.g. `mmap`)
     decl*: Cursor            ## the importc proc decl (source of params + return type)
     sysNr*: int              ## x86-64 number
     sysNrA64*: int           ## AArch64 number (`-1` if none on that arch)
@@ -795,23 +799,6 @@ proc spelling*(p: Program; sym: SymId): string {.inline.} =
   ## backend moved away from.
   symString(p.pool, sym)
 
-proc syprocAsmName*(cname, module: string): string =
-  ## The asm symbol for the syscall syproc wrapping the C function `cname`:
-  ## `` write`sys.0.<module> ``. It must be a proper SELF-MODULE symbol, since
-  ## nifasm resolves cross-module symbols by full module-qualified name (the
-  ## render compresses the suffix to a trailing dot and nifasm completes it
-  ## back) — a basename-only `write.sys` would be unresolvable from another
-  ## bundled module that calls it.
-  ##
-  ## The ROLE goes into the IDENTIFIER, where NIF puts a tag, and the
-  ## disambiguator stays the number the spec says it is (nimony/#2457): a
-  ## `.sys.` segment sat in the disambiguator's place and nothing but the
-  ## convention "nimony's are numeric" kept it apart. The backtick keeps the
-  ## result unspellable, so it still cannot collide with syncio's own
-  ## `write.0.<module>`, and keying on the C name still collapses aliases —
-  ## both `die` and `exit` (`importc "exit"`) give one syproc.
-  result = derivedName(cname & ".0", "sys") & "." & module
-
 proc rawSyscalls*(p: Program): bool {.inline.} =
   ## Whether a libc name the syscall table knows is lowered to a raw kernel trap:
   ## only on a Linux target that links no libc. Darwin and Windows have no stable
@@ -823,22 +810,6 @@ proc entryReturns*(p: Program): bool {.inline.} =
   ## thunk, crt's `_start`), rather than being jumped to by the kernel and ending in
   ## an `exit_group` trap (a freestanding Linux image).
   p.windows or p.crtEntry or p.efi or p.freestanding
-
-proc extprocAsmName*(cname, module: string): string =
-  ## The asm symbol for the extern declaration of the C function `cname`:
-  ## `` write`c.0.<module> ``, mirroring `syprocAsmName` for the same reasons.
-  result = derivedName(cname & ".0", "c") & "." & module
-
-proc cNameOfAsmName*(p: Program; asmName: SymId): string =
-  ## The C name back out of either of the two above: everything before the
-  ## backtick that introduces the role tag. The whole spelling when there is
-  ## none. Text in, text out — this is a question ABOUT the spelling, which is
-  ## why it is one of the few places that materialises one.
-  result = p.spelling(asmName)
-  for i in 0 ..< result.len:
-    if result[i] == '`':
-      result = substr(result, 0, i-1)
-      break
 
 proc lengSym*(p: Program; name: string): SymId {.inline.} =
   ## Intern a SPELLING back into the Leng symbol it names — the inverse of
@@ -1106,6 +1077,16 @@ proc collect*(buf: var TokenBuf; inputPath: string; tags: TagPool;
           parsePragmas(c, importcN, exportcN, intrinsic, asmProc, dllN, nakedProc, irqN)
           skip c                              # body
         let sigType = procSigType(procStart)  # the proc-value's `(proctype …)` (for getType)
+        # An `importc` proc is declared under its OWN symbol, like any other proc, so
+        # a use of the symbol — a call, a value, static data, from any module — names
+        # the declaration as it stands. Only the declaration knows the C name; two
+        # that share one are two declarations, each with its own signature.
+        template declareExtern(isInlined: bool) =
+          # The external symbol as the linker spells it: Mach-O prefixes every C
+          # symbol with an underscore, PE and ELF do not.
+          result.externOrder.add Extern(asmName: pname, decl: procStart, dll: dllN,
+                                        extName: (if darwin: "_" & importcN else: importcN),
+                                        inlined: isInlined)
         if intrinsic != NoIntrinsicOp:
           # An intrinsic declares an instruction, not a callable: there is no body to
           # emit, no extern to import and no call target. Applications of it arrive as
@@ -1114,12 +1095,8 @@ proc collect*(buf: var TokenBuf; inputPath: string; tags: TagPool;
                                                   argBits: firstIntParamBits(procStart))
         elif importcN in ["memcpy", "memmove", "memset", "memcmp"]:
           # C mem* intrinsic: lowered inline (no libc dependency) — see genMemIntrin.
-          var asmN = NoSymId
-          if crtEntry:                              # as a value it is libc's function
-            asmN = result.lengSym(extprocAsmName(importcN, thisModuleSuffix(result)))
-            result.externOrder.add Extern(asmName: asmN, decl: procStart, extName: importcN)
-          result.callTarget[pname] = CallTarget(asmName: asmN, memIntrin: importcN,
-                                                retType: retType, sigType: sigType)
+          declareExtern(isInlined = true)
+          result.callTarget[pname] = CallTarget(memIntrin: importcN, retType: retType, sigType: sigType)
         elif importcN in ["__builtin_ctzll", "__builtin_ctz",
                           "__builtin_clzll", "__builtin_clz",
                           "__builtin_popcountll", "__builtin_popcount",
@@ -1131,6 +1108,7 @@ proc collect*(buf: var TokenBuf; inputPath: string; tags: TagPool;
           # reach `ctz64` ⇒ `__builtin_ctzll` ⇒ a single `bsf`; clz and clzll
           # share the path, splitting a 64-bit operand on 32-bit targets and
           # using a SWAR fallback on baseline RV32.)
+          declareExtern(isInlined = true)
           result.callTarget[pname] = CallTarget(bitBuiltin: importcN, retType: retType, sigType: sigType)
         elif result.rawSyscalls and importcN.len > 0 and
             lookupSyscall(importcN, result.freebsd).found:
@@ -1139,36 +1117,21 @@ proc collect*(buf: var TokenBuf; inputPath: string; tags: TagPool;
           # and declares the kernel's clobbers; calls go through the declarative
           # `(prepare …)` path with a `(syscall)`/`(svc)` marker. See genCall.
           let (_, x64Nr, a64Nr) = lookupSyscall(importcN, result.freebsd)
-          # Keying on the C `importcN` (not the proc's own `pname`) collapses aliases —
-          # e.g. both `die` and `exit` (`importc "exit"`) → one syproc. See
-          # `syprocAsmName` for the shape and why it is that shape.
-          let asmN = result.lengSym(syprocAsmName(importcN, thisModuleSuffix(result)))
-          result.callTarget[pname] = CallTarget(asmName: asmN, extern: false,
-                                                syscall: true, sysNr: x64Nr, sysNrA64: a64Nr,
+          result.callTarget[pname] = CallTarget(asmName: pname, extern: false,
+                                                syscall: true, sysName: importcN,
+                                                sysNr: x64Nr, sysNrA64: a64Nr,
                                                 retType: retType, sigType: sigType)
-          # Record one syproc decl per distinct syscall symbol.
-          var already = false
-          for sp in result.syscalls:
-            if sp.asmName == asmN: already = true; break
-          if not already:
-            result.syscalls.add SyscallProc(asmName: asmN, decl: procStart,
-                                            sysNr: x64Nr, sysNrA64: a64Nr)
+          result.syscalls.add SyscallProc(asmName: pname, cName: importcN, decl: procStart,
+                                          sysNr: x64Nr, sysNrA64: a64Nr)
         elif importcN.len > 0:
-          # A basename-only `write.0` has one dot, so the render would treat it as
-          # module-LOCAL and leave it out of the `.index` — unresolvable when this
-          # module is a foreign module of a bundle. See `extprocAsmName`.
-          let asmN = result.lengSym(extprocAsmName(importcN, thisModuleSuffix(result)))
-          # The external symbol as the linker spells it: Mach-O prefixes every C
-          # symbol with an underscore, PE and ELF do not.
-          result.externOrder.add Extern(asmName: asmN, decl: procStart, dll: dllN,
-                                        extName: (if darwin: "_" & importcN else: importcN))
+          declareExtern(isInlined = false)
           # A Windows extern is called DECLARATIVELY (`(arg pN)` against the signature
           # its `(extproc …)` decl carries) — see `emitWinExtproc`. That is what gives
           # the 5th+ argument of e.g. `WriteFile` a checked stack slot above the Win64
           # shadow space; the Darwin path marshals into raw ABI registers and so tops
           # out at the 6 SysV argument registers.
           let fixed = fixedParamCount(procStart)
-          result.callTarget[pname] = CallTarget(asmName: asmN, extern: true,
+          result.callTarget[pname] = CallTarget(asmName: pname, extern: true,
                                                 isVarargs: fixed >= 0, fixedParams: fixed,
                                                 retFloat: retFloat, retType: retType, sigType: sigType,
                                                 missingImportLib: missingImportLib(result, importcN, dllN))
@@ -1304,6 +1267,15 @@ proc externOf*(p: Program; asmName: SymId): Extern =
   for e in p.foreignVarargs:
     if e.asmName == asmName: return e
 
+proc variadicShapeName*(p: Program; extern: SymId; shape: string): SymId =
+  ## The symbol of the declaration for calls of one `shape` to the `{.varargs.}`
+  ## `extern`: named after the extern and private to this module. Another module's
+  ## extern adds that module to the tag, since ours may have one of the same name.
+  let s = splitSymName(p.spelling(extern))
+  var tag = "cva" & shape
+  if isForeignSym(p, extern): tag.add "_" & s.module
+  result = p.lengSym(derivedName(s.name, tag) & "." & thisModuleSuffix(p))
+
 proc foreignCallTarget*(p: var Program; sym: SymId): CallTarget =
   ## Resolve a cross-module proc reference to a callable target by loading its
   ## declaration from the owning module's embedded index. The asm symbol is the
@@ -1332,13 +1304,10 @@ proc foreignCallTarget*(p: var Program; sym: SymId): CallTarget =
   let sigType = procSigType(declCur)
   # A cross-module call must classify the foreign decl EXACTLY as the owning
   # module's pass 0 did (see `collect`): an `importc`'d syscall / mem*
-  # intrinsic / bit builtin is lowered inline (or to a `<name>.sys.<mod>` syproc
-  # the foreign module emits), NOT called by its plain `<name>.0.<mod>` symbol —
-  # which would be an unresolved extern. The asm symbol for a foreign syscall is
-  # the foreign module's `<importc>.sys.<that module>` (its suffix is `s.module`).
+  # intrinsic / bit builtin is lowered inline or to a trap, whose number and
+  # registers the foreign module's `(syproc …)` states under the same symbol.
   if importcN in ["memcpy", "memmove", "memset", "memcmp"]:
     result = CallTarget(memIntrin: importcN, retType: retType, sigType: sigType)
-    if p.crtEntry: result.asmName = p.lengSym(extprocAsmName(importcN, s.module))
   elif importcN in ["__builtin_ctzll", "__builtin_ctz",
                     "__builtin_clzll", "__builtin_clz",
                     "__builtin_popcountll", "__builtin_popcount",
@@ -1347,24 +1316,21 @@ proc foreignCallTarget*(p: var Program; sym: SymId): CallTarget =
     result = CallTarget(bitBuiltin: importcN, retType: retType, sigType: sigType)
   elif p.rawSyscalls and importcN.len > 0 and lookupSyscall(importcN, p.freebsd).found:
     let (_, x64Nr, a64Nr) = lookupSyscall(importcN, p.freebsd)
-    result = CallTarget(asmName: p.lengSym(syprocAsmName(importcN, s.module)), extern: false,
-                        syscall: true, sysNr: x64Nr, sysNrA64: a64Nr,
+    result = CallTarget(asmName: sym, extern: false,
+                        syscall: true, sysName: importcN, sysNr: x64Nr, sysNrA64: a64Nr,
                         retType: retType, sigType: sigType)
   elif importcN.len > 0:
     # A genuine libc extern (the foreign module records it in its own externOrder
-    # + needsLibSystem; here we only need the matching call target). The asm name
-    # is the module-qualified name the foreign module's extern decl uses (see
-    # the externOrder naming in `collect`).
+    # + needsLibSystem; here we only need the matching call target).
     p.needsLibSystem = true
-    let asmN = p.lengSym(extprocAsmName(importcN, s.module))
     # A variadic extern must be called through a declaration of the call's shape,
     # exactly as in the owning module — inlined into another module it is still
     # `printf`/`ioctl`, and Darwin AArch64 still wants its tail on the stack.
     let fixed = fixedParamCount(declCur)
-    if fixed >= 0 and externOf(p, asmN).asmName == NoSymId:
-      p.foreignVarargs.add Extern(asmName: asmN, decl: declCur, dll: dllN,
+    if fixed >= 0 and externOf(p, sym).asmName == NoSymId:
+      p.foreignVarargs.add Extern(asmName: sym, decl: declCur, dll: dllN,
                                   extName: (if p.darwin: "_" & importcN else: importcN))
-    result = CallTarget(asmName: asmN, extern: true, retFloat: retFloat,
+    result = CallTarget(asmName: sym, extern: true, retFloat: retFloat,
                         isVarargs: fixed >= 0, fixedParams: fixed,
                         retType: retType, sigType: sigType,
                         missingImportLib: missingImportLib(p, importcN, dllN))
@@ -1372,16 +1338,6 @@ proc foreignCallTarget*(p: var Program; sym: SymId): CallTarget =
     result = CallTarget(asmName: sym, extern: false, retFloat: retFloat,
                         retType: retType, sigType: sigType,
                         foreignAbi: isWin64AbiProc(p, declCur))
-
-proc procAddrSym*(p: var Program; c: Cursor): SymId =
-  ## The asm symbol whose address is the value of the proc symbol `c`: what a
-  ## direct call to it reaches.
-  let t = if p.callTarget.hasKey(c.symId): p.callTarget.getOrQuit(c.symId)
-          else: foreignCallTarget(p, c.symId)
-  if t.syscall or t.asmName == NoSymId:
-    lengError c, "`" & userName(symString(p.pool, c.symId)) & "` is compiled inline " &
-      "and has no address; wrap it in a proc to use it as a value"
-  result = t.asmName
 
 proc instrTargetOf*(p: var Program; sym: SymId): InstrTarget =
   ## The row an `(instr SYM …)` names, resolving across modules. A same-module

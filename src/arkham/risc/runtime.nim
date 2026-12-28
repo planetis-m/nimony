@@ -119,13 +119,11 @@ proc semiTtyName*(g: CodeGen): string {.inline.} =
   ## where it lives in a real program, because `system` is what imports `write`.
   ## The importer loads the shim, the shim names these two, and nifasm has
   ## nothing to resolve them against: "Unknown symbol: `shwh.0 in proc
-  ## write`sys.0.sysvq0asl".
+  ## write.0.sysvq0asl".
   ##
-  ## So they carry the module suffix, exactly as the syprocs beside them do
-  ## (`` <name>`sys.0.<thisModule> ``, see `programs.syprocAsmName`) and for the same
-  ## reason. The render compresses the suffix back to a trailing dot for a
-  ## same-module reference, so the emitted text is unchanged where it already
-  ## worked.
+  ## So they carry the module suffix, exactly as the procs beside them do.
+  ## The render compresses the suffix back to a trailing dot for a same-module
+  ## reference, so the emitted text is unchanged where it already worked.
   SemiTtyBase & "." & thisModuleSuffix(g.prog)
 
 proc semiTtyHandle*(g: CodeGen): string {.inline.} =
@@ -189,9 +187,7 @@ proc emitSemihostRuntime*(g: var CodeGen; sp: SyscallProc) =
   ## rather than allocator output, so its raw r0–r3 uses are correct by
   ## construction and must not trip `emReg`'s unbound-scratch assertion (which
   ## exists to catch a temp that escaped the binder).
-  # `asmName` is `` <cname>`sys.0.<module> `` (see programs.syprocAsmName).
-  let base = g.prog.cNameOfAsmName(sp.asmName)
-  case base
+  case sp.cName
   of "exit":
     g.emitSemihostExitProc(sp.asmName)
   of "write":
@@ -287,6 +283,6 @@ proc emitSemihostRuntime*(g: var CodeGen; sp: SyscallProc) =
         g.ab.tree AddA64: (g.ab.rawReg SP; g.ab.keyword SsizeX)
         g.ab.keyword RetA64
   else:
-    quit "arkham cortex-m: `" & base & "` has no semihosting equivalent. Only " &
+    quit "arkham cortex-m: `" & sp.cName & "` has no semihosting equivalent. Only " &
          "`exit` and `write` are provided; bind anything else to an MMIO routine " &
          "of your own (see doc/cortex_m.md)."

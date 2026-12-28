@@ -228,9 +228,10 @@ proc rejectUnsupported*(g: var CodeGen) =
          "SP-masked thread-local base that would reach it is not implemented " &
          "yet. Declare `(stacks (slots 1) …)` for a single-core image, where a " &
          "thread-local IS a global."
-  if g.prog.externOrder.len > 0:
-    quit "arkham cortex-m: `importc` of \"" & g.prog.externOrder[0].extName &
-         "\" cannot be satisfied — a firmware image has nothing to link against."
+  for ex in g.prog.externOrder:
+    if not ex.inlined:
+      quit "arkham cortex-m: `importc` of \"" & ex.extName &
+           "\" cannot be satisfied — a firmware image has nothing to link against."
 
 proc emitInterruptTable*(g: var CodeGen) =
   ## `(interrupts (irq <slot> <handler>)*)` — the ARMv7-M vector table, as slots

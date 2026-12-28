@@ -1,5 +1,5 @@
 (.nif27)
-(.indexat 17563            )
+(.indexat 17562            )
 (stmts
  (arch x64)
  (type :`cchar.0.
@@ -141,7 +141,7 @@
        (lab :returnLabel`h`x.47)))
      (prepare gExitFlush.0.sysvq0asl
       (call))
-     (prepare _exit`sys.0.sysvq0asl
+     (prepare cExitSys.0.sysvq0asl
       (mov
        (rdi)code`x.44)
       (movsx
@@ -950,5 +950,5 @@
  (x `cchar.0. 56)
  (x t.0. 27)
  (x `iniGuard.0. 104)
- (x `ini.0. 2689)
+ (x `ini.0. 2688)
  (x f.0. 10553))

@@ -1,0 +1,42 @@
+(.nif27)
+(.indexat 609             )
+(stmts
+ (proc :fcntl2.0
+  (params
+   (param :fd.0 .
+    (i 32))
+   (param :cmd.0 .
+    (i 32)))
+  (i 32)
+  (pragmas
+   (importc "fcntl"))
+  (stmts .))
+ (proc :fcntl3.0
+  (params
+   (param :fd.0 .
+    (i 32))
+   (param :cmd.0 .
+    (i 32))
+   (param :arg.0 .
+    (i 64)))
+  (i 32)
+  (pragmas
+   (importc "fcntl"))
+  (stmts .))
+ (proc :main.0
+  (params)
+  (i 32)
+  (pragmas
+   (exportc "main"))
+  (stmts
+   (var :a.0 .
+    (i 32)
+    (call fcntl2.0 1 1))
+   (var :b.0 .
+    (i 32)
+    (call fcntl3.0 1 1 0))
+   (ret
+    (add
+     (i 32)42
+     (add
+      (i 32)a.0 b.0))))))(.index)

@@ -176,7 +176,7 @@ proc emitSyproc*(g: var CodeGen; sp: SyscallProc) =
 proc emitWinExtprocDecl*(g: var CodeGen; asmName: SymId; extName, dll: string; decl: Cursor;
                          tail: openArray[AsmSlot] = []) =
   ## Emit a Windows extern's declaration:
-  ## `(extproc :<name>.c.<mod> "<name>" "<dll>" (params (param :pN.0 <reg|s> T)…)
+  ## `(extproc :<sym> "<name>" "<dll>" (params (param :pN.0 <reg|s> T)…)
   ##  (result …)? (clobber …))`.
   ##
   ## The dll is named ON the decl, not merely inferred from the `(imp …)` this sits
@@ -218,7 +218,7 @@ proc emitWinExtproc*(g: var CodeGen; ex: Extern) =
 
 proc emitSysvExtprocDecl*(g: var CodeGen; asmName: SymId; extName: string; decl: Cursor;
                           tail: openArray[AsmSlot] = []) =
-  ## Emit a Linux extern's declaration: `(extproc :<name>.c.<mod> "<name>"
+  ## Emit a Linux extern's declaration: `(extproc :<sym> "<name>"
   ## (params …) (result …)? (clobber …))`. No library: the symbol comes from a
   ## foreign object (`{.compile.}`/`{.link.}`) or libc, which the SYSTEM linker
   ## resolves — nifasm writes a relocatable object for it (`--emit-obj`). The

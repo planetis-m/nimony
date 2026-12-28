@@ -643,6 +643,9 @@ proc parseOperandA64*(n: var Cursor; ctx: var GenContext; takesAddress = false):
       result.tlvSym = sym
       result.typ = Type(kind: UIntT, bits: 64)
       inc n
+    elif sym != nil and sym.kind == skSysProc:
+      error("`" & name & "` is a system call here and has no address; " &
+            "wrap it in a proc to use it as a value", n)
     elif sym != nil and sym.kind == skExtProc:
       # An extern used as a value: a site the object writer turns into a
       # relocation, like a global's.

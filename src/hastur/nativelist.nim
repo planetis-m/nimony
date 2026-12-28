@@ -204,7 +204,9 @@ const
     # x86-64: C reads an object above 16 bytes from the stack, not through a pointer.
     "tests/nimony/foreignnarrow/tbigobject",
     # The address of a C function, as a value and in static data.
-    "tests/nimony/foreignnarrow/texternvalue"
+    "tests/nimony/foreignnarrow/texternvalue",
+    # One C function declared twice, with two signatures.
+    "tests/nimony/foreignnarrow/texternalias"
   ]
 
   NativeTestFiles* = [

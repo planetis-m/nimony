@@ -2275,7 +2275,7 @@ proc emitValueImpl(g: var CodeGen; c: Cursor; dest: var Location) =
       let si = g.lookupSym(c.symId)
       if si.cat == scProc:
         if dest.isTemp and not g.rb.isBoundTemp(dest.r): g.bindTemp(dest.r, dest.typ)
-        g.emAdr(dest.r, procAddrSym(g.prog, c))
+        g.emAdr(dest.r, c.symId)
       else:
         var cc = c
         let loc = g.asLoc(cc)
