@@ -1,0 +1,11 @@
+tests/nimony/errmsgs/tunpack.nim(2, 18) Error: `unpack()` needs a template with a `varargs` parameter, one loop variable and no other `unpack` in scope
+tests/nimony/errmsgs/tunpack.nim(8, 21) Error: `unpack()` needs a template with a `varargs` parameter, one loop variable and no other `unpack` in scope
+tests/nimony/errmsgs/tunpack.nim(11, 17) Error: Iterators can be called only in `for` statements
+tests/nimony/errmsgs/tunpack.nim(14, 18) Error: `unpack()` needs a template with a `varargs` parameter, one loop variable and no other `unpack` in scope
+tests/nimony/errmsgs/tunpack.nim(16, 14) Trace: instantiation from here
+tests/nimony/errmsgs/tunpack.nim(5, 18) Error: `unpack()` needs a template with a `varargs` parameter, one loop variable and no other `unpack` in scope
+tests/nimony/errmsgs/tunpack.nim(19, 4) Error: Type mismatch at [position]
+one(unpack())
+[1] expected: int64 but got: auto (declared in tests/nimony/errmsgs/tunpack.nim(18, 1))
+tests/nimony/errmsgs/tunpack.nim(24, 10) Trace: instantiation from here
+tests/nimony/errmsgs/tunpack.nim(22, 17) Error: 'unpack()' stands for 2 arguments here, but one expression is needed

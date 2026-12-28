@@ -112,9 +112,9 @@ proc emitNimNodeRetType(dest: var TokenBuf; info: NifLineInfo) =
 proc copyParamsRewritingMetatypes(dest: var TokenBuf; params: Cursor;
                                   info: NifLineInfo) =
   ## Copy a `(params (param ...)*)` subtree but rewrite the type slot
-  ## (`untyped`, `typed`, `int`, ...) of each `param` that is not `varargs`
-  ## to the ident `NimNode` (a `static` parameter is a `staticParam`). The
-  ## user's macro signature type (`untyped` for "any AST, don't sem-check") is
+  ## (`untyped`, `typed`, `int`, ...) of each `param` to the ident `NimNode`
+  ## (a `static` parameter is a `staticParam`). The user's macro signature type
+  ## (`untyped` for "any AST, don't sem-check") is
   ## meaningful at the macro call site, but inside the macro body we want the
   ## parameter to be usable as a `NimNode` (so methods like `len`, `[i]`,
   ## `kind`, `add`, etc. resolve). This rewrite gives us both.
@@ -134,9 +134,10 @@ proc copyParamsRewritingMetatypes(dest: var TokenBuf; params: Cursor;
           dest.takeTree n
           # Slot 2: pragmas
           dest.takeTree n
-          # Slot 3: type — a `param` (a `static` one is a `staticParam`) that
-          # is not `varargs` gets its argument's AST, so its type becomes NimNode
-          if isNode and n.typeKind != VarargsT:
+          # Slot 3: type — a `param` (a `static` one is a `staticParam`) gets
+          # its argument's AST, so its type becomes NimNode; a `varargs` one
+          # gets a list of them
+          if isNode:
             dest.addIdent "NimNode", info
             skip n
           else:
@@ -154,8 +155,8 @@ proc emitImplProc(dest: var TokenBuf; implName: string; macroDecl: Cursor;
   dest.copyInto(globalTags.registerTag("proc"), info):
     dest.addIdent implName, info
     dest.addEmpty3 info                       # exported, pattern, typevars
-    # params: copy verbatim, but swap the type of each `param` that is not
-    # `varargs` for NimNode so the body can call NimNode methods on them
+    # params: copy verbatim, but swap the type of each `param` for NimNode so
+    # the body can call NimNode methods on them
     # without losing the call-site semantics of the declared type
     # (`untyped`: don't sem-check the arg).
     if r.params.isDotToken:

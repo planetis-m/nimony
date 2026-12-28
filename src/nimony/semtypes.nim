@@ -1301,7 +1301,11 @@ proc semLocalTypeImpl*(c: var SemContext; dest: var TokenBuf; n: var Cursor;
       dest.takeInto n:
         if n.hasMore:
           semLocalTypeImpl c, dest, n, InLocalDecl
-          if n.hasMore:
+          if n.hasMore and c.routine.kind == MacroY:
+            # its plugin gets the arguments as they are written
+            c.buildErr dest, n.info, "a macro's `varargs` parameter cannot have a conversion"
+            skip n
+          elif n.hasMore:
             # optional converter
             var it = Item(n: n, typ: c.types.autoType)
             semExpr c, dest, it, {KeepMagics, AllowOverloads}

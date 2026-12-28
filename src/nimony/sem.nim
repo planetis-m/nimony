@@ -4198,6 +4198,16 @@ proc semTypeofLoopBody(c: var SemContext; dest: var TokenBuf; n: var Cursor; bod
   n = body.n
   bodyType = body.typ
 
+proc inVarargsTemplate(c: SemContext): bool =
+  ## Is this the body of a template with a `varargs` parameter, or inside it?
+  result = false
+  var r = c.routine
+  while r != nil and not result:
+    if r.kind == TemplateY:
+      let res = tryLoadSym(r.sym)
+      result = res.status == LacksNothing and hasVarargsSlot(asRoutine(res.decl))
+    r = r.parent
+
 proc semFor(c: var SemContext; dest: var TokenBuf; it: var Item) =
   let info = it.n.info
   var bodyType = c.types.autoType
@@ -4221,6 +4231,14 @@ proc semFor(c: var SemContext; dest: var TokenBuf; it: var Item) =
     # precise "undeclared identifier: 'x'" under the generic "cannot call
     # expression of type auto" (nim-lang/nimony#2553).
     discard "already produced an error"
+  elif dest[beforeCall].kind == TagLit and dest[beforeCall].tagId == TagId(UnpackTagId):
+    if not (hasOneLoopVar(it.n) and inVarargsTemplate(c)):
+      dest.shrink forHeadPos
+      buildErr c, dest, callInfo, UnpackLoopErr
+      it.n = forStart; skip it.n
+      producesNoReturn c, dest, info, it.typ
+      return
+    if iterCall.typ.typeKind == AutoT: iterCall.typ = c.types.untypedType
   elif isIteratorCall(c, dest, beforeCall):
     if isRecursiveInlineIterCall(c, dest, beforeCall):
       dest.shrink beforeCall
@@ -4715,10 +4733,40 @@ type ArrayConstrContext = object
   currentIndex: xint
   firstIdx: xint
   hasFirstIdx: bool
+  hasMeta: bool
 
 proc staysUntyped(arrCtx: ArrayConstrContext; elemType: TypeCursor): bool =
   ## A key or element typed by a template parameter: checked at expansion.
-  isMetaSlot(arrCtx.firstKeyType) or isMetaSlot(elemType)
+  arrCtx.hasMeta or isMetaSlot(arrCtx.firstKeyType) or isMetaSlot(elemType)
+
+proc isMetaParam(c: var SemContext; n: Cursor): bool =
+  ## Is `n` a `typed` or `varargs` parameter of a template? It has no type to
+  ## compare with the other elements of a constructor.
+  result = false
+  if (n.isIdent or n.isSymbol) and inTemplateBody(c):
+    var x = n
+    var buf = createTokenBuf(4)
+    let s = if n.isIdent: semIdent(c, buf, x, {}) else: fetchSym(c, n.symId)
+    if s.kind == ParamY:
+      let res = tryLoadSym(s.name)
+      if res.status == LacksNothing:
+        let t = asLocal(res.decl).typ
+        result = t.typeKind in {TypedT, VarargsT} and isMetaSlot(t)
+
+proc hasMetaParam(c: var SemContext; elems: Cursor): bool =
+  ## Is an element or its key a `typed` or `varargs` parameter?
+  result = false
+  var n = elems
+  while n.hasMore and not result:
+    if n.substructureKind == KvU:
+      result = hasMetaParam(c, sub(n))
+    else:
+      result = isMetaParam(c, n)
+    skip n
+
+proc semConstrElem(c: var SemContext; dest: var TokenBuf; elem: var Item) =
+  if isMetaParam(c, elem.n): elem.typ = c.types.autoType
+  semExpr c, dest, elem
 
 proc semArrayConstrElem(c: var SemContext, dest: var TokenBuf, elem: var Item, it: Item, arrCtx: var ArrayConstrContext) =
   if elem.n.substructureKind == KvU:
@@ -4734,7 +4782,7 @@ proc semArrayConstrElem(c: var SemContext, dest: var TokenBuf, elem: var Item, i
     elem.n.into: # skip KvU
       var key = Item(n: elem.n, typ: indexType)
       var keyBuf = createTokenBuf(16)
-      semExpr c, keyBuf, key
+      semConstrElem c, keyBuf, key
       if key.typ.typeKind notin {AutoT, UntypedT, TypedT} and c.inGenericDefinition == 0 and
           not isOrdinalType(skipModifier(key.typ), allowEnumWithHoles = true):
         c.buildErr(dest, cursorAt(keyBuf, 0).info, "expected ordinal value for array index, got: " & typeToString(key.typ))
@@ -4758,7 +4806,7 @@ proc semArrayConstrElem(c: var SemContext, dest: var TokenBuf, elem: var Item, i
         arrCtx.currentIndex = val
       elem.n = key.n
       var elemBuf = createTokenBuf(16)
-      semExpr c, elemBuf, elem
+      semConstrElem c, elemBuf, elem
       if staysUntyped(arrCtx, elem.typ):
         dest.buildTree KvU, kvInfo: # the key survives to the expansion's check
           dest.add keyBuf
@@ -4770,7 +4818,7 @@ proc semArrayConstrElem(c: var SemContext, dest: var TokenBuf, elem: var Item, i
       inc arrCtx.currentIndex
     else:
       arrCtx.hasFirstIdx = true
-    semExpr c, dest, elem
+    semConstrElem c, dest, elem
 
 proc semBracket(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[SemFlag]) =
   let exprStart = dest.len
@@ -4830,7 +4878,8 @@ proc semBracket(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[
     firstKeyType: c.types.autoType,
     currentIndex: createXint(0'i64),
     firstIdx: createXint(0'i64),
-    hasFirstIdx: false
+    hasFirstIdx: false,
+    hasMeta: hasMetaParam(c, it.n)
   )
 
   semArrayConstrElem(c, dest, elem, it, ctx)
@@ -4951,24 +5000,24 @@ proc semCurly(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[Se
         dest.buildTree RangeU, elem.n.info:
           elemStart = dest.len
           elemInfo = elem.n.info
-          semExpr c, dest, elem
+          semConstrElem c, dest, elem
           if freshElemType:
             # do not save modifier in set type unless it was annotated as such
             # also do not expect it from subsequent elements
             removeModifier(elem.typ)
             freshElemType = false
-          semExpr c, dest, elem
+          semConstrElem c, dest, elem
     elif elem.n.substructureKind == RangeU:
       takeInto dest, elem.n:
-        semExpr c, dest, elem
+        semConstrElem c, dest, elem
         if freshElemType:
           # do not save modifier in set type unless it was annotated as such
           # also do not expect it from subsequent elements
           removeModifier(elem.typ)
           freshElemType = false
-        semExpr c, dest, elem
+        semConstrElem c, dest, elem
     else:
-      semExpr c, dest, elem
+      semConstrElem c, dest, elem
       if freshElemType:
         # do not save modifier in set type unless it was annotated as such
         # also do not expect it from subsequent elements

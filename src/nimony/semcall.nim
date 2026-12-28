@@ -1030,6 +1030,19 @@ proc tryVarargsConverter(c: var SemContext; convMatch: var Match; param: Local, 
     result = true
     convMatch = ensureMove(match)
 
+proc varargsSlot(macroDecl: Cursor; argsLen: int): (int, int) =
+  ## The arguments `result[0] ..< result[1]` fill the `varargs` parameter of the
+  ## macro; -1 without one.
+  result = (-1, -1)
+  let params = asRoutine(macroDecl, SkipInclBody).params
+  if params.substructureKind == ParamsU:
+    var p = sub(params)
+    var i = 0
+    while p.hasMore:
+      if asLocal(p).typ.typeKind == VarargsT: return (i, varargsSlotEnd(p, i, argsLen))
+      inc i
+      skip p
+
 proc runCompiledMacroPlugin(c: var SemContext; dest: var TokenBuf; it: var Item; cs: var CallState; finalFn: SymId) =
   # A macro's plugin binary is compiled when its declaration is semchecked
   # (semdecls: `kind == MacroY and pass == checkBody`), which registers it in
@@ -1046,9 +1059,15 @@ proc runCompiledMacroPlugin(c: var SemContext; dest: var TokenBuf; it: var Item;
     # Serialize arguments to NIF. Prefer `arg.orig` (raw, pre-sem AST) so
     # macros that walk their bodies aren't tripped by sem-attached `(err
     # …)` diagnostics or other sem rewrites the user never wrote.
+    # A `varargs` parameter is one tree, a `(stmts …)` of its arguments.
     var argsBuf = createTokenBuf(30)
     argsBuf.addParLe StmtsS, cs.callNodeInfo
-    for a in cs.args:
+    let (slotStart, slotEnd) = varargsSlot(tryLoadSym(finalFn).decl, cs.args.len)
+    for i in 0..cs.args.len:
+      if i == slotStart: argsBuf.addParLe StmtsS, cs.callNodeInfo
+      if i == slotEnd: argsBuf.addParRi()
+      if i == cs.args.len: break
+      let a = cs.args[i]
       if not cursorIsNil(a.orig):
         argsBuf.addSubtree a.orig
       else:
@@ -1360,7 +1379,12 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
       semExpr c, dest, magicExpr, cs.flags
       it.typ = magicExpr.typ
     elif finalFn.kind == IteratorY and PreferIterators notin cs.flags:
-      buildErr c, dest, cs.callNodeInfo, "Iterators can be called only in `for` statements"
+      if {AllowEmpty, KeepChoices} <= cs.flags:
+        # An argument: a template may put it, an `unpack()` too, where it is
+        # valid. No parameter with a type accepts it.
+        it.typ = c.types.autoType
+      else:
+        buildErrAt c, dest, cs.beforeCall, "Iterators can be called only in `for` statements"
     elif m[idx].inferred.len > 0:
       # Move out of the seq — see convMatch note above. The seq goes out
       # of scope right after resolveOverloads returns.
@@ -1529,6 +1553,18 @@ proc hasGenericRoutine(n: Cursor): bool =
           result = true
         skip n
 
+proc namesMacro(fn: Cursor): bool =
+  ## Is `fn` a macro or a symchoice containing one?
+  result = false
+  if fn.isSymbol:
+    let res = tryLoadSym(fn.symId)
+    result = res.status == LacksNothing and res.decl.symKind == MacroY
+  elif fn.exprKind in {OchoiceX, CchoiceX}:
+    var s = sub(fn)
+    while s.hasMore and not result:
+      result = namesMacro(s)
+      skip s
+
 proc semCall(c: var SemContext; dest: var TokenBuf; it: var Item; flags: set[SemFlag]; source: TransformedCallSource = RegularCall;
               lhsOrig: Cursor = default(Cursor)) =
   var cs = CallState(
@@ -1538,7 +1574,7 @@ proc semCall(c: var SemContext; dest: var TokenBuf; it: var Item; flags: set[Sem
     dest: createTokenBuf(16),
     genericDest: initTokenBuf(),
     source: source,
-    flags: {InTypeContext, AllowEmpty, PreferIterators}*flags
+    flags: {InTypeContext, AllowEmpty, PreferIterators, KeepChoices}*flags
   )
   cs.scope = it.n
   it.n = sub(it.n)
@@ -1681,6 +1717,10 @@ proc semCall(c: var SemContext; dest: var TokenBuf; it: var Item; flags: set[Sem
   cs.fn.n = beginRead(cs.dest)
   for i in 0 ..< cs.args.len:
     cs.args[i].n = cursorAt(cs.dest, argIndexes[i])
+  if inTemplateBody(c) and namesMacro(cs.fn.n):
+    # a macro must see the arguments that a `varargs` parameter stands for
+    for a in cs.args:
+      if a.typ.typeKind == VarargsT or a.n.exprKind == UnpackX: skipSemCheck = true
   if skipSemCheck:
     untypedCall c, dest, it, cs
   else:
