@@ -32,7 +32,7 @@ export VecMode                                # the driver flag's type, for shog
 import vmrewriter                              # the DFA rewrite engine (arith.rewrite.nif)
 import tailcalls                              # runTailCalls (the tail-call encoding)
 import coldguards                             # runColdGuards (guard arms to the body's end)
-import memidioms                              # runMemIdioms (zero-fill loops -> zeroMemIns)
+import memidioms                              # runMemIdioms (zero-fill loops -> zeroMemSpan)
 import ".." / ".." / "lib" / intrinsics       # IntrinsicOp (Stats.memOps)
 export MemOpts                                # the driver flags' type, for shoggoth.nim
 import ".." / nifmodules                      # MainModule + load (type context for aliasing)
@@ -231,7 +231,7 @@ proc optimizeBody(buf: var TokenBuf; suffix: string; st: var Stats;
     cleanupFixpoint(buf, f, st, summaries, m, params, eng)
   # `target.mem.mergeWordBytes` enables merging adjacent constant field
   # stores, native back end only. The loop idioms ran before the inliner
-  # (`recognizeMemLoops`), so a fill or copy loop is a `zeroMemIns`/`copyMemIns`
+  # (`recognizeMemLoops`), so a fill or copy loop is a `zeroMemSpan`/`copyMemSpan`
   # row by the time the vectorizer looks, not vector stores; what is left
   # to do here is merging adjacent constant field stores, which wants the
   # inlined, scalarized code.
@@ -278,7 +278,7 @@ type
 
 proc recognizeMemLoopsInBody(buf: var TokenBuf; suffix: string; st: var Stats;
                              m: ptr MainModule; params: Cursor; target: Target) =
-  ## Zero-fill and copy loops become `zeroMemIns`/`copyMemIns` BEFORE the
+  ## Zero-fill and copy loops become `zeroMemSpan`/`copyMemSpan` BEFORE the
   ## inliner gets to the module. It runs first so that no later pass can hide a
   ## loop from it: the induction-variable pass rewrites a counted loop into the
   ## pointer walk the matcher does not know. The price is the loops that only
@@ -371,8 +371,8 @@ proc optimizeModule*(src: var TokenBuf; suffix: string; st: var Stats;
     if st.vectorized > 0:
       addVecIntrinsicDecls(result, "vec." & suffix,
                            wide = target.vecMode == vecAvx2)
-    if ZeroMemOp in st.memOps: addMemIntrinsicDecl(result, "mem." & suffix, ZeroMemOp)
-    if CopyMemOp in st.memOps: addMemIntrinsicDecl(result, "mem." & suffix, CopyMemOp)
+    if ZeroSpanOp in st.memOps: addMemIntrinsicDecl(result, "mem." & suffix, ZeroSpanOp)
+    if CopySpanOp in st.memOps: addMemIntrinsicDecl(result, "mem." & suffix, CopySpanOp)
     result.closeTag()
   else:
     rebuildTree(result, n, suffix, st, addr summaries, m, eng, target)
@@ -432,8 +432,8 @@ proc processFile*(input, output: string; verify = false;
   if target.vecMode != vecOff:
     addVecIntrinsicDecls(intrinsicDecls, "vec." & suffix,
                          wide = target.vecMode == vecAvx2)
-  if ZeroMemOp in st.memOps: addMemIntrinsicDecl(intrinsicDecls, "mem." & suffix, ZeroMemOp)
-  if CopyMemOp in st.memOps: addMemIntrinsicDecl(intrinsicDecls, "mem." & suffix, CopyMemOp)
+  if ZeroSpanOp in st.memOps: addMemIntrinsicDecl(intrinsicDecls, "mem." & suffix, ZeroSpanOp)
+  if CopySpanOp in st.memOps: addMemIntrinsicDecl(intrinsicDecls, "mem." & suffix, CopySpanOp)
   var d = beginRead(intrinsicDecls)
   while d.hasMore:
     typeCtx.registerProcDecl(d)

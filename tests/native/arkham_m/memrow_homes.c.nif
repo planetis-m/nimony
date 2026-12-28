@@ -1,0 +1,78 @@
+(.nif27)
+(stmts
+ (proc :exit.0 (params (param :code.0 . (i 32))) . (pragmas (importc "exit")) (stmts .))
+ (type :P.0 . (object . (fld :a.0 . (i 32)) (fld :b.0 . (i 32))))
+ (proc :zeroWide.0 (params (param :d.1 . (ptr (i 64)))) . (pragmas (intrinsic "zeroMemIns")) .)
+ (proc :copyWide.0 (params (param :d.2 . (ptr (i 64))) (param :s.2 . (i 64))) . (pragmas (intrinsic "copyMemIns")) .)
+ (proc :cmpWide.0 (params (param :a.3 . (i 64)) (param :b.3 . (i 64))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :zeroBool.0 (params (param :d.4 . (ptr (bool)))) . (pragmas (intrinsic "zeroMemIns")) .)
+ (proc :cmpBool.0 (params (param :a.5 . (bool)) (param :b.5 . (bool))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :zeroObj.0 (params (param :d.6 . (ptr P.0))) . (pragmas (intrinsic "zeroMemIns")) .)
+ (proc :cmpObj.0 (params (param :a.7 . P.0) (param :b.7 . P.0)) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :wide.0 (params (param :a.10 . (i 64)) (param :b.10 . (i 64))) (i 32) .
+  (stmts
+   (var :t.10 . (i 64) a.10)
+   (var :r.10 . (i 32) (instr cmpWide.0 t.10 b.10))
+   (instr copyWide.0 (haddr t.10) b.10)
+   (var :s.10 . (i 32) (instr cmpWide.0 t.10 b.10))
+   (instr zeroWide.0 (haddr t.10))
+   (if (elif (and (and (lt r.10 0) (eq s.10 0)) (eq t.10 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :flag.0 (params (param :a.11 . (bool)) (param :b.11 . (bool))) (i 32) .
+  (stmts
+   (var :t.11 . (bool) a.11)
+   (var :r.11 . (i 32) (instr cmpBool.0 t.11 b.11))
+   (instr zeroBool.0 (haddr t.11))
+   (if (elif (and (lt 0 r.11) (not t.11)) (stmts (ret 0))))
+   (ret 2)))
+ (proc :obj.0 (params (param :p.12 . P.0) (param :q.12 . P.0)) (i 32) .
+  (stmts
+   (var :t.12 . P.0 p.12)
+   (var :r.12 . (i 32) (instr cmpObj.0 p.12 q.12))
+   (instr zeroObj.0 (haddr t.12))
+   (if (elif (and (lt r.12 0) (eq (add (i 32) (dot t.12 a.0) (dot t.12 b.0)) 0)) (stmts (ret 0))))
+   (ret 4)))
+ (proc :copySpan.0 (params (param :d.8 . (ptr (i 32))) (param :s.8 . (ptr (i 32))) (param :n.8 . (i 32))) . (pragmas (intrinsic "copyMemSpan")) .)
+ (proc :cmpSpan.0 (params (param :a.9 . (ptr (i 32))) (param :b.9 . (ptr (i 32))) (param :n.9 . (i 32))) (i 32) (pragmas (intrinsic "cmpMemSpan")) .)
+ (proc :zeroSpan.0 (params (param :d.9 . (ptr (i 32))) (param :n.10 . (i 32))) . (pragmas (intrinsic "zeroMemSpan")) .)
+ (proc :ptrs.0 (params (param :d.13 . (ptr (i 32))) (param :s.13 . (ptr (i 32)))) (i 32) .
+  (stmts
+   (var :r.13 . (i 32) (instr cmpSpan.0 d.13 s.13 8))
+   (instr copySpan.0 d.13 s.13 8)
+   (var :e.13 . (i 32) (instr cmpSpan.0 d.13 s.13 8))
+   (instr zeroSpan.0 d.13 4)
+   (if (elif (and (and (lt 0 r.13) (eq e.13 0)) (eq (deref d.13) 0)) (stmts (ret 0))))
+   (ret 8)))
+ (proc :cmpByte.0 (params (param :a.20 . (u 8)) (param :b.20 . (u 8))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lits.0 (params (param :a.21 . (u 8)) (param :b.21 . (i 64)) (param :c.21 . (bool))) (i 32) .
+  (stmts
+   (var :r.21 . (i 32) (instr cmpByte.0 a.21 (suf 7 "u8")))
+   (var :s.21 . (i 32) (instr cmpWide.0 (suf 4294967297 "i64") b.21))
+   (var :t.21 . (i 32) (instr cmpBool.0 c.21 (false)))
+   (if (elif (and (and (lt 0 r.21) (eq s.21 0)) (lt 0 t.21)) (stmts (ret 0))))
+   (ret 32)))
+ (proc :zeroF32.0 (params (param :d.40 . (ptr (f 32)))) . (pragmas (intrinsic "zeroMemIns")) .)
+ (proc :copyF32.0 (params (param :d.41 . (ptr (f 32))) (param :s.41 . (f 32))) . (pragmas (intrinsic "copyMemIns")) .)
+ (proc :cmpF32.0 (params (param :a.42 . (f 32)) (param :b.42 . (f 32))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :flt32.0 (params (param :a.43 . (f 32)) (param :b.43 . (f 32))) (i 32) .
+  (stmts
+   (var :t.43 . (f 32) a.43)
+   (var :r.43 . (i 32) (instr cmpF32.0 t.43 (suf 1.5 "f32")))
+   (var :u.43 . (i 32) (instr cmpF32.0 t.43 b.43))
+   (instr copyF32.0 (haddr t.43) b.43)
+   (var :s.43 . (i 32) (instr cmpF32.0 t.43 b.43))
+   (instr zeroF32.0 (haddr t.43))
+   (if (elif (and (and (eq r.43 0) (lt 0 u.43)) (and (eq s.43 0) (eq t.43 (suf 0.0 "f32")))) (stmts (ret 0))))
+   (ret 64)))
+ (proc :main.0 (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :bad.0 . (i 32) (call wide.0 (suf 4294967297 "i64") (suf 4294967298 "i64")))
+   (asgn bad.0 (add (i 32) bad.0 (call flag.0 (true) (false))))
+   (var :p.0 . P.0 (oconstr P.0 (kv a.0 1) (kv b.0 2)))
+   (var :q.0 . P.0 (oconstr P.0 (kv a.0 1) (kv b.0 3)))
+   (asgn bad.0 (add (i 32) bad.0 (call obj.0 p.0 q.0)))
+   (asgn bad.0 (add (i 32) bad.0 (call ptrs.0 (addr (dot q.0 a.0)) (addr (dot p.0 a.0)))))
+   (if (elif (neq (dot q.0 b.0) 2) (stmts (asgn bad.0 (add (i 32) bad.0 16)))))
+   (asgn bad.0 (add (i 32) bad.0 (call lits.0 (suf 9 "u8") (suf 4294967297 "i64") (true))))
+   (asgn bad.0 (add (i 32) bad.0 (call flt32.0 (suf 1.5 "f32") (suf -2.5 "f32"))))
+   (call exit.0 (add (i 32) 42 bad.0)))))

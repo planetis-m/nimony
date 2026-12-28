@@ -517,7 +517,7 @@ proc genInstrLLVM(c: var LLVMCode; n: var Cursor; result: var LLValue) =
     var args: seq[LLValue] = @[]
     skip n                                  # the callee symbol
     let firstArg = n
-    let nLocs = if op.isMemOp: memLocOperands(op) else: 0
+    let nLocs = if op.isMemOp and not op.isSpanOp: memLocOperands(op) else: 0
     while n.hasMore:
       var a = LLValue()
       if args.len < nLocs and n.exprKind != HaddrC:
@@ -535,10 +535,11 @@ proc genInstrLLVM(c: var LLVMCode; n: var Cursor; result: var LLValue) =
     elif op.isMemOp:
       # The same lowering as a call to the importc'd C function of that name. The
       # location operands are pointers here (`(haddr L)`, or a bare lvalue's
-      # address); an absent byte count is the size of the first location's type.
+      # address), as a span row's are; without a byte count it is the size of the
+      # first location's type.
       let nLoc = memLocOperands(op)
       var size: LLValue
-      if args.len > nLoc:
+      if op.isSpanOp:
         size = sizeToI64(c, args[nLoc])
       else:
         var inner = firstArg
@@ -552,11 +553,11 @@ proc genInstrLLVM(c: var LLVMCode; n: var Cursor; result: var LLValue) =
                        castDstType: c.llIntBits(c.bits))
         size = sizeToI64(c, res)
       let callArgs =
-        if op == ZeroMemOp: @[args[0], llIntTextC("0", c.prim.i32), size]
+        if op in {ZeroMemOp, ZeroSpanOp}: @[args[0], llIntTextC("0", c.prim.i32), size]
         else: @[args[0], args[1], size]
       let name = case op
-                 of ZeroMemOp: "memset"
-                 of CopyMemOp: "memcpy"
+                 of ZeroMemOp, ZeroSpanOp: "memset"
+                 of CopyMemOp, CopySpanOp: "memcpy"
                  else: "memcmp"
       genMemIntrinsicCall(c, name, callArgs, retType, result)
 

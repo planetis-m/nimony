@@ -176,7 +176,8 @@ proc instrParams(n: Cursor): Cursor =
 proc trApplication(c: var EContext; dest: var TokenBuf; n: var Cursor) =
   ## `(call …)` / `(instr …)`. An instruction's `var` operand is the location,
   ## spelled `(haddr L)`; one that is a pointer already (a `var` parameter, a
-  ## call that returns `var T`) stands for the location it points to.
+  ## call that returns `var T`) stands for the location it points to. The operands
+  ## of a row on memory spans are addresses already (`constparams`).
   var params = instrParams(n)
   let isInstr = not cursorIsNil(params)
   dest.addParLe((if isInstr: "instr" else: "call"), n.info)
@@ -188,7 +189,7 @@ proc trApplication(c: var EContext; dest: var TokenBuf; n: var Cursor) =
       params = default(Cursor)
     while n.hasMore:
       if not cursorIsNil(params) and params.hasMore and
-          asLocal(params).typ.typeKind in {MutT, OutT} and n.exprKind != HaddrX:
+          asLocal(params).typ.typeKind in {MutT, OutT} and n.exprKind notin {HaddrX, AddrX}:
         dest.addParLe("haddr", n.info)
         dest.addParLe("deref", n.info)
         trExpr c, dest, n

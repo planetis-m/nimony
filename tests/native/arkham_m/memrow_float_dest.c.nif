@@ -7,7 +7,7 @@
   (pragmas
    (importc "exit"))
   (stmts .))
- (proc :zeroMemIns.0
+ (proc :zeroMemSpan.0
   (params
    (param :d.0 .
     (ptr
@@ -15,7 +15,7 @@
    (param :n.0 .
     (i 32))).
   (pragmas
-   (intrinsic "zeroMemIns"))
+   (intrinsic "zeroMemSpan"))
   (stmts .))
  (proc :clearLow.0
   (params
@@ -25,8 +25,8 @@
   (stmts
    (var :f.0 .
     (f 32)x.0)
-   (instr zeroMemIns.0
-    (haddr f.0)2)
+   (instr zeroMemSpan.0
+    (addr f.0)2)
    (ret f.0)))
  (proc :main.0
   (params)

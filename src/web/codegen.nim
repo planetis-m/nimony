@@ -1367,11 +1367,12 @@ proc markTaken(g: var WebGen; c: Cursor; taken: var HashSet[SymId]) =
   ## Every name whose address is taken, at any depth. Such a local cannot live
   ## in a function local: nothing can point at one, and a Nim address is an
   ## offset into linear memory. A block-memory row's read locations are bare
-  ## lvalues, but this back end passes their addresses (`genMemRow`).
+  ## lvalues, but this back end passes their addresses (`genMemRow`). A span row's
+  ## operands are `(addr L)` already.
   if c.kind != TagLit: return
   if (c.stmtKind == InstrS or c.exprKind == InstrC) and sub(c).kind == Symbol:
     let op = instrTargetOf(g.prog, sub(c).symId).op
-    if op.isMemOp:
+    if op.isMemOp and not op.isSpanOp:
       var t = c
       t.into:
         skip t                                  # the callee
@@ -2241,38 +2242,39 @@ proc genMemIntrin(g: var WebGen; name: string; t: var Cursor; wantValue: bool) =
     err g, "mem intrinsic not supported yet: " & name
 
 proc genMemRow(g: var WebGen; op: IntrinsicOp; t: var Cursor; wantValue: bool) =
-  ## A block-memory row: its operands are LOCATIONS — the written one spelled
+  ## A block-memory row. The operands of a span row are pointers, followed by the
+  ## byte count. Those of the others are LOCATIONS — the written one spelled
   ## `(haddr L)` (whose value is L's address), the read ones bare lvalues — and
-  ## the byte count is optional: absent, it is the size of the first location's
-  ## type. Lowered like the C function of that name.
-  var loc0 = t
-  if loc0.kind == TagLit and loc0.exprKind == HaddrC: inc loc0
-  let size = byteSize(g, lengType(g, loc0))
+  ## the byte count is the size of the first one's type. Lowered like the C
+  ## function of that name.
+  let isSpan = op.isSpanOp
   let nLoc = memLocOperands(op)
   case op
-  of ZeroMemOp:
-    if wantValue: err g, "zeroMemIns has no value"
+  of ZeroMemOp, ZeroSpanOp:
+    if wantValue: err g, IntrinsicNames[op] & " has no value"
     g.outp.openTree MemFill
-  of CopyMemOp:
-    if wantValue: err g, "copyMemIns has no value"
+  of CopyMemOp, CopySpanOp:
+    if wantValue: err g, IntrinsicNames[op] & " has no value"
     g.outp.openTree MemCopy
   else:
     g.needMemcmp = true
     g.outp.openTree Call
     g.outp.symUse g.memcmpFn
+  var loc0 = t
   for i in 0 ..< nLoc:
-    if t.kind == TagLit and t.exprKind == HaddrC:
-      g.genExprCoerced(t, wU32)               # `(haddr L)`: L's address
+    if isSpan or (t.kind == TagLit and t.exprKind == HaddrC):
+      g.genExprCoerced(t, wU32)               # a pointer, or `(haddr L)`: L's address
     else:
       genAddr(g, t)                           # a bare read location
     skip t
-    if op == ZeroMemOp:
+    if op in {ZeroMemOp, ZeroSpanOp}:
       g.intLitAs(0, false, wI32)              # the fill byte
-  if t.hasMore:
-    g.genExprCoerced(t, wI32)                 # the explicit byte count
+  if isSpan:
+    g.genExprCoerced(t, wI32)                 # the byte count
     skip t
   else:
-    g.intLitAs(size, false, wI32)
+    if loc0.kind == TagLit and loc0.exprKind == HaddrC: inc loc0
+    g.intLitAs(byteSize(g, lengType(g, loc0)), false, wI32)
   while t.hasMore: skip t
   g.outp.closeTag
 
@@ -2308,7 +2310,8 @@ proc genInstr(g: var WebGen; c: Cursor; wantValue: bool) =
     let it = instrTargetOf(g.prog, nm)
     skip t
     case it.op
-    of ZeroMemOp, CopyMemOp, CmpMemOp: genMemRow(g, it.op, t, wantValue)
+    of ZeroMemOp, CopyMemOp, CmpMemOp, ZeroSpanOp, CopySpanOp, CmpSpanOp:
+      genMemRow(g, it.op, t, wantValue)
     of AtomicLoadOp:
       let w = widthOf(scalOf(g, lengType(g, c)))
       g.outp.tree HLoad:

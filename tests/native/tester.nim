@@ -799,6 +799,8 @@ const webUnsupported: seq[string] = @[
   "ulock_wake", "darwin_varargs", "darwin_varargs_many",
   # 5. A constructor of a `{.union.}` type: not implemented there.
   "union_constr",
+  # 6. A block-memory row takes the address of its operands here; a literal has none.
+  "memrow_literals", "memrow_literal_f64",
 ]
 
 const webRunDivergent: seq[string] = @[
@@ -2881,7 +2883,7 @@ const cortexMUnsupported: seq[string] = @[
   "a64_fcsel_select", "a64_vec_instr", "x64_vec128_spill", "x64_vec256_spill", "addrfloat", "float_array_index", "float_global_field",
   "float_global_read", "float_neg_zero", "float_special_values", "fp3264", "fparg_spill",
   "fparith", "fparith2", "fparray", "fpasgn", "fpasgn2", "fpcall", "fpcmp", "fmadd",
-  "fpdeep", "fpderef", "fpfield", "fpfunc", "fpparamspill", "fpspill",
+  "fpdeep", "fpderef", "fpfield", "fpfunc", "fpparamspill", "fpspill", "memrow_literal_f64",
   "global_init_float", "noreturn_float_arg_cycle", "spill_produce_float",
   "store_forward", "uint_literal_to_float", "f32_literal_rounded",
   "div_dividend_staging", "div_min_neg1_slot",

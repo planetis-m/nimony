@@ -1527,7 +1527,7 @@ proc generateFinalBuildFile(c: DepContext; commandLineArgsLengc: seq[string]; pa
             if c.config.x86Level >= 3: vecFlag = "--vectorize:avx2"
           b.addStrLit vecFlag
         if cpuName == "avr":
-          # arkham's AVR emitter has no lowering for the `zeroMemIns` row (nor for a
+          # arkham's AVR emitter has no lowering for the `zeroMemSpan` row (nor for a
           # call to C's `memset`), so the fill-loop recognizer stays off there.
           b.addStrLit "--no-mem-intrinsics"
         elif native:

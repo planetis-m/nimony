@@ -14,12 +14,12 @@
   (stmts (call memcpy.0 d.6 s.6 n.6) (ret 1)))
  (proc :held.0 (params (param :d.7 . (ptr (i 32))) (param :s.7 . (ptr (i 32))) (param :n.7 . (i 32)) (param :u.7 . (i 32))) (i 32) .
   (stmts (var :arr.7 . (ptr (array (i 32) 2)) (cast (ptr (array (i 32) 2)) d.7)) (var :x.7 . (i 32) (at (deref arr.7) (call leaf.0 d.7 s.7 n.7))) (ret (add (i 32) x.7 u.7))))
- (proc :copyMemIns.0 (params (param :d.9 . (ptr (i 32))) (param :s.9 . (i 32)) (param :n.9 . (i 32))) . (pragmas (intrinsic "copyMemIns")) .)
- (proc :cmpMemIns.0 (params (param :a.10 . (i 32)) (param :b.10 . (i 32)) (param :n.10 . (i 32))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :copyMemSpan.0 (params (param :d.9 . (ptr (i 32))) (param :s.9 . (ptr (i 32))) (param :n.9 . (i 32))) . (pragmas (intrinsic "copyMemSpan")) .)
+ (proc :cmpMemSpan.0 (params (param :a.10 . (ptr (i 32))) (param :b.10 . (ptr (i 32))) (param :n.10 . (i 32))) (i 32) (pragmas (intrinsic "cmpMemSpan")) .)
  (proc :copyrow.0 (params (param :t.11 . (ptr (i 32))) (param :z.11 . (i 32)) (param :n.11 . (i 32))) (i 32) .
-  (stmts (instr copyMemIns.0 (haddr (deref t.11)) z.11 n.11) (ret (add (i 32) (deref t.11) n.11))))
+  (stmts (instr copyMemSpan.0 (addr (deref t.11)) (addr z.11) n.11) (ret (add (i 32) (deref t.11) n.11))))
  (proc :cmprow.0 (params (param :t.12 . (i 32)) (param :z.12 . (i 32)) (param :n.12 . (i 32))) (i 32) .
-  (stmts (var :r.12 . (i 32) (instr cmpMemIns.0 t.12 z.12 n.12)) (ret (add (i 32) r.12 n.12))))
+  (stmts (var :r.12 . (i 32) (instr cmpMemSpan.0 (addr t.12) (addr z.12) n.12)) (ret (add (i 32) r.12 n.12))))
  (proc :main.0 (params) (i 32) (pragmas (exportc "main"))
   (stmts
    (var :src.0 . (array (i 32) 2) .) (var :dst.0 . (array (i 32) 2) .)

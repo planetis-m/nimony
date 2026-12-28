@@ -165,12 +165,12 @@ proc genInstr(c: var GeneratedCode; n: var Cursor) =
         c.add ParRi
       while n.hasMore: skip n
     elif op.isMemOp:
-      # The operands are locations: the written one spelled `(haddr L)` (rendered
+      # The operands of a span row are pointers, followed by the byte count. Those
+      # of the others are locations: the written one spelled `(haddr L)` (rendered
       # `&L`) like any intrinsic's `var` operand, the read ones bare lvalues, whose
-      # address is taken here. The byte count is optional: absent, it is the size
-      # of the first operand.
+      # address is taken here; the byte count is the size of the first one.
       template genLocAddr(n: var Cursor) =
-        if n.exprKind == HaddrC:
+        if op.isSpanOp or n.exprKind == HaddrC:
           genx c, n
         else:
           c.add "&("
@@ -183,10 +183,10 @@ proc genInstr(c: var GeneratedCode; n: var Cursor) =
       for i in 0 ..< memLocOperands(op):
         if i > 0: c.add Comma
         genLocAddr n
-        if i == 0 and op == ZeroMemOp: c.add ", 0"
+        if i == 0 and op in {ZeroMemOp, ZeroSpanOp}: c.add ", 0"
       c.add Comma
-      if n.hasMore:
-        genx c, n                           # the explicit byte count
+      if op.isSpanOp:
+        genx c, n                           # the byte count
       else:
         c.add "sizeof(*("
         var f = first

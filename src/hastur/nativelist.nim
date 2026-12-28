@@ -291,8 +291,10 @@ const
     # `copyMem`/`zeroMem` on `addr` of a scalar local: arkham lowers the call as a
     # register move (`core/scalarmem.nim`) — the address and the call both vanish.
     "tests/nimony/opt/topt_scalar_memops",
-    # block-memory rows on locals that live in registers unless the analyser says otherwise
+    # block-memory rows: whole locations may live in registers, spans may not
     "tests/nimony/opt/topt_memrow_regs",
+    # the same rows on operands with a computed base while the registers are full
+    "tests/nimony/intrinsics/tmemrow_crowded",
     # adjacent constant field stores merged into one wider store: native only
     # (the C backend's strict aliasing forbids it), so only this run checks it
     "tests/nimony/opt/topt_store_merge",

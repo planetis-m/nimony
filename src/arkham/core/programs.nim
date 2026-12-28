@@ -90,6 +90,7 @@ type
     retType*: Cursor         ## the proc's return type (drives `getType` + the result slot)
     argBits*: int            ## the width `W` the row bound, read off the first integer
                              ## operand: what distinguishes a 32- from a 64-bit form
+    lastType*: Cursor        ## the last parameter's type (`memRowType`)
 
   ProcInfo* = object
     asmName*: SymId          ## the proc's asm-NIF name (entry → `main.0`)
@@ -671,6 +672,23 @@ proc firstIntParamBits(decl: Cursor): int =
             while pc.hasMore: skip pc
     while c.hasMore: skip c
 
+proc lastParamType(decl: Cursor): Cursor =
+  ## The type of a proc's last parameter, a nil cursor if it has none.
+  result = default(Cursor)
+  var c = decl
+  c.into:
+    inc c                                   # name → params
+    if c.kind == TagLit:
+      var pc = c
+      pc.into:
+        while pc.hasMore:
+          pc.into:                          # (param :name pragmas type)
+            inc pc                          # name
+            skip pc                         # pragmas
+            result = pc
+            while pc.hasMore: skip pc
+    while c.hasMore: skip c
+
 proc fixedParamCount(decl: Cursor): int =
   ## How many parameters a `{.varargs.}` importc declares BEFORE its variadic
   ## tail, or `-1` when the proc is not variadic. Leng materializes the marker as
@@ -1092,7 +1110,8 @@ proc collect*(buf: var TokenBuf; inputPath: string; tags: TagPool;
           # emit, no extern to import and no call target. Applications of it arrive as
           # `(instr …)`, which never routes through `callTarget`.
           result.instrTarget[pname] = InstrTarget(op: intrinsic, retType: retType,
-                                                  argBits: firstIntParamBits(procStart))
+                                                  argBits: firstIntParamBits(procStart),
+                                                  lastType: lastParamType(procStart))
         elif importcN in ["memcpy", "memmove", "memset", "memcmp"]:
           # C mem* intrinsic: lowered inline (no libc dependency) — see genMemIntrin.
           declareExtern(isInlined = true)
@@ -1363,7 +1382,8 @@ proc instrTargetOf*(p: var Program; sym: SymId): InstrTarget =
   if op == NoIntrinsicOp:
     raiseAssert "arkham: (instr …) on a proc without an instruction/intrinsic pragma: " &
       symString(p.pool, sym)
-  result = InstrTarget(op: op, retType: retType, argBits: firstIntParamBits(declCur))
+  result = InstrTarget(op: op, retType: retType, argBits: firstIntParamBits(declCur),
+                       lastType: lastParamType(declCur))
   p.instrTarget[sym] = result
 
 proc gvarRefName*(p: var Program; sym: SymId): SymId =
@@ -1811,8 +1831,8 @@ proc collectInstrCallees(n: Cursor; seen: var HashSet[SymId];
     skip n
 
 proc memIntrinsicProcs*(p: var Program): Table[SymId, IntrinsicOp] =
-  ## Every intrinsic proc APPLIED in this module whose row is a block-memory row
-  ## (`zeroMemIns`/`copyMemIns`/`cmpMemIns`), mapped to that row. Only an
+  ## Every intrinsic proc APPLIED in this module whose row works on memory spans
+  ## (`zeroMemSpan`/`copyMemSpan`/`cmpMemSpan`), mapped to that row. Only an
   ## application whose byte count is a RUNTIME value runs a loop
   ## (`memRowIsLoop`); the analyser and the planner see that one as a call point.
   result = initTable[SymId, IntrinsicOp]()
@@ -1826,21 +1846,28 @@ proc memIntrinsicProcs*(p: var Program): Table[SymId, IntrinsicOp] =
       while b.hasMore: (collectInstrCallees(b, seen, callees, p.facts); skip b)
   for id in callees:
     let op = instrTargetOf(p, id).op
-    if op.isMemOp: result[id] = op
+    if op.isSpanOp: result[id] = op
 
 # ── the block-memory rows ─────────────────────────────────────────────────────
 #
-#   (instr zeroMemIns (haddr D) [N])
-#   (instr copyMemIns (haddr D) S [N])
-#   (instr cmpMemIns  A B [N])                 ; a value: memcmp's sign
+#   (instr zeroMemIns (haddr D))
+#   (instr copyMemIns (haddr D) S)
+#   (instr cmpMemIns  A B)                     ; a value: memcmp's sign
 #
-# The operands are LOCATIONS: the written one is spelled `(haddr D)` like every
-# intrinsic's `var` operand, the read ones are the lvalues themselves. The byte
-# count is optional and defaults to the size of the first location's type. They
-# are instructions like any other: `x = 0`, a move, a compare, or straight-line
-# memory operations for an aggregate or a span. Only a count that is not a
-# literal needs a loop, which is lowered like a call to C's `memset`/`memcpy`/
-# `memcmp` and is therefore a call point (`memRowIsLoop`).
+# The operands are whole LOCATIONS: the written one is spelled `(haddr D)` like
+# every intrinsic's `var` operand, the read ones are the lvalues themselves, or
+# `(haddr S)` for a type that is passed by reference. A read operand can also be a
+# value, which the optimizer puts in the place of a variable that it knows. They are `x = 0`, a move and
+# a compare, wherever the locations live.
+#
+#   (instr zeroMemSpan P N)
+#   (instr copyMemSpan P Q N)
+#   (instr cmpMemSpan  P Q N)                  ; a value: memcmp's sign
+#
+# The operands are POINTERS, `(addr L)` for a location, to N bytes of memory. A
+# constant N is straight-line code. Any other needs a loop, which is lowered like
+# a call to C's `memset`/`memcpy`/`memcmp` and is therefore a call point
+# (`memRowIsLoop`).
 
 proc memRowOperands*(instr: Cursor): seq[Cursor] =
   ## The operands of the row application `instr`, past the callee.
@@ -1854,6 +1881,17 @@ proc memRowLoc*(n: Cursor): Cursor =
   ## The location an operand names: `(haddr L)` → `L`, a bare lvalue → itself.
   result = n
   if n.kind == TagLit and n.exprKind == HaddrC: inc result
+
+proc memRowType*(p: var Program; instr: Cursor): Cursor =
+  ## The type of the locations a row on whole locations works on. It is read off
+  ## the intrinsic's declaration, never off an operand: a read operand can be a
+  ## literal, whose own type says nothing about the size of the location.
+  let ops = memRowOperands(instr)
+  result = instrTargetOf(p, sub(instr).symId).lastType
+  let last = ops[^1]
+  if last.kind == TagLit and last.exprKind == HaddrC:
+    let r = resolveType(p, result)
+    if r.kind == TagLit and r.typeKind in {PtrT, AptrT}: result = sub(r)
 
 proc isConstCount*(n: Cursor): bool =
   ## Is the byte count `n` a compile-time constant — a literal, `sizeof`/`alignof`,
@@ -1884,72 +1922,21 @@ proc isConstCount*(n: Cursor): bool =
     else: result = false
   else: result = false
 
-proc memRowCountArg*(ops: seq[Cursor]; op: IntrinsicOp): Cursor =
-  ## The byte-count operand, or a nil cursor when it is absent (then the count is
-  ## the size of the first location's type).
-  let nLoc = memLocOperands(op)
-  result = if ops.len > nLoc: ops[nLoc] else: default(Cursor)
-
-type
-  MemRowForm* = enum
-    ## What a row without a loop is lowered to. `memRowForm` alone decides it; the
-    ## analyser reads off it which operands need an address (`memRowAddressed`), and
-    ## `emitMemInstr` of each back end selects its code by it.
-    mrNothing    ## no byte
-    mrWhole      ## `D = 0` or `D = S`, the assignment of the whole location
-    mrMask       ## some bytes of an integer variable: a mask if `D` is in a register;
-                 ## if it is in memory, the same as `mrMemory`
-    mrCompare    ## a compare of two values in registers
-    mrMemory     ## moves or compares of the bytes in memory
-
-proc constFold*(p: var Program; c: Cursor): (bool, int64)
-
-proc memRowForm*(p: var Program; ops: seq[Cursor]; op: IntrinsicOp;
-                 slot: AsmSlot): tuple[form: MemRowForm, size: int] =
-  ## The form and the byte count of a row whose first location has the type `slot`.
-  let countArg = memRowCountArg(ops, op)
-  var size = slot.size
-  if not cursorIsNil(countArg):
-    let (ok, v) = constFold(p, countArg)
-    assert ok, "arkham: a block-memory row's constant count did not fold"
-    size = int(v)
-  # Not a scalar wider than a register (a 64-bit value on a 32-bit target).
-  let scalar = slot.kind in {AInt, AUInt, AFloat} and slot.size in [1, 2, 4, 8] and
-               slot.size <= wordSize()
-  let form =
-    if size == 0: mrNothing
-    elif op == CmpMemOp:
-      if scalar and size <= slot.size: mrCompare else: mrMemory
-    elif size == slot.size and (scalar or (op == CopyMemOp and slot.kind == AMem)): mrWhole
-    elif scalar and not slot.isFloat and size < slot.size and
-         memRowLoc(ops[0]).kind == Symbol: mrMask
-    else: mrMemory
-  result = (form: form, size: size)
-
-proc memRowAddressed*(form: MemRowForm; op: IntrinsicOp): int =
-  ## The first location operand that must have an address, and so every one after it.
-  case form
-  of mrMemory: 0
-  of mrMask: 1                                  # `D` may stay in its register
-  of mrNothing, mrWhole, mrCompare: memLocOperands(op)
-
 proc memRowIsLoop*(instr: Cursor; op: IntrinsicOp): bool =
   ## A row whose byte count is a runtime value: lowered as a loop, a call point.
-  let n = memRowCountArg(memRowOperands(instr), op)
-  not cursorIsNil(n) and not isConstCount(n)
+  op.isSpanOp and not isConstCount(memRowOperands(instr)[^1])
 
 proc memRowArgs*(instr: Cursor; op: IntrinsicOp; lits: var TokenBuf): seq[Cursor] =
-  ## The loop's three operands in the order it takes them — `(dest, 0, n)` for a
-  ## fill, `(dest, src, n)` / `(a, b, n)` otherwise; the first `memLocOperands(op)`
-  ## are LOCATIONS, of which the emitter passes the address. The fill byte is a
-  ## literal in `lits`, which the caller keeps alive while the cursors are in use
-  ## (a literal needs no position lookup, so a cursor into another buffer is fine
-  ## there).
+  ## The arguments of the C function a span row's loop is: `(dest, 0, n)` for a
+  ## fill, `(dest, src, n)` / `(a, b, n)` otherwise. The fill byte is a literal in
+  ## `lits`, which the caller keeps alive while the cursors are in use (a literal
+  ## needs no position lookup, so a cursor into another buffer is fine there).
   let args = memRowOperands(instr)
-  lits.addIntLit 0
-  result = @[args[0]]
-  result.add(if op == ZeroMemOp: cursorAt(lits, 0) else: args[1])
-  result.add args[memLocOperands(op)]
+  if op == ZeroSpanOp:
+    lits.addIntLit 0
+    result = @[args[0], cursorAt(lits, 0), args[1]]
+  else:
+    result = args
 
 proc aggrByteSize*(p: var Program; typeSym: SymId): int =
   typeSymSizeAlign(p, typeSym)[0]

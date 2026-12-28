@@ -7,8 +7,8 @@
 #    distribution, for details about the copyright.
 #
 
-## Replaces element-wise zero-fill loops with one `zeroMemIns` intrinsic and puts
-## a `copyMemIns` in front of element-wise copy loops (nimony#2350). Both are
+## Replaces element-wise zero-fill loops with one `zeroMemSpan` intrinsic and puts
+## a `copyMemSpan` in front of element-wise copy loops (nimony#2350). Both are
 ## `(instr …)` applications of declarations this pass adds to the module
 ## (`addMemIntrinsicDecl`): an intrinsic has no body, so unlike a call to
 ## `c_memset` there is no definition DCE (which ran before us) could have
@@ -36,7 +36,7 @@
 ## labels nobody jumps to that inlining leaves behind. It becomes
 ##
 ##   (ite (lt IV HI)
-##     (stmts (instr zeroMemIns (haddr (at B IV)) (mul (i -1) COUNT (sizeof E)))
+##     (stmts (instr zeroMemSpan (addr (at B IV)) (mul (i -1) COUNT (sizeof E)))
 ##            (asgn IV HI))              ; the value the loop left behind
 ##     .)
 ##
@@ -44,7 +44,7 @@
 ## included.
 ##
 ## **What makes it sound.** The loop evaluates `B`/`P` and `HI` once per
-## iteration and `zeroMemIns` evaluates them once, so the rewrite is valid only
+## iteration and `zeroMemSpan` evaluates them once, so the rewrite is valid only
 ## when no element store can change them. A value rooted at a local whose
 ## address is never taken cannot be reached by a store through a pointer. A
 ## load in them (a field behind a `deref`, a global) is protected by type-based
@@ -77,7 +77,7 @@
 ## untouched loop, guarded by a runtime test that the byte ranges are disjoint:
 ##
 ##   (ite (and (lt IV HI) DISJOINT)
-##     (stmts (instr copyMemIns (haddr D[IV]) S[IV] N) (asgn IV HI)) .)
+##     (stmts (instr copyMemSpan (addr D[IV]) (addr S[IV]) N) (asgn IV HI)) .)
 ##   (ite (lt IV HI) …)                   ; finds IV == HI and skips the loop
 ##
 ## so an overlapping copy still runs the loop it always ran, and no label in
@@ -91,7 +91,7 @@ import ".." / typenav                         # getType / registerLocal / scopes
 import patchsets
 import vmrewriter                             # subtreeEqual
 import countedloops                           # detectGuardedLoop
-import ".." / ".." / "lib" / intrinsics       # ZeroMemOp / CopyMemOp
+import ".." / ".." / "lib" / intrinsics       # ZeroSpanOp / CopySpanOp
 
 type
   LeafKind = enum
@@ -116,7 +116,7 @@ type
 
   MemOpts* = object
     ## What the target allows. The driver fills it from the command line.
-    intrinsics*: bool                ## the back end lowers the `zeroMemIns`/`copyMemIns` rows
+    intrinsics*: bool                ## the back end lowers the `zeroMemSpan`/`copyMemSpan` rows
     mergeWordBytes*: int             ## > 0: merge adjacent constant field stores
                                      ## into stores up to this many bytes (a
                                      ## little-endian target that does not
@@ -575,14 +575,6 @@ proc emitAddr(b: var TokenBuf; elem: Cursor) =
   b.addSubtree elem
   b.closeTag()
 
-proc emitLoc(b: var TokenBuf; elem: Cursor) =
-  ## A block-memory row's written location operand: `(haddr ELEM)`, the spelling
-  ## of every intrinsic's `var` operand — the element itself, not a pointer value
-  ## (`intrinsics.ptLoc`). A read location is the bare element.
-  b.openTag TagId(HaddrC)
-  b.addSubtree elem
-  b.closeTag()
-
 proc emitFinalIv(b: var TokenBuf; lm: LoopMatch) =
   ## `(asgn IV <the value the loop leaves in it>)`.
   b.openTag TagId(AsgnS)
@@ -600,14 +592,14 @@ proc emitFinalIv(b: var TokenBuf; lm: LoopMatch) =
 func memIntrinsicName(op: IntrinsicOp; suffix: string): string =
   ## The module-local declaration an `(instr …)` this pass emits names; see
   ## `addMemIntrinsicDecl`.
-  (if op == CopyMemOp: "copyMemIns." else: "zeroMemIns.") & suffix
+  IntrinsicNames[op] & "." & suffix
 
 proc emitMemStmt(b: var TokenBuf; lm: LoopMatch; name: string; isCopy: bool) =
-  ## `(instr zeroMemIns (haddr DST) N)` / `(instr copyMemIns (haddr DST) SRC N)`.
+  ## `(instr zeroMemSpan (addr DST) N)` / `(instr copyMemSpan (addr DST) (addr SRC) N)`.
   b.openTag TagId(InstrS)
   b.addSymUse name
-  emitLoc(b, lm.lhs)
-  if isCopy: b.addSubtree lm.value
+  emitAddr(b, lm.lhs)
+  if isCopy: emitAddr(b, lm.value)
   emitBytes(b, lm)
   b.closeTag()
 
@@ -679,7 +671,7 @@ proc tryLoop(s: var MemScan; w: Cursor) =
       else: byteValue(s, lm.value, lm.elemType, byteVal) and byteVal == 0
     if valueOk and baseInvariant(s, lm.lhs, lm.iv, stored) and boundOk(s, lm, stored):
       let guarded = isCopy and not staticallyDisjoint(s, lm.lhs, lm.value)
-      let op = if isCopy: CopyMemOp else: ZeroMemOp
+      let op = if isCopy: CopySpanOp else: ZeroSpanOp
       s.used.incl op
       let start = s.scratch.len
       emitReplacement(s.scratch, lm, memIntrinsicName(op, s.suffix), isCopy, guarded)
@@ -1014,16 +1006,14 @@ proc addMemIntrinsicDecl*(dest: var TokenBuf; suffix: string; op: IntrinsicOp) =
   dest.addSymDef name
   dest.openTag TagId(ParamsT)
   let nLoc = memLocOperands(op)
-  for i in 0 .. nLoc:                         # the locations, then the byte count
+  for i in 0 .. nLoc:                         # the spans, then the byte count
     dest.openTag TagId(ParamU)
     dest.addSymDef "a" & $i & "." & name
     dest.addDotToken()
-    if i == 0:
-      dest.openTag TagId(PtrT)                # the written location: a `var` param
+    if i < nLoc:
+      dest.openTag TagId(PtrT)
       emitIntType(dest, UT)
       dest.closeTag()
-    elif i < nLoc:
-      emitIntType(dest, UT)                   # the read location (by value)
     else:
       emitIntType(dest, IT)                   # the byte count
     dest.closeTag()                           # param
@@ -1040,7 +1030,7 @@ proc addMemIntrinsicDecl*(dest: var TokenBuf; suffix: string; op: IntrinsicOp) =
 proc runMemIdioms*(buf: var TokenBuf; m: ptr MainModule; params: Cursor;
                    opts: MemOpts; suffix: string;
                    used: var set[IntrinsicOp]): int =
-  ## Replace every zero-fill loop in the body with a `zeroMemIns` and put a `copyMemIns` in
+  ## Replace every zero-fill loop in the body with a `zeroMemSpan` and put a `copyMemSpan` in
   ## front of every copy loop; returns how many. `used` collects the rows the
   ## module then needs declarations for (`addMemIntrinsicDecl`).
   ## `m` must have the proc's scope open with its params registered.
