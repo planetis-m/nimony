@@ -1974,13 +1974,26 @@ proc trCallStmt(c: var Context; n: var Cursor) =
   invalidateForCall(c, call)
   if c.loopStack.len > 0 and callIsNoReturn(c, call): markExits(c, SymId(0))
 
+proc trSelector(c: var Context; n: var Cursor) =
+  ## The first condition of an `if`/`ite` and the selector of a `case` run
+  ## whenever the statement does, in the block that holds the statement: a load
+  ## in them is not under the branch, and a temp for it is declared in front of
+  ## the statement, where the code after it can read the temp too.
+  let anchor = c.stmtStack.pop()
+  trExpr(c, n)
+  c.stmtStack.add anchor
+
 proc trIf(c: var Context; n: var Cursor) =
   openBranches c
+  var first = true
   n.loopInto:
     case n.substructureKind
     of ElifU:
       n.into:
-        if n.hasMore: trExpr(c, n)
+        if n.hasMore:
+          if first: trSelector(c, n)
+          else: trExpr(c, n)
+          first = false
         openBranch c
         if n.hasMore: tr(c, n)
         while n.hasMore: skip n
@@ -1999,7 +2012,7 @@ proc trIte(c: var Context; n: var Cursor) =
   ## `(ite C T E|.)`: `trIf`'s two-branch case.
   openBranches c
   n.into:
-    if n.hasMore: trExpr(c, n)           # condition
+    if n.hasMore: trSelector(c, n)       # condition
     if n.hasMore:
       openBranch c
       tr(c, n)                           # then
@@ -2013,7 +2026,7 @@ proc trIte(c: var Context; n: var Cursor) =
 
 proc trCase(c: var Context; n: var Cursor) =
   n.into:
-    if n.hasMore: trExpr(c, n)
+    if n.hasMore: trSelector(c, n)
     openBranches c
     while n.hasMore:
       case n.substructureKind
@@ -2578,6 +2591,31 @@ when isMainModule:
     assertUnchanged(
       "(stmts (while c.0.M (stmts " &
       "(if (elif g.0.M (asgn y.0.M (dot (deref (deref pp.0.M)) fld.0.M)))))))")
+
+  block loop_condition_load_hoisted:
+    # The condition itself is not behind the `if`: its load runs on every
+    # iteration, and the code after the statement reads the same temp.
+    chk(
+      "(stmts (while c.0.M (stmts " &
+      "(ite (lt 3 (dot (deref (deref pp.0.M)) fld.0.M)) (stmts (asgn w.0.M 1)) .) " &
+      "(asgn y.0.M (dot (deref (deref pp.0.M)) fld.0.M)))))",
+      "(stmts (var :`cse.1 . . (dot (deref (deref pp.0.M)) fld.0.M)) " &
+      "(while c.0.M (stmts " &
+      "(ite (lt 3 `cse.1) (stmts (asgn w.0.M 1)) .) " &
+      "(asgn y.0.M `cse.1))))")
+
+  block condition_load_shared_after_if:
+    # Straight-line twin; the second condition of an `if` may not run, so a
+    # load that starts there is not shared with the code after the statement.
+    chk(
+      "(stmts (if (elif (lt 3 (dot x.0.M fld.0.M)) (stmts (asgn w.0.M 1)))) " &
+      "(asgn y.0.M (dot x.0.M fld.0.M)))",
+      "(stmts (var :`cse.1 . . (dot x.0.M fld.0.M)) " &
+      "(if (elif (lt 3 `cse.1) (stmts (asgn w.0.M 1)))) (asgn y.0.M `cse.1))")
+    assertUnchanged(
+      "(stmts (if (elif a.0.M (stmts (asgn w.0.M 1))) " &
+      "(elif (lt 3 (dot x.0.M fld.0.M)) (stmts (asgn w.0.M 2)))) " &
+      "(asgn y.0.M (dot x.0.M fld.0.M)))")
 
   block loop_guarded_load_cse_in_branch:
     # Two loads in the same arm still share a temp; the decl stays in the arm.
