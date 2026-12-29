@@ -1008,7 +1008,7 @@ proc genLvalueLLVM(c: var LLVMCode; n: var Cursor; result: var LLValue) =
     n.into:
       skip n
       skip n
-      genLvalueLLVM(c, n, result)
+      genAggregateBase(c, n, result)
       while n.hasMore: skip n
   of SufC, ParC, AddrC, HaddrC, NilC, InfC, NeginfC, NanC, FalseC, TrueC, DefinedC,
      AndC, OrC, NotC, NegC, SizeofC, AlignofC, OffsetofC,
