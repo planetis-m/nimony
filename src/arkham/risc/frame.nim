@@ -23,6 +23,7 @@ import "../core" / [asmslots, machinedesc, planner, programs, asmbuf,
                     mirrors, regbind, abi]
 import machine_a64 as machine
 from machine_cortexm import nil
+from cortexm import nil
 import emit, mem, aggr, value
 
 proc wideParamToHome(g: var CodeGen; nm: SymId; firstArg: int)
@@ -65,10 +66,28 @@ proc frameSaveFSlot(g: var CodeGen; f: FReg; off: int; storing: bool) =
       g.ab.freg(f, 32)
       g.ab.tree MemX: (g.ab.rawReg SP; g.ab.intLit off)
 
+proc interruptFpRegs(g: CodeGen): seq[FReg] {.inline.} =
+  ## The FP registers any Cortex-M proc may destroy and the hardware does not stack.
+  if g.isInterrupt and g.md.arch == ThumbM:
+    @[machine_cortexm.FloatIP, g.md.floatBridgeReg]
+  else: @[]
+
 proc framePushBytesBlock(g: CodeGen): int {.inline.} =
   ## lr + every saved callee-saved register, integer and float, rounded to the
   ## 8-byte alignment AAPCS32 wants at a public interface.
-  ((1 + g.frameRegs.len + g.frameFRegs.len) * 4 + 7) and not 7
+  ((1 + g.frameRegs.len + g.frameFRegs.len + g.interruptFpRegs.len) * 4 + 7) and not 7
+
+proc interruptFpSaves(g: var CodeGen; storing: bool) =
+  ## A Cortex-M handler's `interruptFpRegs`, above the rest of the block. Saved
+  ## whenever the core has an FPU: EXC_RETURN tells only whether the code directly
+  ## below used it, and that may be a handler which has not saved them yet.
+  let regs = g.interruptFpRegs
+  if regs.len == 0: return
+  let done = g.freshLabel()
+  cortexm.emitSkipWithoutFpu(g, done)
+  for i in 0 ..< regs.len:
+    g.frameSaveFSlot(regs[i], 4 * (1 + g.frameRegs.len + g.frameFRegs.len + i), storing)
+  g.emLab(done)
 
 proc framePushBlock(g: var CodeGen) =
   ## The `BlockFrame` prologue: lower SP once, then store the link register and
@@ -84,6 +103,7 @@ proc framePushBlock(g: var CodeGen) =
     g.frameSaveSlot(g.frameRegs[i], 4 * (i + 1), storing = true)
   for i in 0 ..< g.frameFRegs.len:
     g.frameSaveFSlot(g.frameFRegs[i], 4 * (1 + g.frameRegs.len + i), storing = true)
+  g.interruptFpSaves(storing = true)
 
 proc framePopBlock(g: var CodeGen) =
   for i in 0 ..< g.frameFRegs.len:
@@ -91,6 +111,7 @@ proc framePopBlock(g: var CodeGen) =
   for i in 0 ..< g.frameRegs.len:
     g.frameSaveSlot(g.frameRegs[i], 4 * (i + 1), storing = false)
   g.frameSaveSlot(g.md.linkReg, 0, storing = false)
+  g.interruptFpSaves(storing = false)
   g.ab.tree AddA64: (g.ab.rawReg SP; g.ab.intLit g.framePushBytesBlock)
 
 proc framePush*(g: var CodeGen) =
@@ -308,14 +329,21 @@ proc computeFrame*(g: var CodeGen; hasCall: bool) =
   # pads that instead — pad here as well and every odd-length list would take two
   # filler words instead of one.
   if g.isInterrupt:
-    # A trap arrives on top of arbitrary code and NOTHING was stacked for it, so
-    # what an ordinary proc may destroy freely is exactly what a handler may not.
-    # `convClobbersGpr` is that set — the ABI's own answer to "what does a call
-    # destroy" — and saving all of it is the only description that does not
-    # require knowing which registers the body and the emitter between them
-    # happened to touch. `linkReg` is already word 0 of the block.
-    for r in g.md.convClobbersGpr:
-      if r != g.md.linkReg and r notin g.frameRegs: g.frameRegs.add r
+    # A handler runs between two instructions of arbitrary code, so what an
+    # ordinary proc may destroy freely is exactly what it may not, except for what
+    # the hardware stacked. That set is saved whole: the body, the emitter and
+    # every callee destroy registers no plan names. `linkReg` is already word 0 of
+    # the block.
+    if g.md.arch == ThumbM:
+      # The hardware stacks `convClobbersGpr`. The bridges and `&result` are
+      # callee-saved under AAPCS32, but no proc here saves them.
+      for r in R0..R12:
+        if r in g.md.bridgeRegs or r == g.md.indirectResultReg: g.frameRegs.add r
+    else:
+      # RV32: a trap stacks nothing. Not complete: `x9`, the selector's `x31` and
+      # the volatile float registers are not saved.
+      for r in g.md.convClobbersGpr:
+        if r != g.md.linkReg and r notin g.frameRegs: g.frameRegs.add r
   g.frameFRegs = @[]
   for f in g.md.floatCalleeSaved:
     if f in g.plan.usedCalleeF: g.frameFRegs.add f

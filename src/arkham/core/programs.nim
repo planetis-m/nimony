@@ -40,12 +40,15 @@ type
                              ## outgoing stack-argument area (Win64 shadow space + the
                              ## 5th+ arguments). Darwin externs declare no signature and
                              ## leave this nil — they marshal into raw ABI registers.
+    inlined*: bool           ## arkham compiles a CALL to it inline (`memcpy`, a bit
+                             ## builtin): only a use as a value needs the C function
 
   CallTarget* = object
     asmName*: SymId          ## the asm-NIF symbol to call
     extern*: bool            ## true → (extcall), false → (call)
     syscall*: bool           ## true → a Linux syscall: emitted as a `(syproc …)` and
                              ## invoked inline via `(syscall)`/`(svc)` (no libc, no PLT)
+    sysName*: string         ## the syscall's C name (when `syscall`)
     sysNr*: int              ## x86-64 Linux syscall number (when `syscall`)
     sysNrA64*: int           ## AArch64 Linux syscall number (when `syscall`); `-1` if
                              ## the name has no syscall on that arch
@@ -87,6 +90,7 @@ type
     retType*: Cursor         ## the proc's return type (drives `getType` + the result slot)
     argBits*: int            ## the width `W` the row bound, read off the first integer
                              ## operand: what distinguishes a 32- from a 64-bit form
+    lastType*: Cursor        ## the last parameter's type (`memRowType`)
 
   ProcInfo* = object
     asmName*: SymId          ## the proc's asm-NIF name (entry → `main.0`)
@@ -110,7 +114,8 @@ type
                              ## body must be one that declares all of them.
 
   SyscallProc* = object
-    asmName*: SymId          ## the `(syproc …)` symbol name (e.g. `mmap.0`)
+    asmName*: SymId          ## the `(syproc …)` symbol: the importc proc's own
+    cName*: string           ## the C function's name (e.g. `mmap`)
     decl*: Cursor            ## the importc proc decl (source of params + return type)
     sysNr*: int              ## x86-64 number
     sysNrA64*: int           ## AArch64 number (`-1` if none on that arch)
@@ -667,6 +672,23 @@ proc firstIntParamBits(decl: Cursor): int =
             while pc.hasMore: skip pc
     while c.hasMore: skip c
 
+proc lastParamType(decl: Cursor): Cursor =
+  ## The type of a proc's last parameter, a nil cursor if it has none.
+  result = default(Cursor)
+  var c = decl
+  c.into:
+    inc c                                   # name → params
+    if c.kind == TagLit:
+      var pc = c
+      pc.into:
+        while pc.hasMore:
+          pc.into:                          # (param :name pragmas type)
+            inc pc                          # name
+            skip pc                         # pragmas
+            result = pc
+            while pc.hasMore: skip pc
+    while c.hasMore: skip c
+
 proc fixedParamCount(decl: Cursor): int =
   ## How many parameters a `{.varargs.}` importc declares BEFORE its variadic
   ## tail, or `-1` when the proc is not variadic. Leng materializes the marker as
@@ -795,23 +817,6 @@ proc spelling*(p: Program; sym: SymId): string {.inline.} =
   ## backend moved away from.
   symString(p.pool, sym)
 
-proc syprocAsmName*(cname, module: string): string =
-  ## The asm symbol for the syscall syproc wrapping the C function `cname`:
-  ## `` write`sys.0.<module> ``. It must be a proper SELF-MODULE symbol, since
-  ## nifasm resolves cross-module symbols by full module-qualified name (the
-  ## render compresses the suffix to a trailing dot and nifasm completes it
-  ## back) — a basename-only `write.sys` would be unresolvable from another
-  ## bundled module that calls it.
-  ##
-  ## The ROLE goes into the IDENTIFIER, where NIF puts a tag, and the
-  ## disambiguator stays the number the spec says it is (nimony/#2457): a
-  ## `.sys.` segment sat in the disambiguator's place and nothing but the
-  ## convention "nimony's are numeric" kept it apart. The backtick keeps the
-  ## result unspellable, so it still cannot collide with syncio's own
-  ## `write.0.<module>`, and keying on the C name still collapses aliases —
-  ## both `die` and `exit` (`importc "exit"`) give one syproc.
-  result = derivedName(cname & ".0", "sys") & "." & module
-
 proc rawSyscalls*(p: Program): bool {.inline.} =
   ## Whether a libc name the syscall table knows is lowered to a raw kernel trap:
   ## only on a Linux target that links no libc. Darwin and Windows have no stable
@@ -823,22 +828,6 @@ proc entryReturns*(p: Program): bool {.inline.} =
   ## thunk, crt's `_start`), rather than being jumped to by the kernel and ending in
   ## an `exit_group` trap (a freestanding Linux image).
   p.windows or p.crtEntry or p.efi or p.freestanding
-
-proc extprocAsmName*(cname, module: string): string =
-  ## The asm symbol for the extern declaration of the C function `cname`:
-  ## `` write`c.0.<module> ``, mirroring `syprocAsmName` for the same reasons.
-  result = derivedName(cname & ".0", "c") & "." & module
-
-proc cNameOfAsmName*(p: Program; asmName: SymId): string =
-  ## The C name back out of either of the two above: everything before the
-  ## backtick that introduces the role tag. The whole spelling when there is
-  ## none. Text in, text out — this is a question ABOUT the spelling, which is
-  ## why it is one of the few places that materialises one.
-  result = p.spelling(asmName)
-  for i in 0 ..< result.len:
-    if result[i] == '`':
-      result = substr(result, 0, i-1)
-      break
 
 proc lengSym*(p: Program; name: string): SymId {.inline.} =
   ## Intern a SPELLING back into the Leng symbol it names — the inverse of
@@ -1106,14 +1095,26 @@ proc collect*(buf: var TokenBuf; inputPath: string; tags: TagPool;
           parsePragmas(c, importcN, exportcN, intrinsic, asmProc, dllN, nakedProc, irqN)
           skip c                              # body
         let sigType = procSigType(procStart)  # the proc-value's `(proctype …)` (for getType)
+        # An `importc` proc is declared under its OWN symbol, like any other proc, so
+        # a use of the symbol — a call, a value, static data, from any module — names
+        # the declaration as it stands. Only the declaration knows the C name; two
+        # that share one are two declarations, each with its own signature.
+        template declareExtern(isInlined: bool) =
+          # The external symbol as the linker spells it: Mach-O prefixes every C
+          # symbol with an underscore, PE and ELF do not.
+          result.externOrder.add Extern(asmName: pname, decl: procStart, dll: dllN,
+                                        extName: (if darwin: "_" & importcN else: importcN),
+                                        inlined: isInlined)
         if intrinsic != NoIntrinsicOp:
           # An intrinsic declares an instruction, not a callable: there is no body to
           # emit, no extern to import and no call target. Applications of it arrive as
           # `(instr …)`, which never routes through `callTarget`.
           result.instrTarget[pname] = InstrTarget(op: intrinsic, retType: retType,
-                                                  argBits: firstIntParamBits(procStart))
+                                                  argBits: firstIntParamBits(procStart),
+                                                  lastType: lastParamType(procStart))
         elif importcN in ["memcpy", "memmove", "memset", "memcmp"]:
           # C mem* intrinsic: lowered inline (no libc dependency) — see genMemIntrin.
+          declareExtern(isInlined = true)
           result.callTarget[pname] = CallTarget(memIntrin: importcN, retType: retType, sigType: sigType)
         elif importcN in ["__builtin_ctzll", "__builtin_ctz",
                           "__builtin_clzll", "__builtin_clz",
@@ -1126,6 +1127,7 @@ proc collect*(buf: var TokenBuf; inputPath: string; tags: TagPool;
           # reach `ctz64` ⇒ `__builtin_ctzll` ⇒ a single `bsf`; clz and clzll
           # share the path, splitting a 64-bit operand on 32-bit targets and
           # using a SWAR fallback on baseline RV32.)
+          declareExtern(isInlined = true)
           result.callTarget[pname] = CallTarget(bitBuiltin: importcN, retType: retType, sigType: sigType)
         elif result.rawSyscalls and importcN.len > 0 and
             lookupSyscall(importcN, result.freebsd).found:
@@ -1134,36 +1136,21 @@ proc collect*(buf: var TokenBuf; inputPath: string; tags: TagPool;
           # and declares the kernel's clobbers; calls go through the declarative
           # `(prepare …)` path with a `(syscall)`/`(svc)` marker. See genCall.
           let (_, x64Nr, a64Nr) = lookupSyscall(importcN, result.freebsd)
-          # Keying on the C `importcN` (not the proc's own `pname`) collapses aliases —
-          # e.g. both `die` and `exit` (`importc "exit"`) → one syproc. See
-          # `syprocAsmName` for the shape and why it is that shape.
-          let asmN = result.lengSym(syprocAsmName(importcN, thisModuleSuffix(result)))
-          result.callTarget[pname] = CallTarget(asmName: asmN, extern: false,
-                                                syscall: true, sysNr: x64Nr, sysNrA64: a64Nr,
+          result.callTarget[pname] = CallTarget(asmName: pname, extern: false,
+                                                syscall: true, sysName: importcN,
+                                                sysNr: x64Nr, sysNrA64: a64Nr,
                                                 retType: retType, sigType: sigType)
-          # Record one syproc decl per distinct syscall symbol.
-          var already = false
-          for sp in result.syscalls:
-            if sp.asmName == asmN: already = true; break
-          if not already:
-            result.syscalls.add SyscallProc(asmName: asmN, decl: procStart,
-                                            sysNr: x64Nr, sysNrA64: a64Nr)
+          result.syscalls.add SyscallProc(asmName: pname, cName: importcN, decl: procStart,
+                                          sysNr: x64Nr, sysNrA64: a64Nr)
         elif importcN.len > 0:
-          # A basename-only `write.0` has one dot, so the render would treat it as
-          # module-LOCAL and leave it out of the `.index` — unresolvable when this
-          # module is a foreign module of a bundle. See `extprocAsmName`.
-          let asmN = result.lengSym(extprocAsmName(importcN, thisModuleSuffix(result)))
-          # The external symbol as the linker spells it: Mach-O prefixes every C
-          # symbol with an underscore, PE and ELF do not.
-          result.externOrder.add Extern(asmName: asmN, decl: procStart, dll: dllN,
-                                        extName: (if darwin: "_" & importcN else: importcN))
+          declareExtern(isInlined = false)
           # A Windows extern is called DECLARATIVELY (`(arg pN)` against the signature
           # its `(extproc …)` decl carries) — see `emitWinExtproc`. That is what gives
           # the 5th+ argument of e.g. `WriteFile` a checked stack slot above the Win64
           # shadow space; the Darwin path marshals into raw ABI registers and so tops
           # out at the 6 SysV argument registers.
           let fixed = fixedParamCount(procStart)
-          result.callTarget[pname] = CallTarget(asmName: asmN, extern: true,
+          result.callTarget[pname] = CallTarget(asmName: pname, extern: true,
                                                 isVarargs: fixed >= 0, fixedParams: fixed,
                                                 retFloat: retFloat, retType: retType, sigType: sigType,
                                                 missingImportLib: missingImportLib(result, importcN, dllN))
@@ -1299,6 +1286,15 @@ proc externOf*(p: Program; asmName: SymId): Extern =
   for e in p.foreignVarargs:
     if e.asmName == asmName: return e
 
+proc variadicShapeName*(p: Program; extern: SymId; shape: string): SymId =
+  ## The symbol of the declaration for calls of one `shape` to the `{.varargs.}`
+  ## `extern`: named after the extern and private to this module. Another module's
+  ## extern adds that module to the tag, since ours may have one of the same name.
+  let s = splitSymName(p.spelling(extern))
+  var tag = "cva" & shape
+  if isForeignSym(p, extern): tag.add "_" & s.module
+  result = p.lengSym(derivedName(s.name, tag) & "." & thisModuleSuffix(p))
+
 proc foreignCallTarget*(p: var Program; sym: SymId): CallTarget =
   ## Resolve a cross-module proc reference to a callable target by loading its
   ## declaration from the owning module's embedded index. The asm symbol is the
@@ -1327,10 +1323,8 @@ proc foreignCallTarget*(p: var Program; sym: SymId): CallTarget =
   let sigType = procSigType(declCur)
   # A cross-module call must classify the foreign decl EXACTLY as the owning
   # module's pass 0 did (see `collect`): an `importc`'d syscall / mem*
-  # intrinsic / bit builtin is lowered inline (or to a `<name>.sys.<mod>` syproc
-  # the foreign module emits), NOT called by its plain `<name>.0.<mod>` symbol —
-  # which would be an unresolved extern. The asm symbol for a foreign syscall is
-  # the foreign module's `<importc>.sys.<that module>` (its suffix is `s.module`).
+  # intrinsic / bit builtin is lowered inline or to a trap, whose number and
+  # registers the foreign module's `(syproc …)` states under the same symbol.
   if importcN in ["memcpy", "memmove", "memset", "memcmp"]:
     result = CallTarget(memIntrin: importcN, retType: retType, sigType: sigType)
   elif importcN in ["__builtin_ctzll", "__builtin_ctz",
@@ -1341,24 +1335,21 @@ proc foreignCallTarget*(p: var Program; sym: SymId): CallTarget =
     result = CallTarget(bitBuiltin: importcN, retType: retType, sigType: sigType)
   elif p.rawSyscalls and importcN.len > 0 and lookupSyscall(importcN, p.freebsd).found:
     let (_, x64Nr, a64Nr) = lookupSyscall(importcN, p.freebsd)
-    result = CallTarget(asmName: p.lengSym(syprocAsmName(importcN, s.module)), extern: false,
-                        syscall: true, sysNr: x64Nr, sysNrA64: a64Nr,
+    result = CallTarget(asmName: sym, extern: false,
+                        syscall: true, sysName: importcN, sysNr: x64Nr, sysNrA64: a64Nr,
                         retType: retType, sigType: sigType)
   elif importcN.len > 0:
     # A genuine libc extern (the foreign module records it in its own externOrder
-    # + needsLibSystem; here we only need the matching call target). The asm name
-    # is the module-qualified name the foreign module's extern decl uses (see
-    # the externOrder naming in `collect`).
+    # + needsLibSystem; here we only need the matching call target).
     p.needsLibSystem = true
-    let asmN = p.lengSym(extprocAsmName(importcN, s.module))
     # A variadic extern must be called through a declaration of the call's shape,
     # exactly as in the owning module — inlined into another module it is still
     # `printf`/`ioctl`, and Darwin AArch64 still wants its tail on the stack.
     let fixed = fixedParamCount(declCur)
-    if fixed >= 0 and externOf(p, asmN).asmName == NoSymId:
-      p.foreignVarargs.add Extern(asmName: asmN, decl: declCur, dll: dllN,
+    if fixed >= 0 and externOf(p, sym).asmName == NoSymId:
+      p.foreignVarargs.add Extern(asmName: sym, decl: declCur, dll: dllN,
                                   extName: (if p.darwin: "_" & importcN else: importcN))
-    result = CallTarget(asmName: asmN, extern: true, retFloat: retFloat,
+    result = CallTarget(asmName: sym, extern: true, retFloat: retFloat,
                         isVarargs: fixed >= 0, fixedParams: fixed,
                         retType: retType, sigType: sigType,
                         missingImportLib: missingImportLib(p, importcN, dllN))
@@ -1391,7 +1382,8 @@ proc instrTargetOf*(p: var Program; sym: SymId): InstrTarget =
   if op == NoIntrinsicOp:
     raiseAssert "arkham: (instr …) on a proc without an instruction/intrinsic pragma: " &
       symString(p.pool, sym)
-  result = InstrTarget(op: op, retType: retType, argBits: firstIntParamBits(declCur))
+  result = InstrTarget(op: op, retType: retType, argBits: firstIntParamBits(declCur),
+                       lastType: lastParamType(declCur))
   p.instrTarget[sym] = result
 
 proc gvarRefName*(p: var Program; sym: SymId): SymId =
@@ -1466,8 +1458,9 @@ proc unionBranchBody*(c: Cursor): Cursor =
 # ── size / layout (name-resolving — lives here, not in slots) ────────────────
 
 proc typeSizeAlign*(p: var Program; c: Cursor): (int, int)
+proc objSizeAlign(p: var Program; bodyc: Cursor; packed = false): (int, int)
 
-proc unionSizeAlign(p: var Program; unionc: Cursor): (int, int) =
+proc unionSizeAlign*(p: var Program; unionc: Cursor; packed = false): (int, int) =
   ## A union's branches OVERLAP: size = max(branch size), align = max(branch align).
   ## A `{.union.}`'s children are `(object …)` / `(fld …)` nodes directly; an object
   ## VARIANT's are `(of RANGES BODY)` / `(else BODY)` branches whose body is the
@@ -1490,10 +1483,12 @@ proc unionSizeAlign(p: var Program; unionc: Cursor): (int, int) =
             inc fc; skip fc                     # name, field-pragmas
             (bsz, bal) = typeSizeAlign(p, fc); skip fc
             while fc.hasMore: skip fc           # trailing extras (offsets etc.)
+        elif bodyc.typeKind == ObjectT:       # an object VARIANT's branch: `packed`
+          (bsz, bal) = objSizeAlign(p, bodyc, packed)  # covers its fields too
         else:
-          (bsz, bal) = typeSizeAlign(p, bodyc)  # an (object …) branch
+          (bsz, bal) = typeSizeAlign(p, bodyc)
         if bsz > maxSz: maxSz = bsz
-        if bal > maxAl: maxAl = bal
+        if not packed and bal > maxAl: maxAl = bal
       skip uc
   result = (align(maxSz, maxAl), maxAl)
 
@@ -1557,8 +1552,7 @@ proc objSizeAlign(p: var Program; bodyc: Cursor; packed = false): (int, int) =
     skip oc                                    # base / inheritance slot
     while oc.hasMore:
       if oc.kind == TagLit and oc.typeKind == UnionT:   # an object VARIANT's union part
-        let (usz, ual) = unionSizeAlign(p, oc)
-        let ua = if packed: 1 else: ual
+        let (usz, ua) = unionSizeAlign(p, oc, packed)
         off = align(off, ua) + usz
         if ua > maxAl: maxAl = ua
         skip oc
@@ -1574,25 +1568,29 @@ proc objSizeAlign(p: var Program; bodyc: Cursor; packed = false): (int, int) =
   # padding — `align(off, 1)` is `off`, so the same expression serves both.
   result = (align(off, maxAl), maxAl)
 
+proc typeSymSizeAlign*(p: var Program; s: SymId): (int, int) =
+  ## Size and alignment of the named type `s`. Only here is `{.packed.}` in sight:
+  ## a body reached through `resolveType` has lost it, so size a type by its name.
+  var d = lookupType(p, s)
+  d.into:
+    inc d                                   # name
+    let packed = pragmasArePacked(d); skip d
+    # The pragma is on the declaration and the body is what gets walked, so
+    # an object body is dispatched here rather than falling into the generic
+    # `of ObjectT` arm below (which has no declaration in sight and so no way
+    # to know). Same for a `{.union, packed.}`.
+    if d.kind == TagLit and d.typeKind == ObjectT:
+      result = objSizeAlign(p, d, packed)
+    elif d.kind == TagLit and d.typeKind == UnionT:
+      result = unionSizeAlign(p, d, packed)
+    else:
+      result = typeSizeAlign(p, d)
+    skip d
+
 proc typeSizeAlign*(p: var Program; c: Cursor): (int, int) =
   ## Size and alignment (bytes) of a Leng type, mirroring nifasm's layout.
   case c.kind
-  of Symbol:
-    var d = lookupType(p, c.symId)
-    d.into:
-      inc d                                   # name
-      let packed = pragmasArePacked(d); skip d
-      # The pragma is on the declaration and the body is what gets walked, so
-      # an object body is dispatched here rather than falling into the generic
-      # `of ObjectT` arm below (which has no declaration in sight and so no way
-      # to know). Same for a `{.union, packed.}`.
-      if d.kind == TagLit and d.typeKind == ObjectT:
-        result = objSizeAlign(p, d, packed)
-      elif d.kind == TagLit and d.typeKind == UnionT:
-        result = unionSizeAlign(p, d)
-      else:
-        result = typeSizeAlign(p, d)
-      skip d
+  of Symbol: result = typeSymSizeAlign(p, c.symId)
   of TagLit:
     case c.typeKind
     of IT, UT, FT, CT:
@@ -1646,6 +1644,8 @@ proc stackSlotAlign*(p: var Program; c: Cursor): int =
   if r.kind == TagLit and r.typeKind == ArrayT and sz >= 16:
     result = max(16, al)
 
+proc classifyWords(p: var Program; c: Cursor; s: var AsmSlot)
+
 proc slotOf*(p: var Program; c: Cursor): AsmSlot =
   ## Classify a type cursor into an `AsmSlot`, resolving named types (across
   ## modules) first. A named `enum`/scalar typedef becomes its underlying scalar
@@ -1663,8 +1663,9 @@ proc slotOf*(p: var Program; c: Cursor): AsmSlot =
       while t.hasMore: skip t                  # efld members
     result = slotOf(p, base)                   # base may itself be a named type
   of ObjectT, UnionT, ArrayT:
-    let (sz, al) = typeSizeAlign(p, r)
+    let (sz, al) = typeSizeAlign(p, c)       # not `r`: it lost `{.packed.}`
     result = AsmSlot(cls: AMem, size: sz, align: al, typ: r)  # carry the type, like every other path
+    if sz in 1 .. 16 and wordSize() == 8: classifyWords(p, c, result)
   else:
     result = typeToSlot(r)                      # scalars, ptr, void, …
 
@@ -1835,8 +1836,8 @@ proc collectInstrCallees(n: Cursor; seen: var HashSet[SymId];
     skip n
 
 proc memIntrinsicProcs*(p: var Program): Table[SymId, IntrinsicOp] =
-  ## Every intrinsic proc APPLIED in this module whose row is a block-memory row
-  ## (`zeroMemIns`/`copyMemIns`/`cmpMemIns`), mapped to that row. Only an
+  ## Every intrinsic proc APPLIED in this module whose row works on memory spans
+  ## (`zeroMemSpan`/`copyMemSpan`/`cmpMemSpan`), mapped to that row. Only an
   ## application whose byte count is a RUNTIME value runs a loop
   ## (`memRowIsLoop`); the analyser and the planner see that one as a call point.
   result = initTable[SymId, IntrinsicOp]()
@@ -1850,21 +1851,28 @@ proc memIntrinsicProcs*(p: var Program): Table[SymId, IntrinsicOp] =
       while b.hasMore: (collectInstrCallees(b, seen, callees, p.facts); skip b)
   for id in callees:
     let op = instrTargetOf(p, id).op
-    if op.isMemOp: result[id] = op
+    if op.isSpanOp: result[id] = op
 
 # ── the block-memory rows ─────────────────────────────────────────────────────
 #
-#   (instr zeroMemIns (haddr D) [N])
-#   (instr copyMemIns (haddr D) S [N])
-#   (instr cmpMemIns  A B [N])                 ; a value: memcmp's sign
+#   (instr zeroMemIns (haddr D))
+#   (instr copyMemIns (haddr D) S)
+#   (instr cmpMemIns  A B)                     ; a value: memcmp's sign
 #
-# The operands are LOCATIONS: the written one is spelled `(haddr D)` like every
-# intrinsic's `var` operand, the read ones are the lvalues themselves. The byte
-# count is optional and defaults to the size of the first location's type. They
-# are instructions like any other: `x = 0`, a move, a compare, or straight-line
-# memory operations for an aggregate or a span. Only a count that is not a
-# literal needs a loop, which is lowered like a call to C's `memset`/`memcpy`/
-# `memcmp` and is therefore a call point (`memRowIsLoop`).
+# The operands are whole LOCATIONS: the written one is spelled `(haddr D)` like
+# every intrinsic's `var` operand, the read ones are the lvalues themselves, or
+# `(haddr S)` for a type that is passed by reference. A read operand can also be a
+# value, which the optimizer puts in the place of a variable that it knows. They are `x = 0`, a move and
+# a compare, wherever the locations live.
+#
+#   (instr zeroMemSpan P N)
+#   (instr copyMemSpan P Q N)
+#   (instr cmpMemSpan  P Q N)                  ; a value: memcmp's sign
+#
+# The operands are POINTERS, `(addr L)` for a location, to N bytes of memory. A
+# constant N is straight-line code. Any other needs a loop, which is lowered like
+# a call to C's `memset`/`memcpy`/`memcmp` and is therefore a call point
+# (`memRowIsLoop`).
 
 proc memRowOperands*(instr: Cursor): seq[Cursor] =
   ## The operands of the row application `instr`, past the callee.
@@ -1878,6 +1886,17 @@ proc memRowLoc*(n: Cursor): Cursor =
   ## The location an operand names: `(haddr L)` → `L`, a bare lvalue → itself.
   result = n
   if n.kind == TagLit and n.exprKind == HaddrC: inc result
+
+proc memRowType*(p: var Program; instr: Cursor): Cursor =
+  ## The type of the locations a row on whole locations works on. It is read off
+  ## the intrinsic's declaration, never off an operand: a read operand can be a
+  ## literal, whose own type says nothing about the size of the location.
+  let ops = memRowOperands(instr)
+  result = instrTargetOf(p, sub(instr).symId).lastType
+  let last = ops[^1]
+  if last.kind == TagLit and last.exprKind == HaddrC:
+    let r = resolveType(p, result)
+    if r.kind == TagLit and r.typeKind in {PtrT, AptrT}: result = sub(r)
 
 proc isConstCount*(n: Cursor): bool =
   ## Is the byte count `n` a compile-time constant — a literal, `sizeof`/`alignof`,
@@ -1908,36 +1927,24 @@ proc isConstCount*(n: Cursor): bool =
     else: result = false
   else: result = false
 
-proc memRowCountArg*(ops: seq[Cursor]; op: IntrinsicOp): Cursor =
-  ## The byte-count operand, or a nil cursor when it is absent (then the count is
-  ## the size of the first location's type).
-  let nLoc = memLocOperands(op)
-  result = if ops.len > nLoc: ops[nLoc] else: default(Cursor)
-
 proc memRowIsLoop*(instr: Cursor; op: IntrinsicOp): bool =
   ## A row whose byte count is a runtime value: lowered as a loop, a call point.
-  let n = memRowCountArg(memRowOperands(instr), op)
-  not cursorIsNil(n) and not isConstCount(n)
+  op.isSpanOp and not isConstCount(memRowOperands(instr)[^1])
 
 proc memRowArgs*(instr: Cursor; op: IntrinsicOp; lits: var TokenBuf): seq[Cursor] =
-  ## The loop's three operands in the order it takes them — `(dest, 0, n)` for a
-  ## fill, `(dest, src, n)` / `(a, b, n)` otherwise; the first `memLocOperands(op)`
-  ## are LOCATIONS, of which the emitter passes the address. The fill byte is a
-  ## literal in `lits`, which the caller keeps alive while the cursors are in use
-  ## (a literal needs no position lookup, so a cursor into another buffer is fine
-  ## there).
+  ## The arguments of the C function a span row's loop is: `(dest, 0, n)` for a
+  ## fill, `(dest, src, n)` / `(a, b, n)` otherwise. The fill byte is a literal in
+  ## `lits`, which the caller keeps alive while the cursors are in use (a literal
+  ## needs no position lookup, so a cursor into another buffer is fine there).
   let args = memRowOperands(instr)
-  lits.addIntLit 0
-  result = @[args[0]]
-  result.add(if op == ZeroMemOp: cursorAt(lits, 0) else: args[1])
-  result.add args[memLocOperands(op)]
+  if op == ZeroSpanOp:
+    lits.addIntLit 0
+    result = @[args[0], cursorAt(lits, 0), args[1]]
+  else:
+    result = args
 
 proc aggrByteSize*(p: var Program; typeSym: SymId): int =
-  var d = lookupType(p, typeSym)
-  d.into:
-    inc d; skip d                             # name, type-pragmas
-    let r = typeSizeAlign(p, d); skip d
-    result = r[0]
+  typeSymSizeAlign(p, typeSym)[0]
 
 # ── structural type navigation (the pieces arkham's `getType` walks) ────────
 
@@ -2111,11 +2118,12 @@ proc layoutObjBody(p: var Program; bodyc: Cursor; base: int;
     "arkham: object layout requires an object body, got " &
     toString(bodyc, includeLineInfo = false)
   var oc = bodyc
-  var off = base
+  var off = 0                                 # relative: `base` may be unaligned
   oc.into:
     if oc.kind == Symbol:                     # inherited base: its fields come
-      layoutObjBody(p, resolveType(p, oc), base, res)   # first, at their base
-      off = base + aggrByteSize(p, oc.symId)  # offsets (base sits at offset 0)
+      layoutObjBody(p, resolveType(p, oc), base, res,        # first, at their base
+                    typeSymIsPacked(p, oc.symId))
+      off = aggrByteSize(p, oc.symId)         # offsets (base sits at offset 0)
     skip oc                                   # base / inheritance slot
     while oc.hasMore:
       if oc.kind == TagLit and oc.typeKind == UnionT:
@@ -2125,14 +2133,15 @@ proc layoutObjBody(p: var Program; bodyc: Cursor; base: int;
         # this case the `(union …)` node fell into the `(fld …)` arm below and
         # `symName` asserted on its first child, an `(object …)` TagLit: any
         # variant type reaching the aggregate-ABI path killed arkham outright.
-        let (usz, ual) = unionSizeAlign(p, oc)
-        off = align(off, (if packed: 1 else: ual))
+        # `packed` reaches into the branches: their fields are the object's own.
+        let (usz, ual) = unionSizeAlign(p, oc, packed)
+        off = align(off, ual)
         var u = oc
         u.into:
           while u.hasMore:
             let br = unionBranchBody(u)
             if br.kind != DotToken:           # `.` ⇒ branch declares no fields
-              layoutObjBody(p, br, off, res, packed)
+              layoutObjBody(p, br, base + off, res, packed)
             skip u
         off += usz
         skip oc
@@ -2146,7 +2155,7 @@ proc layoutObjBody(p: var Program; bodyc: Cursor; base: int;
           # This walk and `objSizeAlign`'s must agree or a field's address lands
           # outside its own object; both consult the same flag.
           off = align(off, (if packed: 1 else: fal))
-          res.add (name: fn, off: off, size: fsz)
+          res.add (name: fn, off: base + off, size: fsz)
           off += fsz
 
 proc objBodyHasUnion(p: var Program; bodyc: Cursor): bool =
@@ -2168,6 +2177,7 @@ proc aggrLayout*(p: var Program; typeSym: SymId): seq[FieldInfo] =
   ## each branch's fields at the SAME offset, so the result can hold two entries
   ## for one offset — `fieldAtOffset` answers with the first, which is why
   ## `canHomeInRegPair` refuses variants rather than picking between them.
+  ## Every member of a `{.union.}` type sits at offset 0.
   result = @[]
   var d = lookupType(p, typeSym)
   var body: Cursor
@@ -2180,9 +2190,95 @@ proc aggrLayout*(p: var Program; typeSym: SymId): seq[FieldInfo] =
     # which already resolves via `typeSizeAlign`). Handles chains of distincts. The
     # underlying type is named by a `Symbol` token, which already carries its id.
     return aggrLayout(p, body.symId)
+  if body.kind == TagLit and body.typeKind == UnionT:
+    body.into:
+      while body.hasMore:
+        body.into:                            # (fld :name pragmas type)
+          let fn = body.symId; inc body
+          skip body                           # field-pragmas
+          result.add (name: fn, off: 0, size: typeSizeAlign(p, body)[0])
+          skip body
+    return
   assert body.kind == TagLit and body.typeKind == ObjectT,
     "arkham: aggregate ABI requires an object type: " & symString(p.pool, typeSym)
   layoutObjBody(p, body, 0, result, typeSymIsPacked(p, typeSym))
+
+type WordClasses = object
+  ## The eightbytes of an aggregate that hold an integer or pointer, those that hold
+  ## a float, and whether some scalar sits off its natural alignment.
+  ints, floats: set[EightByte]
+  misaligned: bool
+
+proc classLeaves(p: var Program; t: Cursor; off: int; packed: bool; w: var WordClasses)
+
+proc classSym(p: var Program; s: SymId; off: int; w: var WordClasses) =
+  ## `classLeaves` for a named type, whose declaration says if it is `{.packed.}`.
+  var d = lookupType(p, s)
+  var body = default(Cursor)
+  var pk = false
+  d.into:
+    inc d; pk = pragmasArePacked(d); skip d
+    body = d; skip d
+  classLeaves(p, body, off, pk, w)
+
+proc classLeaves(p: var Program; t: Cursor; off: int; packed: bool; w: var WordClasses) =
+  ## SysV's classification: note every scalar inside `t`, which sits at `off`. The
+  ## members of a union overlap, and so do the branches of a `case` object, so an
+  ## eightbyte with a float in one and an integer in another holds both.
+  if t.kind == Symbol:
+    classSym(p, t.symId, off, w)
+    return
+  case t.typeKind
+  of ObjectT:
+    var lay: seq[FieldInfo] = @[]
+    layoutObjBody(p, t, off, lay, packed)
+    for f in lay: classLeaves(p, fieldType(p, t, f.name), f.off, false, w)
+  of UnionT:
+    var u = t
+    u.into:
+      while u.hasMore:
+        let b = unionBranchBody(u)
+        if b.kind == TagLit and b.substructureKind == FldU:
+          var fc = b
+          inc fc; inc fc; skip fc
+          classLeaves(p, fc, off, false, w)
+        elif b.kind != DotToken: classLeaves(p, b, off, false, w)
+        skip u
+  of ArrayT:
+    var a = t
+    inc a
+    let (total, _) = typeSizeAlign(p, t)
+    let esz = typeSizeAlign(p, a)[0]
+    if esz > 0:
+      for i in 0 ..< total div esz: classLeaves(p, a, off + i * esz, false, w)
+  of FlexarrayT, VoidT: discard
+  of EnumT:
+    var e = t
+    inc e
+    classLeaves(p, e, off, false, w)
+  else:
+    let (sz, al) = typeSizeAlign(p, t)
+    if off mod al != 0: w.misaligned = true
+    if sz > 0 and off + sz <= 16:
+      for k in off div 8 .. (off + sz - 1) div 8:
+        if t.typeKind == FT: w.floats.incl EightByte(k) else: w.ints.incl EightByte(k)
+
+proc classifyWords(p: var Program; c: Cursor; s: var AsmSlot) =
+  ## Fill in `sseWords` and `misaligned` for the aggregate type `c`.
+  var w = default(WordClasses)
+  classLeaves(p, c, 0, false, w)
+  s.misaligned = w.misaligned
+  s.sseWords = w.floats - w.ints
+
+proc aggrSlotOf*(p: var Program; s: SymId): AsmSlot =
+  ## `slotOf` for an aggregate known by its type's name.
+  let (sz, al) = typeSymSizeAlign(p, s)
+  result = AsmSlot(cls: AMem, size: sz, align: al)
+  if sz in 1 .. 16 and wordSize() == 8:
+    var w = default(WordClasses)
+    classSym(p, s, 0, w)
+    result.misaligned = w.misaligned
+    result.sseWords = w.floats - w.ints
 
 proc fieldByteOffset*(p: var Program; typeSym, field: SymId): int =
   ## The byte offset of `typeSym.field` (inherited fields included, as

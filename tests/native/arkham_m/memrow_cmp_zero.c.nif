@@ -7,17 +7,19 @@
   (pragmas
    (importc "exit"))
   (stmts .))
- (proc :cmpMemIns.0
+ (proc :cmpMemSpan.0
   (params
    (param :a.0 .
-    (i 32))
+    (ptr
+     (i 32)))
    (param :b.0 .
-    (i 32))
+    (ptr
+     (i 32)))
    (param :n.0 .
     (i 32)))
   (i 32)
   (pragmas
-   (intrinsic "cmpMemIns"))
+   (intrinsic "cmpMemSpan"))
   (stmts .))
  (proc :cmpOne.0
   (params
@@ -28,7 +30,9 @@
   (i 32).
   (stmts
    (ret
-    (instr cmpMemIns.0 a.2 b.2 1))))
+    (instr cmpMemSpan.0
+     (addr a.2)
+     (addr b.2)1))))
  (proc :cmpNone.0
   (params
    (param :a.1 .
@@ -38,7 +42,9 @@
   (i 32).
   (stmts
    (ret
-    (instr cmpMemIns.0 a.1 b.1 0))))
+    (instr cmpMemSpan.0
+     (addr a.1)
+     (addr b.1)0))))
  (proc :main.0
   (params)
   (i 32)

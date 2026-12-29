@@ -20,15 +20,25 @@
 ## the same classification by construction.
 ##
 ## `retByRef` is stated by the CALLER of `planCall`, not derived here: on x86-64
-## a >16B aggregate result reserves the first integer arg register (rdi) for the
+## an aggregate result in memory reserves the first integer arg register (rdi) for the
 ## hidden result pointer; on AArch64 the pointer travels in x8, off the argument
 ## file. (Note: `allocCall` currently reserves the first GPR for `hiddenPtr` on
 ## BOTH arches — harmless, marshalling reads the allocator's placement — and the
 ## plan reproduces whatever the site states, so such quirks stay site-local and
 ## visible instead of being silently re-derived differently in six places.)
 
+import std/assertions
 import nifcore, nifcdecl
 import asmslots, machinedesc, programs
+
+type
+  WordReg* = object
+    ## The register of one aggregate word: `f` when it is a SIMD one, else `r`.
+    r*: Reg
+    f*: FReg
+
+proc gprWord*(r: Reg): WordReg {.inline.} = WordReg(r: r, f: NoFReg)
+proc fprWord*(f: FReg): WordReg {.inline.} = WordReg(r: NoReg, f: f)
 
 type
   ParamPlace* = object
@@ -44,7 +54,10 @@ type
                          ## `(i 64)` on a 32-bit target — a register pair)
     gpFirst*: int        ## register-passed int/aggregate: first GPR index
                          ## (registers = intArgRegs[gpFirst ..< gpFirst+words])
-    fpIndex*: int        ## register-passed float: SIMD register index
+    fpIndex*: int        ## register-passed float: SIMD register index. For an aggregate
+                         ## with `fpWords`, the index of the first of them
+    fpWords*: set[EightByte] ## x86-64 SysV: a register-passed aggregate's words of class
+                         ## SSE, which take SIMD registers; `gpFirst` counts the others
     byteOff*: int        ## stack-passed: byte offset within the stack-argument area
     floatBits*: bool     ## a Win64 VARIADIC double in a register position: it travels
                          ## as its bit pattern in the GPR `gpFirst` (the callee's
@@ -95,7 +108,7 @@ proc planCall*(md: MachineDesc; slots: openArray[AsmSlot]; retByRef: bool;
     for s in slots:
       var pp = ParamPlace(ord: ord, words: 1)
       pp.isAgg = s.kind == AMem
-      pp.byRef = pp.isAgg and md.passesByRef(s.size)
+      pp.byRef = pp.isAgg and md.passesByRef(s)
       if gp < regCount:
         pp.gpFirst = gp; inc gp
       else:
@@ -118,7 +131,7 @@ proc planCall*(md: MachineDesc; slots: openArray[AsmSlot]; retByRef: bool;
       # happened to hold: `open`'s mode came out as garbage permission bits.
       pp.isFloat = s.kind == AFloat
       pp.isAgg = s.kind == AMem
-      pp.byRef = pp.isAgg and md.passesByRef(s.size)
+      pp.byRef = pp.isAgg and md.passesByRef(s)
       pp.words = if pp.byRef or pp.isFloat: 1
                  else: max(1, (s.size + w - 1) div w)
       pp.onStack = true
@@ -137,7 +150,7 @@ proc planCall*(md: MachineDesc; slots: openArray[AsmSlot]; retByRef: bool;
       # bytes. `gp` counts positions, and it is what `gpFirst`/`fpIndex` read.
       pp.isFloat = s.kind == AFloat
       pp.isAgg = s.kind == AMem
-      pp.byRef = pp.isAgg and md.passesByRef(s.size)
+      pp.byRef = pp.isAgg and md.passesByRef(s)
       pp.words = 1
       if gp < md.intArgRegs.len:
         if pp.isFloat and variadicFrom >= 0 and idx - 1 >= variadicFrom:
@@ -153,10 +166,16 @@ proc planCall*(md: MachineDesc; slots: openArray[AsmSlot]; retByRef: bool;
       continue
     if s.kind == AMem:
       pp.isAgg = true
-      pp.byRef = md.passesByRef(s.size)
+      let inMemory = md.aggrArgOnStack(s)
+      pp.byRef = md.passesByRef(s) and not inMemory
       pp.words = if pp.byRef: 1 else: (s.size + w - 1) div w
-      if gp + pp.words <= md.intArgRegs.len:
-        pp.gpFirst = gp; gp += pp.words
+      let nf = if md.arch == X86: card(s.sseWords) else: 0
+      let ni = pp.words - nf
+      if gp + ni <= md.intArgRegs.len and fp + nf <= md.floatArgRegs.len and not inMemory:
+        pp.gpFirst = gp; gp += ni
+        if nf > 0:
+          pp.fpWords = s.sseWords
+          pp.fpIndex = fp; fp += nf
       else:
         # AAPCS64 rule C.13: no later argument takes a register that is left over.
         if md.arch == Arm64: gp = md.intArgRegs.len
@@ -215,7 +234,26 @@ proc isWideScalar*(pl: ParamPlace): bool {.inline.} =
 
 proc gprAt*(md: MachineDesc; pl: ParamPlace; k = 0): Reg {.inline.} =
   ## The k-th integer argument register of a register-passed place.
-  md.intArgRegs[pl.gpFirst + k]
+  assert k notin pl.fpWords, "arkham: a SIMD word asked for as a GPR"
+  md.intArgRegs[pl.gpFirst + (if 0 in pl.fpWords: 0 else: k)]
+
+proc wordRegs*(md: MachineDesc; pl: ParamPlace): seq[WordReg] =
+  ## The register of every word of a register-passed aggregate.
+  result = @[]
+  var fp = pl.fpIndex
+  for k in 0 ..< pl.words:
+    if k in pl.fpWords:
+      result.add fprWord(md.floatArgRegs[fp]); inc fp
+    else: result.add gprWord(md.gprAt(pl, k))
+
+proc resultRegs*(s: AsmSlot; gprs: openArray[Reg]; fprs: openArray[FReg]): seq[WordReg] =
+  ## The registers a small aggregate result travels in: each word takes the next
+  ## one of its class.
+  result = @[]
+  var gp, fp = 0
+  for k in 0 ..< (s.size + wordSize() - 1) div wordSize():
+    if k in s.sseWords: (result.add fprWord(fprs[fp]); inc fp)
+    else: (result.add gprWord(gprs[gp]); inc gp)
 
 proc incomingGprs*(md: MachineDesc; plan: CallPlan): set[Reg] =
   ## The integer argument registers `plan` puts a value in: the hidden result
@@ -226,4 +264,5 @@ proc incomingGprs*(md: MachineDesc; plan: CallPlan): set[Reg] =
   if plan.retByRef: result.incl md.intArgRegs[0]
   for pl in plan.args:
     if not pl.isFloat and not pl.onStack:
-      for k in 0 ..< pl.words: result.incl md.gprAt(pl, k)
+      for k in 0 ..< pl.words:
+        if k notin pl.fpWords: result.incl md.gprAt(pl, k)

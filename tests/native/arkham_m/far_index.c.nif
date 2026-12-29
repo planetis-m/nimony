@@ -1,0 +1,30 @@
+(.nif27)
+(stmts
+ (type :Big.0 . (object .
+  (fld :pad.0 . (array (u 8) 5000))
+  (fld :w.0 . (array (i 32) 16))
+  (fld :b.0 . (array (u 8) 16))
+  (fld :h.0 . (array (i 16) 16))
+  (fld :f.0 . (array (f 32) 16))
+ ))
+ (gvar :g.0 . Big.0 .)
+ (proc :exit.0 (params (param :code.0 . (i 32))) . (pragmas (importc "exit")) (stmts .))
+ (proc :put.0 (params (param :p.0 . (ptr Big.0)) (param :i.0 . (i 32))) . . (stmts
+  (asgn (at (dot (deref p.0) w.0) i.0) 70000)
+  (asgn (at (dot (deref p.0) b.0) i.0) 200)
+  (asgn (at (dot (deref p.0) h.0) i.0) -300)
+  (asgn (at (dot (deref p.0) f.0) i.0) (suf 1.5 "f32"))
+ ))
+ (proc :get.0 (params (param :p.0 . (ptr Big.0)) (param :i.0 . (i 32))) (i 32) . (stmts
+  (if (elif (neq (at (dot (deref p.0) w.0) i.0) 70000) (stmts (ret 1))))
+  (if (elif (neq (at (dot (deref p.0) b.0) i.0) 200) (stmts (ret 2))))
+  (if (elif (neq (at (dot (deref p.0) h.0) i.0) -300) (stmts (ret 3))))
+  (if (elif (neq (at (dot (deref p.0) f.0) i.0) (suf 1.5 "f32")) (stmts (ret 4))))
+  (if (elif (neq (at (dot (deref p.0) w.0) 7) 70000) (stmts (ret 11))))
+  (if (elif (neq (at (dot (deref p.0) b.0) 7) 200) (stmts (ret 12))))
+  (if (elif (neq (at (dot (deref p.0) h.0) 7) -300) (stmts (ret 13))))
+  (if (elif (neq (at (dot (deref p.0) f.0) 7) (suf 1.5 "f32")) (stmts (ret 14))))
+  (ret 42)))
+ (proc :main.0 (params) (i 32) (pragmas (exportc "main")) (stmts
+  (call put.0 (addr g.0) 7)
+  (call exit.0 (call get.0 (addr g.0) 7)))))

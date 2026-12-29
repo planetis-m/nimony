@@ -167,6 +167,11 @@ proc emitAdd3*(dest: var Bytes; rd, rn, rm: Register; s = false) =
   else:
     dest.emitDataReg(OpAdd, rd, rn, rm, s)
 
+proc emitAddLsl*(dest: var Bytes; rd, rn, rm: Register; shift: int) =
+  ## ADD.W rd, rn, rm, LSL #shift (shift < 4).
+  dest.emitWide(0xEB00'u16 or reg(rn),
+                (reg(rd) shl 8) or (uint16(shift and 0x3) shl 6) or reg(rm))
+
 proc emitSub3*(dest: var Bytes; rd, rn, rm: Register; s = false) =
   if not s and rd.isLow and rn.isLow and rm.isLow:
     dest.emitNarrow 0x1A00'u16 or (reg(rm) shl 6) or (reg(rn) shl 3) or reg(rd)
@@ -217,7 +222,7 @@ proc emitAddImm*(dest: var Bytes; rd, rn: Register; imm: uint32) =
   # Past 4095 there is no immediate form at all: the constant goes into IP (the
   # AAPCS32 scratch, which hosts no value) and the register form does the work.
   # A frame bigger than 4 KB is what gets here.
-  assert rd != IP and rn != IP, "thumb2: emitAddImm needs IP as a scratch"
+  assert rn != IP, "thumb2: emitAddImm needs IP as a scratch"
   dest.emitMovImm32(IP, imm)
   dest.emitAdd3(rd, rn, IP)
 

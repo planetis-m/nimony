@@ -16,13 +16,18 @@ share this file, it cannot move ahead of `cps`: the state procs and init
 wrappers `cps` generates have const-ref params of their own and need the same
 derefs as everyone else's. See `eraiser.nim`, which absorbed the half that left.
 
+The operands of a block-memory intrinsic with a byte count (`intrinsics.ptSpan`)
+are passed by address here too: they are declared as locations, but the row works
+on the memory that starts there.
+
 ]##
 
 import std / [sets, tables, hashes, assertions, syncio]
 include ".." / lib / nifprelude
 include ".." / lib / compat2
-import ".." / nimony / [nimony_model, decls, programs, typenav, sizeof, typeprops, builtintypes]
+import ".." / nimony / [nimony_model, decls, programs, typenav, sizeof, typeprops, builtintypes, xints]
 import ".." / models / tags
+import ".." / lib / intrinsics
 import duplifier, passes
 include ".." / nimony / nif_annotations
 
@@ -161,6 +166,24 @@ func yieldsAddress(n: Cursor): bool =
     while not isLastSon(n): skip n
   result = n.exprKind in {AddrX, HaddrX}
 
+proc addTempAddr(c: var Context; dest: var TokenBuf; n: var Cursor; typ: Cursor;
+                 addrKind: ExprKind) =
+  ## `(expr (stmts (var tmp TYP N)) (ADDRKIND tmp))`: storage for the value `n`.
+  let info = n.info
+  c.needsXelim = true
+  copyIntoKind dest, ExprX, info:
+    let symId = pool.symId("`constRefTemp." & $c.tmpCounter)
+    inc c.tmpCounter
+    copyIntoKind dest, StmtsS, info:
+      copyIntoKind dest, VarS, info:
+        addSymDef dest, symId, info
+        dest.addEmpty2 info # export marker, pragma
+        copyTree dest, typ
+        # value:
+        tr c, dest, n
+    copyIntoKind dest, addrKind, info:
+      dest.addSymUse symId, info
+
 proc trConstRef(c: var Context; dest: var TokenBuf; n: var Cursor) =
   let info = n.info
   if yieldsAddress(n):
@@ -172,24 +195,112 @@ proc trConstRef(c: var Context; dest: var TokenBuf; n: var Cursor) =
     # We cannot take the address of a literal so we have to copy it to a
     # temporary first:
     let argType = getType(c.typeCache, n)
-    c.needsXelim = true
-    copyIntoKind dest, ExprX, info:
-      copyIntoKind dest, StmtsS, info:
-        let symId = pool.symId("`constRefTemp." & $c.tmpCounter)
-        inc c.tmpCounter
-        copyIntoKind dest, VarS, info:
-          addSymDef dest, symId, info
-          dest.addEmpty2 info # export marker, pragma
-          copyTree dest, argType
-          # value:
-          tr c, dest, n
-      copyIntoKind dest, HaddrX, info:
-        dest.addSymUse symId, info
+    addTempAddr c, dest, n, argType, HaddrX
   else:
     copyIntoKind dest, HaddrX, info:
       tr c, dest, n
 
+proc spanOperands(callee: Cursor): int =
+  ## How many leading operands of a call to `callee` are the start of a memory
+  ## span (`intrinsics.ptSpan`).
+  result = 0
+  if callee.kind == Symbol:
+    let res = tryLoadSym(callee.symId)
+    if res.status == LacksNothing and res.decl.symKind.isRoutine:
+      let name = extractPragma(asRoutine(res.decl, SkipExclBody).pragmas, IntrinsicP)
+      if not cursorIsNil(name) and name.isStringLit:
+        let op = intrinsicOpByName(pool.strings[name.strId], icPortable)
+        if op.isSpanOp: result = memLocOperands(op)
+
+proc keepsBits(c: var Context; dest, src: Cursor): bool =
+  ## Is a value of type `src` converted to `dest` still the same bytes?
+  var isDistinct = false
+  let d = toTypeImpl(skipDistinct(dest, isDistinct))
+  let s = toTypeImpl(skipDistinct(src, isDistinct))
+  if d.typeKind != s.typeKind and
+      (d.typeKind in {BoolT, FloatT} or s.typeKind == FloatT):
+    # `bool(x)` and `cast[bool](x)` give 0 or 1
+    result = false
+  else:
+    let size = getSize(src, c.ptrSize, c.sizeofCache)
+    result = not size.isNaN and size == getSize(dest, c.ptrSize, c.sizeofCache)
+
+proc spanLoc(c: var Context; n: Cursor): Cursor =
+  ## The location that `n` names, seen through conversions that keep its bytes, or
+  ## a nil cursor if `n` is only a value.
+  result = n
+  while true:
+    case result.kind
+    of Symbol:
+      let res = tryLoadSym(result.symId)
+      if res.status == LacksNothing and
+          (not res.decl.symKind.isLocal or res.decl.symKind == EfldY):
+        result = default(Cursor)               # an enum field, a proc
+      return
+    of TagLit:
+      case result.exprKind
+      of ParX:
+        inc result
+      of DconvX:
+        inc result
+        skip result
+      of CastX, ConvX, HconvX:
+        inc result
+        let destType = result
+        skip result
+        if not keepsBits(c, destType, getType(c.typeCache, result)):
+          return default(Cursor)
+      of DerefX, HderefX, DdotX, PatX, AtX:
+        return
+      of DotX, TupatX, ArratX:
+        if cursorIsNil(spanLoc(c, result.childCursor)): result = default(Cursor)
+        return
+      of BaseobjX:
+        var obj = result.childCursor
+        skip obj                               # type
+        skip obj                               # inheritance distance
+        if cursorIsNil(spanLoc(c, obj)): result = default(Cursor)
+        return
+      of NoExpr, ErrX, SufX, AddrX, NilX, InfX, NeginfX, NanX, FalseX, TrueX, AndX, OrX,
+         XorX, NotX, NegX, SizeofX, AlignofX, OffsetofX, OconstrX, AconstrX, BracketX,
+         CurlyX, CurlyatX, KvX, OvfX, AddX, SubX, MulX, DivX, ModX, ShrX, ShlX, BitandX,
+         BitorX, BitxorX, BitnotX, EqX, NeqX, LeX, LtX, CallX, CmdX, CchoiceX, OchoiceX,
+         PragmaxX, StaticX, QuotedX, HaddrX, NewrefX, NewobjX, TupX, TupconstrX,
+         SetconstrX, TabconstrX, AshrX, CallstrlitX, InfixX, PrefixX, HcallX, CompilesX,
+         DeclaredX, DefinedX, AstToStrX, BindSymX, BindSymNameX, InstanceofX, ProccallX,
+         HighX, LowX, TypeofX, UnpackX, FieldsX, FieldpairsX, EnumtostrX, IsmainmoduleX,
+         InstantiationinfoX, DefaultobjX, DefaulttupX, DefaultdistinctX, DelayX,
+         Delay0X, SuspendX, ExprX, DoX, PlussetX, MinussetX, MulsetX, XorsetX, EqsetX,
+         LesetX, LtsetX, InsetX, CardX, SuccX, PredX, EmoveX, DestroyX, DupX, CopyX,
+         WasmovedX, SinkhX, TraceX, InternalTypeNameX, InternalFieldPairsX, FailedX,
+         IsX, EnvpX, ToClosureX, PluginCallX, CanFormCyclesX, SupportsCopyMemX:
+        return default(Cursor)
+    else:
+      return default(Cursor)
+
+proc trSpanOperand(c: var Context; dest: var TokenBuf; n: var Cursor; formal: Cursor) =
+  ## `n` as the address of the memory a block-memory row works on.
+  let info = n.info
+  if formal.typeKind in {MutT, OutT}:
+    copyIntoKind dest, AddrX, info:
+      if n.exprKind == HaddrX:
+        n.into:
+          tr c, dest, n
+      else:
+        # a pointer already: a `var` parameter, a call that returns `var T`
+        copyIntoKind dest, DerefX, info:
+          tr c, dest, n
+  else:
+    var loc = spanLoc(c, n)
+    if cursorIsNil(loc):
+      addTempAddr c, dest, n, formal, AddrX
+    else:
+      copyIntoKind dest, AddrX, info:
+        tr c, dest, loc
+      skip n, SkipFull # translated from `loc`, without the conversions around it
+
 proc trCall(c: var Context; dest: var TokenBuf; n: var Cursor) =
+  var spans = spanOperands(n.childCursor)
   var fnType = skipProcTypeToParams(getType(c.typeCache, n.childCursor))
   assert fnType.tagEnum == ParamsTagId
   dest.addParLe(n.cursorTagId, n.info)
@@ -197,6 +308,11 @@ proc trCall(c: var Context; dest: var TokenBuf; n: var Cursor) =
     tr c, dest, n # handle `fn`
 
     var w = initArgWalker(fnType)
+    var formals = sub(fnType)
+    while spans > 0:
+      discard nextArgRole(w, c.ptrSize, c.sizeofCache)
+      trSpanOperand c, dest, n, takeLocal(formals, SkipFinalParRi).typ
+      dec spans
     while n.hasMore:
       case nextArgRole(w, c.ptrSize, c.sizeofCache)
       of argPlain: tr c, dest, n

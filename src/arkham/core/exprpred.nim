@@ -31,7 +31,7 @@ proc commutativeExpr*(ek: LengExpr): bool {.inline.} =
   ## via a `neg` after the swap — but is NOT commutative, so it is separate.
   ek in {AddC, MulC, BitandC, BitorC, BitxorC}
 
-proc isMemLeaf(n: Cursor): bool {.inline.} =
+proc isMemLeaf*(n: Cursor): bool {.inline.} =
   ## A foldable memory-load operand: a `dot`/`deref`/`at`/`pat` addressing
   ## chain in value position (folds as `op reg, [mem]` instead of pinning a
   ## register across a sibling — operands are pure, hexer un-nests calls).
@@ -150,7 +150,7 @@ proc subtreeHasCall*(n: Cursor; memCallees: Table[SymId, IntrinsicOp]): bool =
   ## allocator's `subtreeHasCall`.)
   if n.kind != TagLit: return false
   if n.exprKind == CallC: return true
-  # a block-memory row (`zeroMemIns` …): an inline call (see the analyser)
+  # a block-memory row (`zeroMemSpan` …): an inline call (see the analyser)
   if isMemInstr(n, memCallees): return true
   var cc = n
   cc.into:

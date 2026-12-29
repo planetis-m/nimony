@@ -158,7 +158,7 @@ proc emitSyproc*(g: var CodeGen; sp: SyscallProc) =
         # x8 = -1, i.e. a silent ENOSYS that surfaces as `fileExists` always false
         # rather than as a build error. std/posix routes each of these through the
         # `*at`/`*2` form under `linuxA64Raw`; reaching here means one was missed.
-        raiseAssert "arkham a64: no AArch64 syscall for " & g.spelling(sp.asmName)
+        raiseAssert "arkham a64: no AArch64 syscall for " & sp.cName
       g.ab.intLit sp.sysNrA64.int64
     while c.hasMore: skip c                       # drain the importc decl's pragmas + body
 
@@ -201,8 +201,7 @@ proc variadicTarget*(g: var CodeGen; asmName: SymId; slots: openArray[AsmSlot];
     else: key.add 'i'
   let ex = externOf(g.prog, asmName)
   assert ex.asmName != NoSymId, "arkham a64: a variadic call to an unknown extern " & g.spelling(asmName)
-  result = g.lengSym(derivedName(g.prog.cNameOfAsmName(asmName) & ".0", "cva" & key) & "." &
-                     thisModuleSuffix(g.prog))
+  result = variadicShapeName(g.prog, asmName, key)
   for v in g.variadicExterns:
     if v.asmName == result: return
   g.variadicExterns.add VariadicExtern(asmName: result, extName: ex.extName, decl: ex.decl,

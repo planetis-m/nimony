@@ -1,0 +1,53 @@
+(.nif27)
+(stmts
+ (type :Vec3.0 . (object . (fld :x.0 . (i 32)) (fld :y.0 . (i 32)) (fld :z.0 . (i 32))))
+ (type :Vecs.0 . (array Vec3.0 2))
+ (type :Holder.0 . (object . (fld :p.0 . (ptr Vec3.0))))
+ (proc :exit.0 (params (param :code.0 . (i 32))) . (pragmas (importc "exit")) (stmts .))
+ (gvar :g.0 . Vec3.0 (oconstr Vec3.0 (kv x.0 1) (kv y.0 2) (kv z.0 3)))
+ (gvar :ga.0 . Vecs.0 (aconstr Vecs.0
+   (oconstr Vec3.0 (kv x.0 7) (kv y.0 8) (kv z.0 9))
+   (oconstr Vec3.0 (kv x.0 7) (kv y.0 8) (kv z.0 9))))
+ (proc :writesGlobal.0 (params (param :v.0 . Vec3.0)) (i 32) . (stmts
+  (asgn (dot g.0 x.0 0) 50)
+  (ret (dot v.0 x.0 0))))
+ (proc :writesParam.0 (params (param :v.0 . Vec3.0)) (i 32) . (stmts
+  (asgn (dot v.0 x.0 0) 60)
+  (ret (dot v.0 y.0 0))))
+ (proc :writesViaLocal.0 (params (param :v.0 . Vec3.0) (param :h.0 . Holder.0)) (i 32) . (stmts
+  (var :q.0 . (ptr Vec3.0) (dot h.0 p.0 0))
+  (asgn (dot (deref q.0) y.0 0) 80)
+  (ret (dot v.0 y.0 0))))
+ (proc :onStack.0 (params (param :a.0 . (i 32)) (param :b.0 . (i 32)) (param :c.0 . (i 32)) (param :d.0 . (i 32))
+   (param :e.0 . (i 32)) (param :f.0 . (i 32)) (param :h.0 . (i 32)) (param :i.0 . (i 32))
+   (param :v.0 . Vec3.0) (param :p.0 . (ptr Vec3.0))) (i 32) . (stmts
+  (asgn (dot (deref p.0) z.0 0) 70)
+  (ret (dot v.0 z.0 0))))
+ (proc :forwards.0 (params (param :v.0 . Vec3.0)) (i 32) . (stmts
+  (var :r.0 . (i 32) (call writesParam.0 v.0))
+  (ret (add (i 32) r.0 (dot v.0 x.0 0)))))
+ (proc :check.0 (params (param :got.0 . (i 32)) (param :want.0 . (i 32)) (param :code.0 . (i 32))) . . (stmts
+  (if (elif (neq got.0 want.0) (stmts (call exit.0 code.0))))
+  (ret .)))
+ (proc :main.0 (params) (i 32) (pragmas (exportc "main")) (stmts
+  (var :l.0 . Vec3.0 (oconstr Vec3.0 (kv x.0 4) (kv y.0 5) (kv z.0 6)))
+  (var :h.0 . Holder.0 (oconstr Holder.0 (kv p.0 (addr l.0))))
+  (var :i.0 . (i 32) 1)
+  (var :r.0 . (i 32) (call writesGlobal.0 g.0))
+  (call check.0 r.0 1 1)
+  (asgn r.0 (call writesParam.0 l.0))
+  (call check.0 r.0 5 2)
+  (call check.0 (dot l.0 x.0 0) 4 3)
+  (asgn r.0 (call writesViaLocal.0 l.0 h.0))
+  (call check.0 r.0 5 4)
+  (asgn r.0 (call onStack.0 1 2 3 4 5 6 7 8 l.0 (addr l.0)))
+  (call check.0 r.0 6 5)
+  (asgn r.0 (call onStack.0 1 2 3 4 5 6 7 8 (at ga.0 i.0) (addr (at ga.0 1))))
+  (call check.0 r.0 9 6)
+  (asgn r.0 (call writesParam.0 (at ga.0 i.0)))
+  (call check.0 r.0 8 7)
+  (call check.0 (dot (at ga.0 1) x.0 0) 7 8)
+  (asgn r.0 (call forwards.0 l.0))
+  (call check.0 r.0 84 9)
+  (call exit.0 42)
+  (ret 0))))

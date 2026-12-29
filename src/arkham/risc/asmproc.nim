@@ -1088,6 +1088,9 @@ proc asmCheckAbi(g: var CodeGen; info: ProcInfo; used: var set[Reg]) =
       retReg = g.md.intRetReg
   pc.into:
     while pc.hasMore:
+      if ord >= plan.args.len:                   # the `{.varargs.}` marker
+        lengError pc, "an `.assembler` proc cannot be `{.varargs.}`: its body can " &
+                  "only name parameters that are declared", g.asmInfo
       let pl = plan.args[ord]
       var nameC = pc
       pc.into:                                   # (param :nm pragmas type)

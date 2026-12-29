@@ -160,6 +160,9 @@ type
     rootScope*: Scope    # Module/global scope; foreign symbols are defined here so
                         # they persist past the proc that first referenced them
                         # (processReachableSymbols looks them up to emit bodies).
+    inPass1*: bool       # the main module's declarations are still being read
+    forwardTypes*: Table[SymId, (Type, Cursor)]  # types a signature named ahead of
+                        # their declaration, see `parseSigType`
     buf*: relocs.Buffer  # Code buffer (.text section) for x64
     bssBuf*: relocs.Buffer  # BSS buffer (.bss section) for zero-initialized global variables
     target*: Target      # set by `(arch …)`, which precedes every declaration

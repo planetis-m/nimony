@@ -34,7 +34,6 @@ type
   SymInfo* = object
     cat*: SymCat
     decl*: Cursor               ## scGlobal/scTvar: the `(gvar|tvar|const :name pragmas type …)`
-    asmName*: SymId             ## scProc: the asm symbol whose address the proc denotes
 
   TypeCtx* = object
     ## A view over the symbol tables `getType` consults. The fields are `ptr`s
@@ -59,12 +58,12 @@ proc lookupSym*(tc: TypeCtx; nm: SymId): SymInfo =
     # the symbol itself is a global/tvar, not a proc. Emitting such a call
     # first must not make a later `(asgn sym …)` (or any lvalue use) classify
     # the variable as a proc, so fall through to the decl lookups for it.
-    return SymInfo(cat: scProc, asmName: tc.callTarget[].getOrQuit(nm).asmName)
+    return SymInfo(cat: scProc)
   var found = false
   let d = lookupForeignDecl(tc.prog[], nm, found)
   if found:
     case d.stmtKind
-    of ProcS: return SymInfo(cat: scProc, asmName: nm)  # foreign proc: its own NIF symbol
+    of ProcS: return SymInfo(cat: scProc)
     of TvarS:
       # A FOREIGN thread-local is classified exactly as its OWNING module
       # classified its own, on every target: `collect` emits a `(tvar …)`

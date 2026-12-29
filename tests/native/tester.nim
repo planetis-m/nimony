@@ -281,6 +281,18 @@ const arkhamRejections: seq[(string, string)] = @[
   # have arranged, because `.assembler` schedules nothing for it.
   ("err_asm_call_arg", "argument 1 of an `.assembler` call is passed in rdi"),
   ("err_asm_call_result", "a call's result arrives in rax"),
+  # A pin states where the ABI puts the parameter, and what precedes it decides
+  # that: an object of two words takes two registers, a larger one none at all.
+  ("err_asm_param_stack", "parameter `s` is passed on the stack by the C ABI"),
+  ("err_asm_param_after_pair", "parameter `v` is passed in rdx by the C ABI, but is pinned to rsi"),
+  ("err_asm_param_float", "parameter `f` is passed in a floating-point register"),
+  # So does what the object holds: two floats travel in xmm0, and one with a
+  # misaligned `{.packed.}` field in memory, as a parameter and as a result.
+  ("err_asm_param_float_object", "parameter `s` is passed in a floating-point register"),
+  ("err_asm_param_packed", "parameter `s` is passed on the stack by the C ABI"),
+  ("err_asm_result_float", "the C ABI returns this object in floating-point registers"),
+  ("err_asm_result_packed", "the C ABI returns this object through a hidden pointer"),
+  ("err_asm_varargs", "an `.assembler` proc cannot be `{.varargs.}`"),
   ("err_asm_rsp_framed", "only a `{.naked.}` proc, which has no frame, may name it"),
   ("err_syscall_not_naked", "must be `{.assembler, naked.}`"),
   # A symbol means its VALUE in static data too: a global's address is written
@@ -299,6 +311,7 @@ const arkhamA64Rejections: seq[(string, string)] = @[
   ("err_a64_mem_arith", "Arm arithmetic reads registers only"),
   ("err_a64_narrow_shl", "`shl` on a 32-bit local has no AArch64 two-address form"),
   ("err_a64_adds_imm", "`adds3` takes a 12-bit immediate"),
+  ("err_a64_asm_varargs", "an `.assembler` proc cannot be `{.varargs.}`"),
 ]
 
 proc arkhamRejectionTests(arkham: string) =
@@ -792,6 +805,8 @@ const webUnsupported: seq[string] = @[
   # 4. Bodyless C externs with no host to bind them outside host-imports mode:
   #    `ulock` is a Darwin syscall wrapper, the other two libSystem varargs.
   "ulock_wake", "darwin_varargs", "darwin_varargs_many",
+  # 5. A block-memory row takes the address of its operands here; a literal has none.
+  "memrow_literals", "memrow_literal_f64",
 ]
 
 const webRunDivergent: seq[string] = @[
@@ -800,6 +815,7 @@ const webRunDivergent: seq[string] = @[
   "futex_wake",       # a futex/mmap program cannot be served by a web host:
   "mmap_anon",        # the syscall is a loud trap (`unreachable`), by design
   "positioned_file",  # raw Linux file syscalls have no web host implementation
+  "syscall_aliases",
   "scope_slot_reuse", # reads a dead scope's slot — the answer 7 is arkham's
                       # stack layout, not a language guarantee
   "emptyaconstr_big", # 2.4 MB array LOCALS: past the 1 MB web shadow stack
@@ -1534,6 +1550,9 @@ exec "nim c -r src/nifasm/nifasm tests/native/a64_slot_base_free.nif"
 # `(d0)` and an empty `(regs)` parameter in a typed signature, assigned with
 # `(fmov (arg p0.0) …)` and bound with `(fmov (d0) (res ret.0))`. Run under qemu below.
 exec "nim c -r src/nifasm/nifasm tests/native/a64_float_sig.nif"
+# An extern whose callback takes a type that is declared after the extern: the arm64
+# driver writes the externs first, and a signature may name a later type.
+exec "nim c -r src/nifasm/nifasm tests/native/a64_extproc_type_after.nif"
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/a64_float_sig_missing.nif", "Missing argument: p0.0")
 # The `rep movs` family names none of its operands in the tree, yet destroys rdi/rsi/rcx.
 # Reading a local homed in one of them afterwards must be rejected here — otherwise the
@@ -1578,6 +1597,21 @@ execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_cmp_not_adjac
                   "instructions were emitted between `(cmp")
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_cmp_missing.nif",
                   "this ISA has no condition flags")
+# RV32's one scratch holds the address a 2-operand `(at …)` computed. A stored
+# constant, an ALU operand, a `sc.w` operand, a far field offset or an outer
+# index would overwrite it, and a `lr.w` result would be lost in it.
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_indexed_store_imm.nif",
+                  "already holds the value being stored")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_indexed_add3_imm.nif",
+                  "needs two scratch registers here")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_scw_slots.nif",
+                  "`sc.w` needs two scratch registers here")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_far_field_store.nif",
+                  "needs a second scratch")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_nested_at_base.nif",
+                  "scratch aliases the base register (X31)")
+execExpectFailure("nim c -r src/nifasm/nifasm tests/native/riscv32_lrw_dest.nif",
+                  "lr.w destination must be a register")
 execExpectFailure("nim c -r src/nifasm/nifasm tests/native/cast_dest_reg.nif", "Expected memory destination")
 # The sub-width width-cast destination is an ALU-only exception: `mov` keeps the
 # strict rule, so the pointer-store protection cannot be casted away.
@@ -1915,7 +1949,8 @@ proc rv32AsmTests() =
 
 
 const rv32Quarantine = [
-    "assembler_m", "semihost_writec", "interrupt_pendsv", "atomics"]
+    "assembler_m", "semihost_writec", "interrupt_pendsv", "atomics",
+    "interrupt_live"]
 
   ## Cortex-M fixtures the RV32 pass does not run, because this directory has its
   ## own version of each: `assembler_rv32`, `semihost_writec_rv32`,
@@ -1923,6 +1958,9 @@ const rv32Quarantine = [
   ## content IS the machine — a register name, a breakpoint encoding, a trap
   ## model, an access width — so a shared fixture could only ever have tested one
   ## of the two targets. Argued in tests/native/arkham_rv32/README.md.
+  ##
+  ## `interrupt_live` has no RV32 version: what a handler must keep intact there
+  ## is a different set, and it does not save all of it yet.
 
 const rv32Rejections: seq[(string, string)] = @[
   # The `err_*` fixtures of `tests/native/arkham_m/`, judged by what RV32 says rather
@@ -2356,6 +2394,26 @@ proc arkhamAvrRejections() =
     inc passed
   echo passed, " / ", cases.len, " arkham AVR rejection tests successful"
 
+
+proc undeclaredStaticAddrTests() =
+  ## A bare-metal image has no extern to bind: arkham declares none there, and
+  ## nifasm must refuse static data that holds the address of one. Skipping the
+  ## initializer would leave a nil proc in the image. The three fixtures are a
+  ## scalar global, a field of an object global and a field of a const.
+  let bin = "tests" / "native" / "bin"
+  let arkhamExe = (bin / "arkham").addFileExt(ExeExt)
+  let nifasmExe = (bin / "nifasm").addFileExt(ExeExt)
+  var passed = 0
+  for cpu in ["arm32", "riscv32", "amd64"]:
+    for form in ["gvar", "field", "const"]:
+      let asmFile = getTempDir() / ("static_extern_" & form & "." & cpu & ".asm.nif")
+      exec quoteShell(arkhamExe) & " --os:embedded --cpu:" & cpu & " -o:" & quoteShell(asmFile) &
+           " " & quoteShell("tests" / "native" / ("static_extern_" & form & ".c.nif"))
+      execExpectFailure(quoteShell(nifasmExe) & " -o:" & quoteShell(asmFile & ".out") & " " &
+                        quoteShell(asmFile), "`memcmpv.0` is not declared for this target")
+      removeFile asmFile
+      inc passed
+  echo passed, " / 9 undeclared static address tests successful"
 
 proc cortexMAsmTests() =
   ## Assemble hand-written Cortex-M asm-NIF with nifasm and run the resulting
@@ -2831,7 +2889,7 @@ const cortexMUnsupported: seq[string] = @[
   "a64_fcsel_select", "a64_vec_instr", "vec128_conv", "x64_vec128_spill", "x64_vec256_spill", "addrfloat", "float_array_index", "float_global_field",
   "float_global_read", "float_neg_zero", "float_special_values", "fp3264", "fparg_spill",
   "fparith", "fparith2", "fparray", "fpasgn", "fpasgn2", "fpcall", "fpcmp", "fmadd",
-  "fpdeep", "fpderef", "fpfield", "fpfunc", "fpparamspill", "fpspill",
+  "fpdeep", "fpderef", "fpfield", "fpfunc", "fpparamspill", "fpspill", "memrow_literal_f64",
   "global_init_float", "noreturn_float_arg_cycle", "spill_produce_float",
   "store_forward", "uint_literal_to_float", "f32_literal_rounded",
   "div_dividend_staging", "div_min_neg1_slot",
@@ -2857,6 +2915,8 @@ const cortexMUnsupported: seq[string] = @[
   # SP-masked thread-local base exists.
   "mmap_anon", "futex_wake", "positioned_file", "ulock_wake", "darwin_varargs", "darwin_varargs_many",
   "naked_stacktrace_x64",
+  # `fcntl` declared twice; `tests/native/arkham_m/semihost_aliases` is its twin here.
+  "syscall_aliases",
 
   # `(onerr ACTION FN ARGS…)` — no arkham backend lowers it (and, unlike the
   # by-name refusals above, `genStmt2` asserts on it). Fine: neither `hexer` nor
@@ -3050,6 +3110,12 @@ proc arkhamCortexMTests() =
                              quoteShell(asmFile))
     if nc != 0: quit "FAILURE nifasm (cortex_m assemble) " & file & "\n" & no
     var args: seq[string] = @[]
+    if stem == "interrupt_live":
+      # Its two handlers have to arrive in the middle of what they interrupt, and
+      # one in the prologue of the other. Counting instructions makes the arrival
+      # times the same in every run.
+      args.add "-icount"
+      args.add "shift=4"
     for a in cortexMArgs: args.add a
     args.add exe
     let (po, pc) = runProgram(qemu, args)
@@ -3102,6 +3168,7 @@ avrAsmTests()
 
 arkhamAvrTests()
 arkhamAvrRejections()
+undeclaredStaticAddrTests()
 
 # arkham native-codegen tests: arkham emits the host arch (x86-64 on Linux,
 # AArch64/Darwin on macOS), so we run them only where the binaries execute.

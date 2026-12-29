@@ -325,17 +325,29 @@ proc parseOperandRv*(n: var Cursor; ctx: var GenContext): OperandRv =
         else:
           if indexOp.kind notin {okReg, okArg}:
             error("at: expected a register or constant index", n)
-          if hasScratch and addrReg == baseReg:
-            # The scale writes `addrReg`, and if that IS the base then the add
-            # that follows reads a base which is already gone.
-            error("at: 3-operand scratch aliases the base register (" &
+          let isPow2 = stride > 0 and (stride and (stride - 1)) == 0
+          if addrReg == baseReg or (baseReg == RvScratch and not isPow2):
+            # The scale writes `addrReg` (and `RvScratch`, for a stride that is no
+            # power of two), and if that IS the base then the add that follows
+            # reads a base which is already gone.
+            error("at: the scale's scratch aliases the base register (" &
                   $baseReg & ") — the base is clobbered before use (codegen bug)", n)
-          if stride > 0 and (stride and (stride - 1)) == 0:
+          if isPow2:
             var k = 0
             var s2 = stride
             while s2 > 1: (s2 = s2 shr 1; inc k)
-            if k == 0: rv.emitMv(ctx.buf.data, addrReg, indexOp.reg)
-            else: rv.emitSlli(ctx.buf.data, addrReg, indexOp.reg, k)
+            var idx = indexOp.reg
+            if addrReg == RvScratch and not rv.fitsImm12(int64(baseOffset)):
+              # No second register for the displacement: its whole elements join
+              # the index before the scale, the rest stays an immediate.
+              let rest = baseOffset and int32(stride - 1)
+              rv.emitLi(ctx.buf.data, RvScratch,
+                        cast[uint32]((baseOffset - rest) div int32(stride)))
+              rv.emitAdd(ctx.buf.data, RvScratch, idx, RvScratch)
+              idx = RvScratch
+              baseOffset = rest
+            if k == 0: rv.emitMv(ctx.buf.data, addrReg, idx)
+            else: rv.emitSlli(ctx.buf.data, addrReg, idx, k)
           elif addrReg == RvScratch:
             error("at: element stride " & $stride & " is not a power of two, so " &
                   "scaling needs a register the selector does not have; use the " &
@@ -607,19 +619,39 @@ proc memWidthRv*(t: Type): tuple[width: MemWidthRv; signed: bool] =
     else: (MemWord, false)
   else: (MemWord, false)
 
+proc needsScratchRv*(mem: MemoryOperandRv): bool {.inline.} =
+  ## Does an access to `mem` use `RvScratch`: as the base a 2-operand `(at …)`
+  ## computed, or to reach a far displacement?
+  mem.base == RvScratch or not rv.fitsImm12(int64(mem.offset))
+
+proc emitFarAddrRv*(ctx: var GenContext; d, base: rv.Register; off: int32;
+                    n: Cursor) =
+  ## `d = base + off` for an `off` past ±2048. The constant goes into `RvScratch`,
+  ## or into `d` when `RvScratch` holds the base (a 2-operand `(at …)` left it
+  ## there).
+  let tmp = if base == RvScratch: d else: RvScratch
+  if tmp == base:
+    error("RV32: a " & $off & "-byte displacement on an indexed access needs " &
+          "a second scratch; use the 3-operand `(at …)`", n)
+  rv.emitLi(ctx.buf.data, tmp, cast[uint32](off))
+  rv.emitAdd(ctx.buf.data, d, base, tmp)
+
 proc emitMemAccessRv*(ctx: var GenContext; rt: rv.Register;
                       mem: MemoryOperandRv; width: MemWidthRv;
                       isLoad: bool; signed = false; n: Cursor) =
   ## THE one place a `(mem …)` becomes a load or a store.
   ##
-  ## A displacement past ±2048 is computed into `RvScratch` first. `rt` can never
-  ## BE `RvScratch` — no tag names it — so unlike the Thumb twin this needs no
-  ## "and the scratch already holds the value" arm.
+  ## A displacement past ±2048 is computed into `RvScratch` first. No tag names
+  ## `RvScratch`, but `toRegRv` puts a stored constant or memory value into it:
+  ## the address must then not need it as well.
+  if rt == RvScratch and not isLoad and mem.needsScratchRv:
+    error("RV32: the address of this store needs the scratch register, which " &
+          "already holds the value being stored; load the value into a " &
+          "register first", n)
   var base = mem.base
   var off = mem.offset
   if not rv.fitsImm12(int64(off)):
-    rv.emitLi(ctx.buf.data, RvScratch, cast[uint32](off))
-    rv.emitAdd(ctx.buf.data, RvScratch, mem.base, RvScratch)
+    emitFarAddrRv(ctx, RvScratch, mem.base, off, n)
     base = RvScratch
     off = 0
   if isLoad:
@@ -638,13 +670,12 @@ proc emitMemAccessRv*(ctx: var GenContext; rt: rv.Register;
 proc emitFpMemAccessRv*(ctx: var GenContext; fd: rv.FloatRegister;
                         mem: MemoryOperandRv; w: rv.FpWidth;
                         isLoad: bool; n: Cursor) =
-  ## The FP twin. `RvScratch` is always available here for the same reason, and
-  ## additionally because the value being moved is in a FLOAT register.
+  ## The FP twin. The value being moved is in a FLOAT register, so `RvScratch`
+  ## is free unless it holds the base.
   var base = mem.base
   var off = mem.offset
   if not rv.fitsImm12(int64(off)):
-    rv.emitLi(ctx.buf.data, RvScratch, cast[uint32](off))
-    rv.emitAdd(ctx.buf.data, RvScratch, mem.base, RvScratch)
+    emitFarAddrRv(ctx, RvScratch, mem.base, off, n)
     base = RvScratch
     off = 0
   if isLoad: rv.emitFpLoad(ctx.buf.data, fd, base, off, w)

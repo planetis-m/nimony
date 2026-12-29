@@ -7,17 +7,18 @@
   (pragmas
    (importc "exit"))
   (stmts .))
- (proc :copyMemIns.0
+ (proc :copyMemSpan.0
   (params
    (param :d.0 .
     (ptr
      (u 64)))
    (param :s.0 .
-    (u 64))
+    (ptr
+     (u 64)))
    (param :n.0 .
     (i 32))).
   (pragmas
-   (intrinsic "copyMemIns"))
+   (intrinsic "copyMemSpan"))
   (stmts .))
  (proc :copyBytes.0
   (params
@@ -32,8 +33,9 @@
    (var :dst.0 .
     (u 64)
     (suf 1229782938247303441u "u64"))
-   (instr copyMemIns.0
-    (haddr dst.0)src.0 n.1)
+   (instr copyMemSpan.0
+    (addr dst.0)
+    (addr src.0)n.1)
    (ret dst.0)))
  (proc :main.0
   (params)

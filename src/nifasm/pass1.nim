@@ -16,9 +16,11 @@
 ## dead-code walk needs every name before it can decide which ones owe a body.
 
 
+import std / tables
 import nifcore
 import core / [context, sem, cursors, diagnostics, typesem, modules,
                tags, model, tagconv, decls]
+include compat2   # getOrQuit on host Nim
 
 proc pass1Proc(n: var Cursor; scope: Scope; ctx: var GenContext; moduleName: string; declStart: int) =
   # (proc :Name (params ...) (result ...) (clobber ...) (body ...))
@@ -93,6 +95,7 @@ proc handleArch*(n: var Cursor; ctx: var GenContext) =
 proc pass1*(n: var Cursor; scope: Scope; ctx: var GenContext; moduleName: string; buf: var TokenBuf) =
   var n = n
   if n.kind == TagLit and n.tag == StmtsTagId:
+    ctx.inPass1 = true
     loopInto n:
       if n.kind == TagLit:
         let start = n
@@ -104,18 +107,15 @@ proc pass1*(n: var Cursor; scope: Scope; ctx: var GenContext; moduleName: string
           if n.kind != SymbolDef: error("Expected type name", n)
           let name = symName(n)  # Full qualified name
           inc n
-          if n.kind == TagLit and n.tag == ObjectTagId:
-            let typ = parseObjectBody(n, scope, ctx)
-            scope.define(Symbol(name: ctx.symIdOf(name), kind: skType, typ: typ,
-                                moduleName: moduleName, declStart: declStart))
-          elif n.kind == TagLit and n.tag == UnionTagId:
-            let typ = parseUnionBody(n, scope, ctx)
-            scope.define(Symbol(name: ctx.symIdOf(name), kind: skType, typ: typ,
-                                moduleName: moduleName, declStart: declStart))
-          else:
-            let typ = parseType(n, scope, ctx)
-            scope.define(Symbol(name: ctx.symIdOf(name), kind: skType, typ: typ,
-                                moduleName: moduleName, declStart: declStart))
+          var typ = parseType(n, scope, ctx)
+          let id = ctx.symIdOf(name)
+          if ctx.forwardTypes.hasKey(id):       # a signature named it before
+            let fwd = ctx.forwardTypes.getOrQuit(id)[0]
+            fwd[] = typ[]
+            typ = fwd
+            ctx.forwardTypes.del id
+          scope.define(Symbol(name: id, kind: skType, typ: typ,
+                              moduleName: moduleName, declStart: declStart))
         of ProcD:
           # (proc :Name (params ...) (result ...) (clobber ...) (body ...))
           pass1Proc(n, scope, ctx, moduleName, declStart)
@@ -204,3 +204,6 @@ proc pass1*(n: var Cursor; scope: Scope; ctx: var GenContext; moduleName: string
           skip n
       else:
         skip n
+    ctx.inPass1 = false
+    for id, fwd in ctx.forwardTypes:
+      error("Unknown type: " & ctx.nameOf(id), fwd[1])

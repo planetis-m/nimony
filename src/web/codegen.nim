@@ -403,9 +403,10 @@ proc procValue(g: var WebGen; sym: SymId): uint32 =
 # ── object offsets ───────────────────────────────────────────────────────────
 
 proc fieldOffsetIn(g: var WebGen; objType: Cursor; field: SymId;
-                   found: var bool): int =
+                   packed: bool; found: var bool): int =
   ## Byte offset of `field` inside the RESOLVED object type `objType` (own
-  ## fields only; the caller walks inheritance). Mirrors `objSizeAlign`.
+  ## fields only; the caller walks inheritance). Mirrors `objSizeAlign`:
+  ## `packed` places every member at the running byte sum.
   result = 0
   var oc = objType
   var off = 0
@@ -419,8 +420,8 @@ proc fieldOffsetIn(g: var WebGen; objType: Cursor; field: SymId;
       if oc.kind == TagLit and oc.typeKind == UnionT:
         # A variant payload (hexer lowers case objects to a union of
         # anonymous objects): every branch OVERLAYS at the union's offset.
-        let (usz, ual) = typeSizeAlign(g.prog, oc)
-        off = align(off, int(ual))
+        let (usz, ual) = unionSizeAlign(g.prog, oc, packed)
+        off = align(off, ual)
         var un = oc
         un.into:
           while un.hasMore:
@@ -431,7 +432,7 @@ proc fieldOffsetIn(g: var WebGen; objType: Cursor; field: SymId;
               var bodyc = unionBranchBody(un)
               if bodyc.kind != DotToken:
                 var inner = false
-                let innerOff = fieldOffsetIn(g, bodyc, field, inner)
+                let innerOff = fieldOffsetIn(g, bodyc, field, packed, inner)
                 if inner:
                   found = true
                   result = off + innerOff
@@ -445,7 +446,7 @@ proc fieldOffsetIn(g: var WebGen; objType: Cursor; field: SymId;
         skip oc                                # pragmas
         let (fsz, fal) = typeSizeAlign(g.prog, oc)
         skip oc
-        off = align(off, fal)
+        off = align(off, if packed: 1 else: fal)
         if fn == field:
           found = true
           result = off
@@ -458,9 +459,11 @@ proc fieldOffsetIn(g: var WebGen; objType: Cursor; field: SymId;
 proc dotOffset(g: var WebGen; baseType: Cursor; field: SymId; depth: int): int =
   ## Offset of `field` accessed at inheritance `depth` (0 = this object; the
   ## base subobject always sits at 0, so depth picks WHICH body declares it).
-  var t = resolveType(g.prog, baseType)
+  ## `baseType` is the type as it is NAMED: `packed` is on the declaration.
+  var name = baseType
   var lvl = depth
   while true:
+    let t = resolveType(g.prog, name)
     if t.kind == TagLit and t.typeKind == UnionT:
       return 0                                 # plain C union: members overlay
     if t.kind != TagLit or t.typeKind != ObjectT:
@@ -475,14 +478,15 @@ proc dotOffset(g: var WebGen; baseType: Cursor; field: SymId; depth: int): int =
       while oc.hasMore: skip oc
     if lvl > 0:
       if not hasBase: err g, "dot inheritance depth exceeds bases"
-      t = resolveType(g.prog, base)
+      name = base
       dec lvl
     else:
       var found = false
-      let off = fieldOffsetIn(g, t, field, found)
+      let packed = name.kind == Symbol and typeSymIsPacked(g.prog, name.symId)
+      let off = fieldOffsetIn(g, t, field, packed, found)
       if found: return off
       if not hasBase: err g, "field not found: " & g.spell(field)
-      t = resolveType(g.prog, base)
+      name = base
 
 # ── constant initializers ────────────────────────────────────────────────────
 
@@ -629,6 +633,7 @@ proc serializeConstInto(g: var WebGen; bytes: var string; base: int;
   if v.kind == TagLit and v.exprKind == OconstrC:
     var t = v
     t.into:
+      let objName = t
       let objT = resolveType(g.prog, t)
       skip t
       if t.hasMore and t.substructureKind != KvU:
@@ -655,7 +660,7 @@ proc serializeConstInto(g: var WebGen; bytes: var string; base: int;
           if kv.hasMore and kv.kind == IntLit:
             fdepth = int(intVal(kv))
           while kv.hasMore: skip kv
-          let off = dotOffset(g, objT, field, fdepth)
+          let off = dotOffset(g, objName, field, fdepth)
           let ft = fieldType(g.prog, objT, field)
           let ftr = resolveType(g.prog, ft)
           if ftr.kind == TagLit and ftr.typeKind == FlexarrayT:
@@ -1379,11 +1384,12 @@ proc markTaken(g: var WebGen; c: Cursor; taken: var HashSet[SymId]) =
   ## Every name whose address is taken, at any depth. Such a local cannot live
   ## in a function local: nothing can point at one, and a Nim address is an
   ## offset into linear memory. A block-memory row's read locations are bare
-  ## lvalues, but this back end passes their addresses (`genMemRow`).
+  ## lvalues, but this back end passes their addresses (`genMemRow`). A span row's
+  ## operands are `(addr L)` already.
   if c.kind != TagLit: return
   if (c.stmtKind == InstrS or c.exprKind == InstrC) and sub(c).kind == Symbol:
     let op = instrTargetOf(g.prog, sub(c).symId).op
-    if op.isMemOp:
+    if op.isMemOp and not op.isSpanOp:
       var t = c
       t.into:
         skip t                                  # the callee
@@ -1957,7 +1963,7 @@ proc genExpr(g: var WebGen; c: Cursor) =
       var t = c
       t.into:
         let dst = widthOf(g, t)
-        let toBool = c.exprKind == ConvC and slotOf(g.prog, t).kind == ABool   # `x != 0`
+        let toBool = slotOf(g.prog, t).kind == ABool   # `x != 0`
         skip t
         let src = litWidth(g, t)
         # `cast` reinterprets the BIT PATTERN, so widening it zero-extends
@@ -2253,38 +2259,39 @@ proc genMemIntrin(g: var WebGen; name: string; t: var Cursor; wantValue: bool) =
     err g, "mem intrinsic not supported yet: " & name
 
 proc genMemRow(g: var WebGen; op: IntrinsicOp; t: var Cursor; wantValue: bool) =
-  ## A block-memory row: its operands are LOCATIONS — the written one spelled
+  ## A block-memory row. The operands of a span row are pointers, followed by the
+  ## byte count. Those of the others are LOCATIONS — the written one spelled
   ## `(haddr L)` (whose value is L's address), the read ones bare lvalues — and
-  ## the byte count is optional: absent, it is the size of the first location's
-  ## type. Lowered like the C function of that name.
-  var loc0 = t
-  if loc0.kind == TagLit and loc0.exprKind == HaddrC: inc loc0
-  let size = byteSize(g, lengType(g, loc0))
+  ## the byte count is the size of the first one's type. Lowered like the C
+  ## function of that name.
+  let isSpan = op.isSpanOp
   let nLoc = memLocOperands(op)
   case op
-  of ZeroMemOp:
-    if wantValue: err g, "zeroMemIns has no value"
+  of ZeroMemOp, ZeroSpanOp:
+    if wantValue: err g, IntrinsicNames[op] & " has no value"
     g.outp.openTree MemFill
-  of CopyMemOp:
-    if wantValue: err g, "copyMemIns has no value"
+  of CopyMemOp, CopySpanOp:
+    if wantValue: err g, IntrinsicNames[op] & " has no value"
     g.outp.openTree MemCopy
   else:
     g.needMemcmp = true
     g.outp.openTree Call
     g.outp.symUse g.memcmpFn
+  var loc0 = t
   for i in 0 ..< nLoc:
-    if t.kind == TagLit and t.exprKind == HaddrC:
-      g.genExprCoerced(t, wU32)               # `(haddr L)`: L's address
+    if isSpan or (t.kind == TagLit and t.exprKind == HaddrC):
+      g.genExprCoerced(t, wU32)               # a pointer, or `(haddr L)`: L's address
     else:
       genAddr(g, t)                           # a bare read location
     skip t
-    if op == ZeroMemOp:
+    if op in {ZeroMemOp, ZeroSpanOp}:
       g.intLitAs(0, false, wI32)              # the fill byte
-  if t.hasMore:
-    g.genExprCoerced(t, wI32)                 # the explicit byte count
+  if isSpan:
+    g.genExprCoerced(t, wI32)                 # the byte count
     skip t
   else:
-    g.intLitAs(size, false, wI32)
+    if loc0.kind == TagLit and loc0.exprKind == HaddrC: inc loc0
+    g.intLitAs(byteSize(g, lengType(g, loc0)), false, wI32)
   while t.hasMore: skip t
   g.outp.closeTag
 
@@ -2320,7 +2327,8 @@ proc genInstr(g: var WebGen; c: Cursor; wantValue: bool) =
     let it = instrTargetOf(g.prog, nm)
     skip t
     case it.op
-    of ZeroMemOp, CopyMemOp, CmpMemOp: genMemRow(g, it.op, t, wantValue)
+    of ZeroMemOp, CopyMemOp, CmpMemOp, ZeroSpanOp, CopySpanOp, CmpSpanOp:
+      genMemRow(g, it.op, t, wantValue)
     of AtomicLoadOp:
       let w = widthOf(scalOf(g, lengType(g, c)))
       g.outp.tree HLoad:
@@ -2934,12 +2942,7 @@ proc genCallFrom(g: var WebGen; t: var Cursor; wantValue: bool) =
     skip t                                   # a tree callee: PAST the subtree,
                                              # `inc` would step into it
   if known and ct.syscall:
-    # The syscall's C name is encoded in the target's asmName as
-    # `` <c>`sys.0.<mod> `` (arkham #165 put the role in the identifier);
-    # `cNameOfAsmName` strips the backtick role tag.
-    var base = g.spell(nm)
-    if ct.asmName != NoTypeSym: base = g.prog.cNameOfAsmName(ct.asmName)
-    genSyscall(g, base, target, t, wantValue)
+    genSyscall(g, ct.sysName, target, t, wantValue)
   elif known and ct.memIntrin.len > 0:
     genMemIntrin(g, ct.memIntrin, t, wantValue)
   elif known and ct.bitBuiltin.len > 0:

@@ -238,7 +238,7 @@ type
                                ## one is NOT a call point for liveness: it never returns, so
                                ## nothing textually after it is reachable *through* it and no
                                ## value has to survive it. See `sawNoReturnCall`.
-    memCallees: Table[SymId, IntrinsicOp] ## the block-memory row procs (`zeroMemIns` …)
+    memCallees: Table[SymId, IntrinsicOp] ## the block-memory row procs (`zeroMemSpan` …)
                                ## this module applies (`Program.memIntrinsics`). An `(instr …)`
                                ## on one is a call point: see `analyseMemInstr`.
     noReturnPositions: seq[int] ## token position of every DIVERGING call. Kept out of
@@ -346,7 +346,7 @@ proc analyseInstr(c: var Context; n: var Cursor) =
         analyse(c, n)
 
 proc isMemInstr*(n: Cursor; memCallees: Table[SymId, IntrinsicOp]): bool =
-  ## Is `n` an `(instr SYM …)` on a block-memory row (`zeroMemIns` …) whose byte
+  ## Is `n` an `(instr SYM …)` on a block-memory row (`zeroMemSpan` …) whose byte
   ## count is a runtime value? That one runs a loop (`programs.memRowIsLoop`); any
   ## other application is an instruction like the rest (`analyseInstr`).
   if memCallees.len == 0 or n.kind != TagLit: return false
@@ -508,12 +508,9 @@ proc endsDiverging(c: Context; branch: Cursor): bool =
 proc analyseMemInstr(c: var Context; n: var Cursor) =
   ## A block-memory row with a RUNTIME byte count (`isMemInstr`) is lowered by the
   ## very inline loop a call to the importc'd C function of that name gets: the
-  ## locations' ADDRESSES are marshalled into the first argument registers and the
-  ## loop's scratch takes volatiles. So each is a call point exactly like that call,
-  ## minus the callee — and never a diverging one — and its locations are
-  ## address-taken.
-  let op = c.memCallees.getOrDefault(sub(n).symId, NoIntrinsicOp)
-  let nLoc = memLocOperands(op)
+  ## operands are marshalled into the first argument registers and the loop's
+  ## scratch takes volatiles. So each is a call point exactly like that call,
+  ## minus the callee — and never a diverging one.
   c.callPositions.add ClobberSite(pos: posOf(c, n), stmtStart: c.stmtStart[^1])
   if c.loopStack.len > 0: c.loopStack[^1].sawCall = true
   var probe = n
@@ -527,15 +524,7 @@ proc analyseMemInstr(c: var Context; n: var Cursor) =
   c.openCalls.add posOf(c, n)
   n.into:
     skip n                              # the callee symbol
-    var i = 0
-    while n.hasMore:
-      if i < nLoc:
-        inc c.inAddr                    # `(haddr L)` or a bare `L`: its address is taken
-        analyse(c, n)
-        dec c.inAddr
-      else:
-        analyse(c, n)
-      inc i
+    while n.hasMore: analyse(c, n)
   discard c.openCalls.pop()
   inc c.completedCalls
 

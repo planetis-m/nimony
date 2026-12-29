@@ -1,0 +1,125 @@
+(.nif27)
+(stmts
+ (type :E.0 . (enum (u 8) (efld :e0.0 0) (efld :e1.0 1) (efld :e2.0 2)))
+ (proc :exit.0 (params (param :code.0 . (i 32))) . (pragmas (importc "exit")) (stmts .))
+ (proc :cmp_i8.0 (params (param :a.1 . (i 8)) (param :b.1 . (i 8))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lit_i8.0 (params (param :x.1 . (i 8)) (param :y.1 . (i 8))) (i 32) .
+  (stmts
+   (var :r.1 . (i 32) (instr cmp_i8.0 x.1 (suf 5 "i8")))
+   (var :l.1 . (i 32) (instr cmp_i8.0 (suf 5 "i8") x.1))
+   (var :e.1 . (i 32) (instr cmp_i8.0 y.1 (suf 5 "i8")))
+   (if (elif (and (and (lt 0 r.1) (lt l.1 0)) (eq e.1 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :cmp_u8.0 (params (param :a.2 . (u 8)) (param :b.2 . (u 8))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lit_u8.0 (params (param :x.2 . (u 8)) (param :y.2 . (u 8))) (i 32) .
+  (stmts
+   (var :r.2 . (i 32) (instr cmp_u8.0 x.2 (suf 7 "u8")))
+   (var :l.2 . (i 32) (instr cmp_u8.0 (suf 7 "u8") x.2))
+   (var :e.2 . (i 32) (instr cmp_u8.0 y.2 (suf 7 "u8")))
+   (if (elif (and (and (lt 0 r.2) (lt l.2 0)) (eq e.2 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :cmp_i16.0 (params (param :a.3 . (i 16)) (param :b.3 . (i 16))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lit_i16.0 (params (param :x.3 . (i 16)) (param :y.3 . (i 16))) (i 32) .
+  (stmts
+   (var :r.3 . (i 32) (instr cmp_i16.0 x.3 (suf 258 "i16")))
+   (var :l.3 . (i 32) (instr cmp_i16.0 (suf 258 "i16") x.3))
+   (var :e.3 . (i 32) (instr cmp_i16.0 y.3 (suf 258 "i16")))
+   (if (elif (and (and (lt 0 r.3) (lt l.3 0)) (eq e.3 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :cmp_u16.0 (params (param :a.4 . (u 16)) (param :b.4 . (u 16))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lit_u16.0 (params (param :x.4 . (u 16)) (param :y.4 . (u 16))) (i 32) .
+  (stmts
+   (var :r.4 . (i 32) (instr cmp_u16.0 x.4 (suf 258 "u16")))
+   (var :l.4 . (i 32) (instr cmp_u16.0 (suf 258 "u16") x.4))
+   (var :e.4 . (i 32) (instr cmp_u16.0 y.4 (suf 258 "u16")))
+   (if (elif (and (and (lt 0 r.4) (lt l.4 0)) (eq e.4 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :cmp_i32.0 (params (param :a.5 . (i 32)) (param :b.5 . (i 32))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lit_i32.0 (params (param :x.5 . (i 32)) (param :y.5 . (i 32))) (i 32) .
+  (stmts
+   (var :r.5 . (i 32) (instr cmp_i32.0 x.5 (suf 7 "i32")))
+   (var :l.5 . (i 32) (instr cmp_i32.0 (suf 7 "i32") x.5))
+   (var :e.5 . (i 32) (instr cmp_i32.0 y.5 (suf 7 "i32")))
+   (if (elif (and (and (lt 0 r.5) (lt l.5 0)) (eq e.5 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :cmp_neg.0 (params (param :a.6 . (i 32)) (param :b.6 . (i 32))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lit_neg.0 (params (param :x.6 . (i 32)) (param :y.6 . (i 32))) (i 32) .
+  (stmts
+   (var :r.6 . (i 32) (instr cmp_neg.0 x.6 (neg (i 32) (suf 7 "i32"))))
+   (var :l.6 . (i 32) (instr cmp_neg.0 (neg (i 32) (suf 7 "i32")) x.6))
+   (var :e.6 . (i 32) (instr cmp_neg.0 y.6 (neg (i 32) (suf 7 "i32"))))
+   (if (elif (and (and (lt 0 r.6) (lt l.6 0)) (eq e.6 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :cmp_u32.0 (params (param :a.7 . (u 32)) (param :b.7 . (u 32))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lit_u32.0 (params (param :x.7 . (u 32)) (param :y.7 . (u 32))) (i 32) .
+  (stmts
+   (var :r.7 . (i 32) (instr cmp_u32.0 x.7 (suf 7 "u32")))
+   (var :l.7 . (i 32) (instr cmp_u32.0 (suf 7 "u32") x.7))
+   (var :e.7 . (i 32) (instr cmp_u32.0 y.7 (suf 7 "u32")))
+   (if (elif (and (and (lt 0 r.7) (lt l.7 0)) (eq e.7 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :cmp_i64.0 (params (param :a.8 . (i 64)) (param :b.8 . (i 64))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lit_i64.0 (params (param :x.8 . (i 64)) (param :y.8 . (i 64))) (i 32) .
+  (stmts
+   (var :r.8 . (i 32) (instr cmp_i64.0 x.8 7))
+   (var :l.8 . (i 32) (instr cmp_i64.0 7 x.8))
+   (var :e.8 . (i 32) (instr cmp_i64.0 y.8 7))
+   (if (elif (and (and (lt 0 r.8) (lt l.8 0)) (eq e.8 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :cmp_u64.0 (params (param :a.9 . (u 64)) (param :b.9 . (u 64))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lit_u64.0 (params (param :x.9 . (u 64)) (param :y.9 . (u 64))) (i 32) .
+  (stmts
+   (var :r.9 . (i 32) (instr cmp_u64.0 x.9 (suf 7 "u64")))
+   (var :l.9 . (i 32) (instr cmp_u64.0 (suf 7 "u64") x.9))
+   (var :e.9 . (i 32) (instr cmp_u64.0 y.9 (suf 7 "u64")))
+   (if (elif (and (and (lt 0 r.9) (lt l.9 0)) (eq e.9 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :cmp_ch.0 (params (param :a.10 . (c 8)) (param :b.10 . (c 8))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lit_ch.0 (params (param :x.10 . (c 8)) (param :y.10 . (c 8))) (i 32) .
+  (stmts
+   (var :r.10 . (i 32) (instr cmp_ch.0 x.10 'a'))
+   (var :l.10 . (i 32) (instr cmp_ch.0 'a' x.10))
+   (var :e.10 . (i 32) (instr cmp_ch.0 y.10 'a'))
+   (if (elif (and (and (lt 0 r.10) (lt l.10 0)) (eq e.10 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :cmp_bo.0 (params (param :a.11 . (bool)) (param :b.11 . (bool))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lit_bo.0 (params (param :x.11 . (bool)) (param :y.11 . (bool))) (i 32) .
+  (stmts
+   (var :r.11 . (i 32) (instr cmp_bo.0 x.11 (false)))
+   (var :l.11 . (i 32) (instr cmp_bo.0 (false) x.11))
+   (var :e.11 . (i 32) (instr cmp_bo.0 y.11 (false)))
+   (if (elif (and (and (lt 0 r.11) (lt l.11 0)) (eq e.11 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :cmp_f32.0 (params (param :a.12 . (f 32)) (param :b.12 . (f 32))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lit_f32.0 (params (param :x.12 . (f 32)) (param :y.12 . (f 32))) (i 32) .
+  (stmts
+   (var :r.12 . (i 32) (instr cmp_f32.0 x.12 (suf 1.5 "f32")))
+   (var :l.12 . (i 32) (instr cmp_f32.0 (suf 1.5 "f32") x.12))
+   (var :e.12 . (i 32) (instr cmp_f32.0 y.12 (suf 1.5 "f32")))
+   (if (elif (and (and (lt 0 r.12) (lt l.12 0)) (eq e.12 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :cmp_en.0 (params (param :a.14 . E.0) (param :b.14 . E.0)) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lit_en.0 (params (param :x.14 . E.0) (param :y.14 . E.0)) (i 32) .
+  (stmts
+   (var :r.14 . (i 32) (instr cmp_en.0 x.14 (conv E.0 1)))
+   (var :l.14 . (i 32) (instr cmp_en.0 (conv E.0 1) x.14))
+   (var :e.14 . (i 32) (instr cmp_en.0 y.14 (conv E.0 1)))
+   (if (elif (and (and (lt 0 r.14) (lt l.14 0)) (eq e.14 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :main.0 (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :bad.0 . (i 32) 0)
+   (asgn bad.0 (add (i 32) bad.0 (call lit_i8.0 (suf 9 "i8") (suf 5 "i8"))))
+   (asgn bad.0 (add (i 32) bad.0 (call lit_u8.0 (suf 200 "u8") (suf 7 "u8"))))
+   (asgn bad.0 (add (i 32) bad.0 (call lit_i16.0 (suf 1027 "i16") (suf 258 "i16"))))
+   (asgn bad.0 (add (i 32) bad.0 (call lit_u16.0 (suf 1027 "u16") (suf 258 "u16"))))
+   (asgn bad.0 (add (i 32) bad.0 (call lit_i32.0 (suf 9 "i32") (suf 7 "i32"))))
+   (asgn bad.0 (add (i 32) bad.0 (call lit_neg.0 (suf 255 "i32") (neg (i 32) (suf 7 "i32")))))
+   (asgn bad.0 (add (i 32) bad.0 (call lit_u32.0 (suf 9 "u32") (suf 7 "u32"))))
+   (asgn bad.0 (add (i 32) bad.0 (call lit_i64.0 9 7)))
+   (asgn bad.0 (add (i 32) bad.0 (call lit_u64.0 (suf 9 "u64") (suf 7 "u64"))))
+   (asgn bad.0 (add (i 32) bad.0 (call lit_ch.0 'b' 'a')))
+   (asgn bad.0 (add (i 32) bad.0 (call lit_bo.0 (true) (false))))
+   (asgn bad.0 (add (i 32) bad.0 (call lit_f32.0 (suf 1.75 "f32") (suf 1.5 "f32"))))
+   (asgn bad.0 (add (i 32) bad.0 (call lit_en.0 (conv E.0 2) (conv E.0 1))))
+   (call exit.0 (add (i 32) 42 bad.0)))))

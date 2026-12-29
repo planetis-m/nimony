@@ -1,0 +1,82 @@
+(.nif27)
+(stmts
+ (type :P5.0
+  (pragmas
+   (packed))
+  (object .
+   (fld :a.0 .
+    (i 32))
+   (fld :b.0 .
+    (u 8))))
+ (type :Arr3.0 .
+  (array P5.0 3))
+ (proc :exit.0
+  (params
+   (param :code.0 .
+    (i 32))).
+  (pragmas
+   (importc "exit"))
+  (stmts .))
+ (proc :put.0
+  (params
+   (param :d.0 .
+    (ptr P5.0))
+   (param :s.0 . P5.0))
+  .
+  .
+  (stmts
+   (asgn
+    (deref d.0)s.0)))
+ (proc :main.0
+  (params)
+  (i 32)
+  (pragmas
+   (exportc "main"))
+  (stmts
+   (var :v.0 . P5.0
+    (oconstr P5.0
+     (kv a.0 5)
+     (kv b.0 6)))
+   (var :arr.0 . Arr3.0 .)
+   (var :i.0 .
+    (i 64)2)
+   (while
+    (le i.0 2)
+    (stmts
+     (asgn
+      (dot
+       (at arr.0 i.0)a.0 0)11)
+     (asgn
+      (dot
+       (at arr.0 i.0)b.0 0)20)
+     (asgn i.0
+      (add
+       (i 64)i.0 1))))
+   (call put.0
+    (addr
+     (at arr.0 1))v.0)
+   (call exit.0
+    (conv
+     (i 32)
+     (add
+      (i 64)
+      (add
+       (i 64)
+       (conv
+        (i 64)
+        (dot
+         (at arr.0 2)a.0 0))
+       (conv
+        (i 64)
+        (dot
+         (at arr.0 2)b.0 0)))
+      (add
+       (i 64)
+       (conv
+        (i 64)
+        (dot
+         (at arr.0 1)a.0 0))
+       (conv
+        (i 64)
+        (dot
+         (at arr.0 1)b.0 0)))))))))

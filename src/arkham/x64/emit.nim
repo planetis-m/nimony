@@ -62,7 +62,7 @@ const FloatStagingBridge* = F15
   ## free for `pickFStaging` to hand out, making `produceIntoFMem` total (the SIMD
   ## twin of R11 in `StagingCandidates`).
 
-const x64RetRegs* = [RAX, RDX]   # SysV ≤16B aggregate result: rax (word 0), rdx (word 1)
+const x64RetRegs* = [RAX, RDX]   # SysV aggregate result: its integer words, in order (`retWordRegs`)
 
 type AggrEnd* = object
   ## One end (source or destination) of a whole-aggregate copy, in the form the MACHINE
@@ -552,7 +552,7 @@ proc atNeedsScratch*(g: var CodeGen; atNode: Cursor): bool =
   ## into it (the `(at base idx scratch)` 3-operand form). An immediate index always
   ## folds to a displacement → never needs one. This is the x86 SIB rule; the arm64
   ## backend's analogue always returns true (it materializes every indexed address).
-  let stride = typeSizeAlign(g.prog, resolveType(g.prog, g.getType(atNode)))[0]
+  let stride = typeSizeAlign(g.prog, g.getType(atNode))[0]
   if stride in [1, 2, 4, 8]: return false
   var n = atNode
   var idxIsReg = false
@@ -1175,6 +1175,17 @@ proc genPointee*(g: var CodeGen; c: var Cursor) =
   else:
     g.genTypeBody(c)
 
+proc emWordRegs(g: var CodeGen; regs: seq[WordReg]) =
+  for w in regs:
+    if w.f != NoFReg: g.ab.xmmReg w.f else: g.ab.rawReg w.r
+
+proc retWordRegs*(p: var Program; md: MachineDesc; tn: SymId;
+                  gprs: openArray[Reg] = x64RetRegs): seq[WordReg] =
+  ## Where a small aggregate result of type `tn` travels under convention `md`: SysV
+  ## takes rax, rdx and xmm0, xmm1 by word class; Win64 has rax alone.
+  if md.positionalArgs: @[gprWord(gprs[0])]
+  else: resultRegs(p.aggrSlotOf(tn), gprs, [F0, F1])
+
 proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
                          amd: MachineDesc; tail: openArray[AsmSlot] = []): set[Reg] =
   ## Emit the `(params (param :pN.0 <reg|s> T)…) (result (res :ret.0 (rax) T))?` of a
@@ -1198,7 +1209,7 @@ proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
   var retByRef = false
   if not retIsVoid(retC):
     let rs = slotOf(g.prog, retC)
-    retByRef = rs.kind == AMem and amd.passesByRef(rs.size)
+    retByRef = rs.kind == AMem and amd.passesByRef(rs)
   # THE plan (see abi.nim): register indices and name ordinals below read it —
   # a param's NAME ordinal advances by exactly 1 per param, decoupled from the
   # GPR index (a stack/float param consumes 0 GPRs, an aggregate several).
@@ -1251,14 +1262,14 @@ proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
               # reads it by name (the prologue moves it into a stack home / pointer
               # reg raw), so it is emitted with the `(regs …)` location, which nifasm
               # treats as ABI-only — NOT bound — so a raw `(reg)` consumption stays
-              # legal. A >16B aggregate travels by-ref as a pointer in ONE GPR; a
-              # ≤16B by-value aggregate spans `pl.words` consecutive GPRs (one per
-              # eightbyte). `(arg pN k)` at a call site selects word k.
+              # legal. An aggregate passed by reference (`pl.byRef`, Win64 only) is a
+              # pointer in ONE GPR; a by-value one spans `pl.words` consecutive GPRs
+              # (one per eightbyte) or is on the stack, as every >16B one is under
+              # SysV. `(arg pN k)` at a call site selects word k.
               g.ab.tree ParamD:
                 g.ab.symDef g.paramName(pl.ord)
                 if not pl.onStack:
-                  g.ab.tree RegsD:
-                    for k in 0 ..< pl.words: g.ab.rawReg amd.gprAt(pl, k)
+                  g.ab.tree RegsD: g.emWordRegs(amd.wordRegs(pl))
                 else:
                   g.ab.keyword SO              # doesn't fit → entirely on the stack
                 if pl.byRef:
@@ -1283,11 +1294,11 @@ proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
           if pl.onStack: g.ab.keyword SO
           elif pl.isFloat: g.ab.xmmReg amd.floatArgRegs[pl.fpIndex]
           elif pl.isAgg:
-            g.ab.tree RegsD: g.ab.rawReg amd.gprAt(pl)
+            g.ab.tree RegsD: g.emWordRegs(amd.wordRegs(pl))
           else: g.ab.rawReg amd.gprAt(pl)
           if pl.isFloat: g.ab.floatType(64)
           elif pl.isAgg and not pl.byRef:
-            g.ab.arrayType: (g.ab.uintType(64); g.ab.intLit 1)
+            g.ab.arrayType: (g.ab.uintType(64); g.ab.intLit int64(pl.words))
           else: g.ab.uintType(64)
     else:
       skip c                                    # no params slot
@@ -1304,9 +1315,9 @@ proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
         g.ab.xmmReg FloatRet
         if byRef: g.genPointee(c) else: g.genTypeBody(c)
       elif rs.kind == AMem:
-        # A ≤16B by-value aggregate result travels in rax:rdx with an EMPTY result slot
-        # (like a >16B by-ref result): the callee marshals it into rax:rdx and the caller
-        # reads those raw after the call — no `(res ret.0)` binding to declare here.
+        # A by-value aggregate result travels in the registers `retWordRegs` names, with
+        # an EMPTY result slot (like a by-ref result): the callee marshals it into them
+        # and the caller reads those raw after the call — no `(res ret.0)` binding to declare here.
         skip c
       else:
         g.ab.symDef g.lengSym(synth("ret.0"))
@@ -1427,7 +1438,7 @@ proc genTypeBody*(g: var CodeGen; c: var Cursor; packed = false) =
               # union is UNTAGGED, so emit only the bodies — the discriminant lives in
               # the `fld` preceding the union, which is emitted as an ordinary field.
               # A body-less branch (`of x: nil`) contributes no member.
-              g.genUnionBody(c)
+              g.genUnionBody(c, packed)
             else:
               g.genFldDef(c)                  # (fld :name pragmas type)
     of UnionT:
@@ -1485,7 +1496,7 @@ proc genUnionBody*(g: var CodeGen; c: var Cursor; packed = false) =
         if bodyc.kind == TagLit and bodyc.substructureKind == FldU:
           g.genFldDef(bodyc)
         elif bodyc.kind != DotToken:
-          g.genTypeBody(bodyc)
+          g.genTypeBody(bodyc, packed)
         skip c
 
 proc emImm*(g: var CodeGen; loc: Location) =
@@ -1695,16 +1706,22 @@ proc variadicTarget*(g: var CodeGen; asmName: SymId; slots: openArray[AsmSlot];
   ## driver to emit. The tail's positions follow the convention, so the shape is
   ## what each slot IS: a double, an integer word, an aggregate by value, or one
   ## passed by reference.
+  let amd = if g.prog.windows: win64Machine else: g.md
   var key = ""
   for s in slots.toOpenArray(fixed, slots.len - 1):
     case s.kind
     of AFloat: key.add 'f'
-    of AMem: key.add(if win64Machine.passesByRef(s.size): 'r' else: 'a')
+    of AMem:
+      if amd.aggrArgOnStack(s): key.add 'm' & $((s.size + 7) div 8)
+      elif amd.passesByRef(s): key.add 'r'
+      else:
+        key.add 'a'
+        for k in 0 ..< (s.size + 7) div 8:
+          key.add(if k in s.sseWords and not amd.positionalArgs: 'x' else: 'g')
     else: key.add 'i'
   let ex = externOf(g.prog, asmName)
   assert ex.asmName != NoSymId, "arkham x64: a variadic call to an unknown extern " & g.spelling(asmName)
-  result = g.lengSym(derivedName(g.prog.cNameOfAsmName(asmName) & ".0", "cva" & key) & "." &
-                     thisModuleSuffix(g.prog))
+  result = variadicShapeName(g.prog, asmName, key)
   for v in g.variadicExterns:
     if v.asmName == result: return
   g.variadicExterns.add VariadicExtern(asmName: result, extName: ex.extName, dll: ex.dll,
@@ -1749,7 +1766,7 @@ proc transparentCastInner*(g: var CodeGen; c: Cursor; home: Location): tuple[hit
   if innerLoc.kind != NamedStack or innerLoc.name != home.name: return
   let tc = resolveType(g.prog, tgtC)
   if isPtrType(tc) or isPtrType(resolveType(g.prog, g.getType(innerC))): return
-  if slotOf(g.prog, tc).kind == ABool and c.exprKind == ConvC: return   # `x != 0`
+  if slotOf(g.prog, tc).kind == ABool: return   # `x != 0`
   let (srcW, _) = g.srcWidthSigned(innerC)
   if intTypeWidth(tc) >= srcW: result = (true, innerC)
 

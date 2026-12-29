@@ -299,7 +299,10 @@ elif defined(embedded) or defined(StandaloneHeapSize):
   proc bumpFrom(size: int): pointer {.inline.} =
     ## The shared arm. `nil` when the request does not fit, which is the whole
     ## difference between the two callers below.
-    if bumpPointer == 0: bumpPointer = cast[int](heapStart())
+    if bumpPointer == 0:
+      # The allocator finds a chunk by rounding down to a page, and the board's
+      # heap starts wherever the globals end.
+      bumpPointer = (cast[int](heapStart()) + PageMask) and not PageMask
     if size >= 0 and bumpPointer + size <= heapLimit():
       result = cast[pointer](bumpPointer)
       inc bumpPointer, size

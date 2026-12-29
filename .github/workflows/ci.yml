@@ -196,6 +196,15 @@ jobs:
           cd nimony
           nim c -r src/hastur/hastur --release build all
 
+      - name: Install qemu-system-arm (Linux amd64)
+        # `tests/embeddedarm` builds a Cortex-M image with `nimony n` and runs it.
+        # The `native` job has the emulator but no nimony.
+        if: matrix.target.os == 'linux' && matrix.target.cpu == 'amd64'
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install \
+            --no-install-recommends -yq qemu-system-arm
+
       - name: Run tester
         if: matrix.target.cpu != 'i386' # TODO: enables i386
         # Every platform tests with its default C toolchain. Windows forced
@@ -214,6 +223,8 @@ jobs:
         env:
           HASTUR_SKIP: ${{ matrix.target.skip }}
           HASTUR_SHARD: ${{ matrix.target.shard }}
+          # As in the `native` job: a missing emulator fails instead of skipping.
+          NIFASM_REQUIRE_QEMU: ${{ (matrix.target.os == 'linux' && matrix.target.cpu == 'amd64') && '1' || '' }}
         run: |
           cd nimony
           nim c -r tools/tester.nim

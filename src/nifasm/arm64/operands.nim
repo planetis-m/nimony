@@ -655,6 +655,16 @@ proc parseOperandA64*(n: var Cursor; ctx: var GenContext; takesAddress = false):
       result.tlvSym = sym
       result.typ = Type(kind: UIntT, bits: 64)
       inc n
+    elif sym != nil and sym.kind == skSysProc:
+      error("`" & name & "` is a system call here and has no address; " &
+            "wrap it in a proc to use it as a value", n)
+    elif sym != nil and sym.kind == skExtProc:
+      # An extern used as a value: a site the object writer turns into a
+      # relocation, like a global's.
+      result.kind = okLabel
+      result.gvarSym = sym
+      result.typ = Type(kind: UIntT, bits: 64)
+      inc n
     elif sym != nil and sym.kind == skProc:
       # A proc used as a value → its code address: `(adr reg proc)` materializes a
       # function pointer. Same label the proc's definition / a direct `(call)` binds,
@@ -726,7 +736,9 @@ proc parseDestA64*(n: var Cursor; ctx: var GenContext): OperandA64 =
     result.typ =
       if paramPtr.typ.kind in {TypeKind.ObjectT, TypeKind.ArrayT, TypeKind.UnionT}: Type(kind: RegisterT, regBits: 64)
       else: paramPtr.typ
-  elif n.kind == TagLit and (n.tag == MemTagId or n.tag == DotTagId or n.tag == AtTagId):
+  elif n.kind == TagLit and (n.tag == MemTagId or n.tag == DotTagId or n.tag == AtTagId or
+                             n.tag == CastTagId):
+    # `(cast T (mem …))` as a DESTINATION retypes, and so sizes, the store.
     let op = parseOperandA64(n, ctx)
     if op.kind != okMem:
       error("Expected memory destination", n)

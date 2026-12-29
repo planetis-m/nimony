@@ -176,7 +176,7 @@ proc emitSyproc*(g: var CodeGen; sp: SyscallProc) =
 proc emitWinExtprocDecl*(g: var CodeGen; asmName: SymId; extName, dll: string; decl: Cursor;
                          tail: openArray[AsmSlot] = []) =
   ## Emit a Windows extern's declaration:
-  ## `(extproc :<name>.c.<mod> "<name>" "<dll>" (params (param :pN.0 <reg|s> T)…)
+  ## `(extproc :<sym> "<name>" "<dll>" (params (param :pN.0 <reg|s> T)…)
   ##  (result …)? (clobber …))`.
   ##
   ## The dll is named ON the decl, not merely inferred from the `(imp …)` this sits
@@ -218,7 +218,7 @@ proc emitWinExtproc*(g: var CodeGen; ex: Extern) =
 
 proc emitSysvExtprocDecl*(g: var CodeGen; asmName: SymId; extName: string; decl: Cursor;
                           tail: openArray[AsmSlot] = []) =
-  ## Emit a Linux extern's declaration: `(extproc :<name>.c.<mod> "<name>"
+  ## Emit a Linux extern's declaration: `(extproc :<sym> "<name>"
   ## (params …) (result …)? (clobber …))`. No library: the symbol comes from a
   ## foreign object (`{.compile.}`/`{.link.}`) or libc, which the SYSTEM linker
   ## resolves — nifasm writes a relocatable object for it (`--emit-obj`). The
@@ -348,10 +348,10 @@ proc emitParamMoves*(g: var CodeGen; decl: Cursor) =
         g.ab.tree KillX64: g.ab.sym g.paramName(pl.ord)
       elif tn != NoTypeSym and loc.kind == NamedStack and not pl.onStack:
         # A register-passed ≤16B by-value aggregate in a `(s)` home: the slot IS the
-        # struct, filled from its GPR word(s).
+        # struct, filled from its registers.
         g.varType[nm] = tn
         g.emStackVar(nm, tn)
-        g.regsToStruct(nm, tn, g.entryMd.intArgRegs[pl.gpFirst ..< pl.gpFirst + pl.words])
+        g.regsToStruct(nm, tn, g.entryMd.wordRegs(pl))
       elif tn != NoTypeSym and loc.kind == InRegPair:
         # ≤16B by-value aggregate kept in GPRs (the ABI eightbytes ARE the fields).
         # Relocate each incoming arg word to its home; no stack copy.
@@ -675,6 +675,24 @@ proc emitStackParamLoadsX64*(g: var CodeGen; decl: Cursor) =
         g.rb.unsealF s
       else:
         raiseAssert "arkham x64: stack-passed float parameter home " & $loc.kind & ": " & g.spelling(nm)
+    elif pl.isAgg and not pl.byRef and g.plan.homeOfSym(nm).kind in {InReg, StackPtr}:
+      # The incoming bytes are this proc's own copy: its home is their address.
+      let loc = g.plan.homeOfSym(nm)
+      g.varType[nm] = tns[i]
+      template leaIncoming(r: Reg) =
+        g.ab.tree LeaX64:
+          g.emReg r
+          g.ab.tree MemX: (g.ab.rawReg g.stackArgBaseReg; g.ab.intLit off)
+      if loc.kind == InReg:
+        g.rawHomeRegs.incl loc.r
+        leaIncoming(loc.r)
+        if arkhamNameAggrBase: g.emRegAggrPtrVar(nm, loc.r, tns[i])
+      else:
+        g.emByRefPtrStackVar(nm, tns[i])
+        let s = g.pickStagingSealed("a stack-param aggregate address", AddrSlot)
+        leaIncoming(s)
+        g.ab.tree MovX64: (g.emStackMem(loc.ptrName); g.emReg s)
+        g.giveBack s
     elif pl.isAgg and not pl.byRef:
       # A by-value aggregate passed entirely on the stack: declare its `(s)` home and
       # copy its eightbytes in from the incoming area `[stackArgBaseReg + byteOff + k*8]`

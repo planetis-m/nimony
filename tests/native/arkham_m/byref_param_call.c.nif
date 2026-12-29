@@ -1,0 +1,47 @@
+(.nif27)
+(.indexat 1629            )
+(stmts
+ (type :B.0 .
+  (object .
+   (fld :aB.0 . (i 32))
+   (fld :bB.0 . (i 32))
+   (fld :cB.0 . (i 32))))
+ (type :W.0 .
+  (object .
+   (fld :aW.0 . (i 32))
+   (fld :bW.0 . (i 32))))
+ (proc :exit.0
+  (params
+   (param :code.0 .
+    (i 32))).
+  (pragmas
+   (importc "exit"))
+  (stmts .))
+ (proc :mkB.0
+  (params (param :i.0 . (i 32))) B.0 .
+  (stmts (ret (oconstr B.0 (kv aB.0 (add (i 32) i.0 0)) (kv bB.0 (add (i 32) i.0 1)) (kv cB.0 (add (i 32) i.0 2))))))
+ (proc :mkW.0
+  (params (param :i.0 . (i 32))) W.0 .
+  (stmts (ret (oconstr W.0 (kv aW.0 (add (i 32) i.0 0)) (kv bW.0 (add (i 32) i.0 1))))))
+ (proc :fromCall.0
+  (params (param :p.0 . (i 32)) (param :x.0 . B.0) (param :q.0 . (i 32))) (i 32) .
+  (stmts
+   (asgn x.0 (call mkB.0 (add (i 32) (dot x.0 cB.0) q.0)))
+   (ret (add (i 32) (add (i 32) (mul (i 32) (add (i 32) (mul (i 32) (dot x.0 aB.0) 3) (dot x.0 bB.0)) 3) (dot x.0 cB.0)) p.0))))
+ (proc :onStack.0
+  (params (param :p0.0 . (i 32)) (param :p1.0 . (i 32)) (param :p2.0 . (i 32)) (param :p3.0 . (i 32)) (param :x.0 . W.0)) (i 32) .
+  (stmts
+   (asgn x.0 (call mkW.0 (add (i 32) (dot x.0 bW.0) p0.0)))
+   (ret (add (i 32) (add (i 32) (mul (i 32) (dot x.0 aW.0) 3) (dot x.0 bW.0)) p3.0))))
+ (proc :main.0
+  (params) (i 32)
+  (pragmas (exportc "main"))
+  (stmts
+   (var :v0.0 . B.0 (call mkB.0 1))
+   (var :v1.0 . W.0 (call mkW.0 1))
+   (var :r0.0 . (i 32) (call fromCall.0 9 v0.0 4))
+   (if (elif (neq r0.0 105) (stmts (call exit.0 1))))
+   (var :r1.0 . (i 32) (call onStack.0 1 2 3 4 v1.0))
+   (if (elif (neq r1.0 17) (stmts (call exit.0 2))))
+   (call exit.0 42)
+   (ret 0))))(.index)

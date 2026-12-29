@@ -123,6 +123,7 @@ const
   R_X86_64_64* = 1'u32          ## S + A, 64-bit absolute
   R_X86_64_PC32* = 2'u32        ## S + A - P
   R_X86_64_TPOFF32* = 23'u32    ## offset in the static TLS block (local exec)
+  R_X86_64_REX_GOTPCRELX* = 42'u32 ## the same for `mov sym@GOTPCREL(%rip), %reg`
   R_X86_64_GOTPCRELX* = 41'u32  ## G + GOT + A - P, relaxable `call *sym@GOTPCREL(%rip)`
 
 proc initHeader*(entry: uint64; machine: Elf64_Half): Elf64_Ehdr =

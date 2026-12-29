@@ -1,0 +1,16 @@
+(.nif27)
+(stmts
+ (proc :exit.0 (params (param :code.0 . (i 32))) . (pragmas (importc "exit")) (stmts .))
+ (proc :cmp_f64.0 (params (param :a.13 . (f 64)) (param :b.13 . (f 64))) (i 32) (pragmas (intrinsic "cmpMemIns")) .)
+ (proc :lit_f64.0 (params (param :x.13 . (f 64)) (param :y.13 . (f 64))) (i 32) .
+  (stmts
+   (var :r.13 . (i 32) (instr cmp_f64.0 x.13 1.5))
+   (var :l.13 . (i 32) (instr cmp_f64.0 1.5 x.13))
+   (var :e.13 . (i 32) (instr cmp_f64.0 y.13 1.5))
+   (if (elif (and (and (lt 0 r.13) (lt l.13 0)) (eq e.13 0)) (stmts (ret 0))))
+   (ret 1)))
+ (proc :main.0 (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :bad.0 . (i 32) 0)
+   (asgn bad.0 (add (i 32) bad.0 (call lit_f64.0 1.75 1.5)))
+   (call exit.0 (add (i 32) 42 bad.0)))))
