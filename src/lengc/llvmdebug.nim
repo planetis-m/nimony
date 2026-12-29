@@ -658,7 +658,7 @@ proc genDIAnonObject(c: var LLVMCode; n: var Cursor; name = ""; packed = false):
         selectorType = fd.typ   # a union sees the field just before it
         addFieldMember(c, fd, members, fieldOffset, packed)
       elif n.typeKind == UnionT:
-        addUnionMember(c, n, members, fieldOffset, selectorType, packed = false)
+        addUnionMember(c, n, members, fieldOffset, selectorType, packed)
       else:
         skip n
   var s = "!DICompositeType(tag: DW_TAG_structure_type"
@@ -787,7 +787,7 @@ proc genDICompositeType(c: var LLVMCode; n: var Cursor): int =
         selectorType = fd.typ
         addFieldMember(c, fd, members, fieldOffset, packed)
       elif body.typeKind == UnionT:
-        addUnionMember(c, body, members, fieldOffset, selectorType, packed = false)
+        addUnionMember(c, body, members, fieldOffset, selectorType, packed)
       elif body.typeKind == ObjectT:
         skip body
       else:

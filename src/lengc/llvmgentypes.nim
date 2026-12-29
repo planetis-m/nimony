@@ -248,7 +248,7 @@ proc aggrLayoutBits(c: var LLVMCode; n: Cursor; packed: bool): (int, int) =
         let fdecl = takeFieldDecl(nn)
         add (typeSizeBits(c, fdecl.typ), typeAlignBits(c, fdecl.typ))
       elif nn.typeKind in {ObjectT, UnionT}:
-        add aggrLayoutBits(c, nn, packed = false)
+        add aggrLayoutBits(c, nn, packed)
         skip nn
       elif isUnionBranch(nn):
         let b = asUnionBranch(nn)
@@ -292,8 +292,8 @@ proc findFieldBits(c: var LLVMCode; n: Cursor; packed: bool; base: int;
           typ = fdecl.typ
           return true
       elif nn.typeKind in {ObjectT, UnionT}:
-        let at = place(aggrLayoutBits(c, nn, packed = false))
-        if findFieldBits(c, nn, packed = false, at, fld, offset, typ): return true
+        let at = place(aggrLayoutBits(c, nn, packed))
+        if findFieldBits(c, nn, packed, at, fld, offset, typ): return true
         skip nn
       elif isUnionBranch(nn):
         let b = asUnionBranch(nn)
@@ -440,7 +440,7 @@ proc addObjectFieldsLLVM(c: var LLVMCode; n: var Cursor; fields: var seq[LLType]
       elif n.typeKind == UnionT:
         flushBitfieldAccum(fields, bitfieldAccum)
         bitfieldUnit = 0
-        fields.add genUnionBodyLLVM(c, n)
+        fields.add genUnionBodyLLVM(c, n, packed)
       elif n.typeKind == ObjectT:
         flushBitfieldAccum(fields, bitfieldAccum)
         bitfieldUnit = 0
@@ -526,11 +526,11 @@ proc searchFieldIdx(c: var LLVMCode; body: var Cursor; fldSym: SymId;
               if isUnionBranch(search): obj = asUnionBranch(search).body
               if obj.typeKind == ObjectT:
                 var branchCur = obj
-                let brType = genObjectBodyLLVM(c, branchCur)
+                let brType = genObjectBodyLLVM(c, branchCur, packed)
                 var inner = FieldAccess()
                 var brBfAccum = 0'i64
                 var brBfUnit = 0
-                if searchFieldIdx(c, obj, fldSym, inner, brBfAccum, brBfUnit, packed = false):
+                if searchFieldIdx(c, obj, fldSym, inner, brBfAccum, brBfUnit, packed):
                   access = FieldAccess(index: unionIdx, path: @[(brType, inner.index)])
                   for step in inner.path: access.path.add step
                   return true
@@ -682,7 +682,7 @@ proc collectStructFieldTypes(c: var LLVMCode; body: var Cursor; types: var seq[L
         types.add genTypeLLVM(c, t)
     elif body.typeKind == UnionT:
       flushBf()
-      types.add genUnionBodyLLVM(c, body)
+      types.add genUnionBodyLLVM(c, body, packed)
     elif body.typeKind == ObjectT:
       flushBf()
       body.into:

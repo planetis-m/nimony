@@ -46,8 +46,8 @@ proc abiLeaves(c: var LLVMCode; n: Cursor; packed: bool; base: int;
           let at = place((typeSizeBits(c, fdecl.typ), typeAlignBits(c, fdecl.typ)))
           if not abiLeaves(c, fdecl.typ, false, at, leaves): return false
         elif nn.typeKind in {ObjectT, UnionT}:
-          let at = place(aggrLayoutBits(c, nn, packed = false))
-          if not abiLeaves(c, nn, false, at, leaves): return false
+          let at = place(aggrLayoutBits(c, nn, packed))
+          if not abiLeaves(c, nn, packed, at, leaves): return false
           skip nn
         elif isUnionBranch(nn):
           let b = asUnionBranch(nn)
