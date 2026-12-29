@@ -740,18 +740,19 @@ const EmitterBridgeDemand* = ord(high(BridgeDemand))
   ## "Spending the third bridge" for why the spend transfers to RV32 and not to
   ## either Arm target.
 
-proc passesByRef*(md: MachineDesc; size: int): bool =
-  ## Does an aggregate of `size` bytes travel as a pointer to a copy under `md`'s
+proc passesByRef*(md: MachineDesc; s: AsmSlot): bool =
+  ## Does the aggregate `s` travel as a pointer to a copy under `md`'s
   ## convention — as an argument, and as a result through a hidden pointer? SysV and
-  ## AAPCS: above `aggrByRefThreshold`. Win64: unless it is exactly the width of a
-  ## register a single load can fill (1, 2, 4 or 8 bytes).
-  if md.positionalArgs: size != 1 and size != 2 and size != 4 and size != 8
-  else: size > md.aggrByRefThreshold
+  ## AAPCS: above `aggrByRefThreshold`; SysV also when a `{.packed.}` field is
+  ## misaligned. Win64: unless it is exactly the width of a register a single load
+  ## can fill (1, 2, 4 or 8 bytes).
+  if md.positionalArgs: s.size != 1 and s.size != 2 and s.size != 4 and s.size != 8
+  else: s.size > md.aggrByRefThreshold or (md.arch == X86 and s.misaligned)
 
-proc aggrArgOnStack*(md: MachineDesc; size: int): bool =
-  ## SysV's class MEMORY: an aggregate ARGUMENT of `size` bytes is itself in the
+proc aggrArgOnStack*(md: MachineDesc; s: AsmSlot): bool =
+  ## SysV's class MEMORY: the aggregate ARGUMENT `s` is itself in the
   ## stack-argument area, where the other conventions pass a pointer to a copy.
-  md.arch == X86 and not md.positionalArgs and md.passesByRef(size)
+  md.arch == X86 and not md.positionalArgs and md.passesByRef(s)
 
 proc checkMachine*(md: MachineDesc) =
   ## Consistency of a machine model against what the shared emitter assumes.

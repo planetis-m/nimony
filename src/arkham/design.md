@@ -613,9 +613,14 @@ expression evaluator:
   first.
 
 - **Aggregate results.** A ≤16-byte aggregate is returned by value in the result
-  registers (x0:x1 / rax:rdx); a larger one is returned through a hidden pointer
-  (x8 on AArch64 / a synthetic first parameter in rdi on x86-64), which the
-  prologue parks in a callee-saved register for the body to fill.
+  registers: x0:x1 on AArch64. On x86-64 SysV each 8-byte word takes the next
+  register of its class (`resultRegs`): xmm0, xmm1 for a word that holds nothing
+  but floats, rax, rdx for any other. A larger aggregate is returned through a
+  hidden pointer (x8 on AArch64 / a synthetic first parameter in rdi on x86-64),
+  which the prologue parks in a callee-saved register for the body to fill. On
+  x86-64 SysV so is one of any size with a misaligned `{.packed.}` field. Win64
+  goes by size alone: 1, 2, 4 or 8 bytes in rax, else the hidden pointer
+  (`passesByRef`).
 
 - **The frame is fixed.** The prologue saves the used callee-saved registers
   (AArch64 pairs them with fp/lr via `stp`) and lowers SP **once**, by an amount
@@ -631,13 +636,16 @@ expression evaluator:
   register it left free (SysV); on AArch64 every later integer argument goes on the
   stack too (AAPCS64 rule C.13). A >16-byte aggregate travels as a pointer to a
   copy, except on x86-64 SysV, where the bytes themselves go on the stack and never
-  in a register (`aggrArgOnStack`). On the callee side a
+  in a register, as do those of one with a misaligned `{.packed.}` field
+  (`aggrArgOnStack`). There a smaller aggregate takes an SSE register for each word
+  of floats and an integer one for each other word, or goes on the stack whole if
+  either kind runs out. On the callee side a
   stack-passed scalar or >16-byte aggregate (a pointer) is loaded from the
   incoming-args region above the frame into its callee-saved home in the
   prologue, before SP moves; a stack-passed by-value aggregate is left
   in place and its home holds the *address* of those incoming bytes, so the body
-  reads its fields through that pointer with no copy (x86-64 copies one of ≤16
-  bytes into a local `(s)` slot).
+  reads its fields through that pointer with no copy (x86-64 copies one that is
+  there only for want of registers into a local `(s)` slot).
 
 ## Testing the pool-dry arms
 

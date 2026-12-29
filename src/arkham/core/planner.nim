@@ -1256,15 +1256,16 @@ proc allocParams(b: var Builder; params: var Cursor; hasCall: bool) =
         # An aggregate param, per the plan:
         #  * ≤16B by-value that FITS the remaining arg registers → REGISTER-passed
         #    (`aggrSmall`): each ABI eightbyte in a GPR, like a scalar — UNLESS the
-        #    address is taken or a field is sub-word (then a `(s)` stack home filled
-        #    from those GPRs, the old always-stack path).
+        #    address is taken or a field is sub-word or a float (then a `(s)` stack
+        #    home filled from its registers, the old always-stack path).
         #  * ≤16B by-value that does NOT fit → STACK-passed (`aggrStack`): the bytes arrive
         #    in the incoming stack-arg area (copied into the `(s)` home by
         #    `emitStackParamLoadsX64`), consuming NO arg register — the SysV skip rule, so a
         #    later smaller param may still take a free GPR. Same home shape as `aggrSmall`.
         #  * >16B → by-REFERENCE (`aggrByRef`): a pointer (in a reg, or on the stack if none
         #    is free), like a scalar. SysV instead puts the bytes on the stack
-        #    (`aggrStack`), and the home is a pointer to them.
+        #    (`aggrStack`), and the home is a pointer to them; the same for one of
+        #    any size with a misaligned `{.packed.}` field.
         let aggrSmall = pl.isAgg and not pl.byRef and not pl.onStack
         let aggrStack = pl.isAgg and not pl.byRef and pl.onStack
         let aggrByRef = pl.isAgg and pl.byRef
@@ -1317,7 +1318,7 @@ proc allocParams(b: var Builder; params: var Cursor; hasCall: bool) =
             b.recordSym(pos, name, namedStackLoc(name, slot))
             b.plan.noteAggrSlot(slot)
         elif aggrStack and (b.md.arch == Avr or
-                            b.md.arch == X86 and not b.entryMd.passesByRef(slot.size)):
+                            b.md.arch == X86 and not b.entryMd.passesByRef(slot)):
           # (No early `continue`/`return`: that skips the `into` epilogue.) These home the
           # aggregate in its own `(s)` slot; only a register-passed one consumes GPRs.
           # A stack-passed by-value aggregate keeps a slot home ONLY on x86-64 when it is
@@ -1699,7 +1700,7 @@ proc allocateProc*(buf: var TokenBuf; procDecl: Cursor; an: ProcAnalysis;
         if rtSlot.kind == AMem:
           b.retAggr = true
           b.retAggrSlot = rtSlot
-          if b.entryMd.passesByRef(rtSlot.size): b.retIndirect = true
+          if b.entryMd.passesByRef(rtSlot): b.retIndirect = true
     # If any parameter is stack-passed, the emitter needs a callee-saved register for the
     # incoming-args base (`stackArgBaseReg`) that survives the frame `sub`s. It is picked
     # at emit time from the callee-saved regs the body did NOT use — so reserve one here,

@@ -998,8 +998,13 @@ proc xmmCallRef(n: Cursor; ctx: GenContext): TagEnum =
   if m.kind != Symbol: return
   let p = (if n.tag == ArgTagId: findParam(ctx.callContext.typ, getSymId(m))
            else: findResult(ctx.callContext.typ, getSymId(m)))
-  if p != nil and p.reg != InvalidTagId and isXmmTagEnum(p.reg) and
-     not p.typ.isOnStack:
+  if p == nil or p.typ.isOnStack: return
+  inc m
+  let word = if m.hasMore and m.kind == IntLit: int(getInt(m)) else: 0
+  if word < p.regs.len:
+    # `(arg name k)`: word k of an aggregate, whose registers may be of both files
+    if isXmmTagEnum(p.regs[word]): result = p.regs[word]
+  elif word == 0 and p.reg != InvalidTagId and isXmmTagEnum(p.reg):
     result = p.reg
 
 proc isXmmOperand*(n: Cursor; ctx: GenContext): bool =
@@ -1046,13 +1051,15 @@ proc parseXmmOperand*(n: var Cursor; ctx: var GenContext): x86.XmmRegister =
     let isArg = n.tag == ArgTagId
     result = tagToXmm(xmmCallRef(n, ctx))
     var name = SymId(0)
+    var word = 0
     into n:
       name = getSymId(n)
       inc n
       if n.hasMore and n.kind == IntLit:
-        if getInt(n) != 0: error("a float argument has one register", refTok)
+        word = int(getInt(n))
         inc n
-    if isArg:
+    if isArg and word > 0: discard           # counted once, on word 0
+    elif isArg:
       if name in ctx.callContext.argsSet:
         error("Argument already set: " & ctx.nameOf(name), refTok)
       ctx.callContext.argsSet.incl name

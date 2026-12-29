@@ -421,10 +421,12 @@ proc emitStoreFLoc(g: var CodeGen; loc: Location; src: FReg; bits: int) =
 # `rep` startup dominates the bif writer's tens of thousands of 1–7 byte copies.
 
 # ── by-value aggregate marshalling (SysV) ────────────────────────────────────
-# A ≤16-byte aggregate of full 8-byte fields travels in 1–2 GPRs (word i ↔ the
-# field at byte offset 8·i); a >16-byte one is copied into the stack-argument area
+# A ≤16-byte aggregate travels in one register per 8-byte word: a SIMD one for a
+# word that holds nothing but floats, else a GPR. One that is larger, or that has a
+# misaligned `{.packed.}` field, is copied into the stack-argument area
 # (class MEMORY, `aggrArgOnStack`) and returned through a hidden pointer in the
-# first integer argument. A ≤16B result travels in rax:rdx.
+# first integer argument. Any other result travels in rax, rdx, xmm0, xmm1
+# (`retWordRegs`).
 
 # ── stack frame: callee-saved save/restore + incoming stack parameters ───────
 # x86-64 has no pair store, so each used callee-saved GPR is a single `push`/`pop`.
@@ -1942,10 +1944,10 @@ proc genAggrCopyStore*(g: var CodeGen; rhs: Cursor; dst: Location; size: int) =
     if tn == NoTypeSym:
       let t = g.getType(rhs)
       if t.kind == Symbol: tn = t.symId
-    var dwords: seq[Reg] = @[dst.r0]
-    if dst.r1 != NoReg: dwords.add dst.r1
+    var dwords = @[gprWord(dst.r0)]
+    if dst.r1 != NoReg: dwords.add gprWord(dst.r1)
     if rhs.kind == Symbol:
-      g.structToRegs(rhs.symId, tn, dwords)
+      g.structToWordRegs(rhs.symId, tn, dwords)
     else:
       g.emitLvalue(rhs)
       let srcAddr = g.pickStagingSealed("an InRegPair copy src address", ScalarSlot)
@@ -1958,8 +1960,8 @@ proc genAggrCopyStore*(g: var CodeGen; rhs: Cursor; dst: Location; size: int) =
     let sh = g.plan.homeOfSym(rhs.symId)   # an InRegPair is a whole-proc param home
     if sh.kind == InRegPair:
       let tn = g.varType.getOrDefault(rhs.symId)
-      var words: seq[Reg] = @[sh.r0]
-      if sh.r1 != NoReg: words.add sh.r1
+      var words = @[gprWord(sh.r0)]
+      if sh.r1 != NoReg: words.add gprWord(sh.r1)
       if dst.kind == NamedStack:
         g.regsToStruct(dst.name, tn, words)
       else:
@@ -2181,7 +2183,7 @@ proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
     g.giveBack dstAddr
     return
   if dstAggr and rhs.kind == TagLit and rhs.exprKind == CallC and
-     g.callConvOf(rhs).passesByRef(aggrSize):
+     g.callConvOf(rhs).passesByRef(slotOf(g.prog, g.getType(rhs))):
     # A >16B result travels through a hidden pointer, and the callee may build it
     # IN PLACE (`lengaa.nrvoLocal`), writing the buffer before it is done reading
     # its inputs. So the buffer must be something the callee cannot reach — the C
@@ -2250,7 +2252,7 @@ proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
     elif rhs.kind == TagLit and rhs.exprKind == CallC:   # call-returned aggregate
       let cc = g.callConvOf(rhs)                         # the CALLEE's result convention
       let hidden = cc.intArgRegs[0]
-      if cc.passesByRef(aggrByteSize(g.prog, tn)):       # pass &dst as the hidden result ptr
+      if cc.passesByRef(g.prog.aggrSlotOf(tn)):          # pass &dst as the hidden result ptr
         # The window opens BEFORE `&dst` is written into rdi. rdi is an ABI argument
         # register and may be a caller-saved local's home; writing it here — outside
         # `emitCall`, which is where the save would otherwise happen — destroys that
@@ -2268,9 +2270,9 @@ proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
         g.emCallerSaveClose(w, d)
       else:
         var d = dontCare
-        g.emitCall(rhs, d)                               # ≤16B result in rax:rdx
+        g.emitCall(rhs, d)                               # the result is in registers
         g.releaseRetRegs()
-        g.regsToStruct(dstVar, tn, x64RetRegs)
+        g.regsToStruct(dstVar, tn, g.prog.retWordRegs(cc, tn))
     elif rhs.kind == TagLit and rhs.exprKind == BaseobjC:
       g.genBaseobj(rhs, dst)                    # object→base slice
     else: raiseAssert "arkham x64n: aggregate store rhs " & $rhs.exprKind
@@ -2306,7 +2308,7 @@ proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
     # RHS kind; global-vs-threadvar lives entirely in `emSymAddr`. The address temp
     # is a callee-saved survivor picked at emission (`takeHeld`).
     if rhs.kind == TagLit and rhs.exprKind == CallC and
-       g.callConvOf(rhs).passesByRef(dst.typ.size):
+       g.callConvOf(rhs).passesByRef(slotOf(g.prog, g.getType(rhs))):
       let hidden = g.callConvOf(rhs).intArgRegs[0]
       let w = g.emCallerSaveOpen()                       # the pointer first: see the sibling site
       g.dropStaleBinding(hidden)
@@ -2344,7 +2346,7 @@ proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
         else:
           g.aconstrElemStores(rhs, i, g.emPtrElemMem(addrT, elemTy, i))
         if spilled: g.giveBack addrT else: g.unbindTemp(addrT)
-      elif rhs.kind == TagLit and rhs.exprKind == CallC:  # ≤16B result in rax:rdx
+      elif rhs.kind == TagLit and rhs.exprKind == CallC:  # the result is in registers
         var d = dontCare
         g.emitCall(rhs, d)
         g.releaseRetRegs()
@@ -2358,7 +2360,8 @@ proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
         else:
           addrT = survivor; g.bindTemp(addrT, ScalarSlot)
         g.emSymAddr(addrT, dst)
-        g.regsToStructThroughPtr(addrT, g.getType(rhs).symId, x64RetRegs)
+        g.regsToStructThroughPtr(addrT, g.getType(rhs).symId,
+                                 g.prog.retWordRegs(g.callConvOf(rhs), g.getType(rhs).symId))
         if spilled: g.giveBack addrT else: g.unbindTemp(addrT)
       else: raiseAssert "arkham x64n: aggregate sym store rhs " & $rhs.exprKind
       g.freeVal(heldLoc)
@@ -4174,7 +4177,8 @@ proc callClaims(md: MachineDesc; plan: CallPlan; hiddenPtr: bool): set[Reg] =
   if hiddenPtr or plan.retByRef: result.incl md.intArgRegs[0]
   for pl in plan.args:
     if not pl.isFloat and not pl.onStack:
-      for k in 0 ..< pl.words: result.incl md.gprAt(pl, k)
+      for k in 0 ..< pl.words:
+        if k notin pl.fpWords: result.incl md.gprAt(pl, k)
 
 type
   MoveSrc = enum
@@ -4330,7 +4334,7 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
   let hasResult = not retIsVoid(tgt.retType)
   let resSlot = if hasResult: slotOf(g.prog, tgt.retType) else: AsmSlot(cls: AInt, size: 8, align: 8)
   let resultIsFloat = hasResult and resSlot.kind == AFloat
-  let resultByRef = hasResult and resSlot.kind == AMem and amd.passesByRef(resSlot.size)
+  let resultByRef = hasResult and resSlot.kind == AMem and amd.passesByRef(resSlot)
   var callArgSlots: seq[AsmSlot] = @[]
   for a in argCurs: callArgSlots.add g.exprSlot(a)
   # A `{.varargs.}` extern: the call goes through a declaration of its own SHAPE
@@ -4456,6 +4460,7 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
   var fclaims: set[FReg] = {}
   for pl in plan.args:
     if pl.isFloat and not pl.onStack: fclaims.incl amd.floatArgRegs[pl.fpIndex]
+    for k in 0 ..< card(pl.fpWords): fclaims.incl amd.floatArgRegs[pl.fpIndex + k]
   var reads = newSeq[set[Reg]](argCurs.len)      # among the claimed registers
   var freads = newSeq[set[FReg]](argCurs.len)
   for j in 0 ..< argCurs.len:
@@ -4542,6 +4547,14 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
           g.emFloatScalarLoad(f, m.loc.name, 64)
         g.ab.tree MovfqX64: (g.emReg dst; g.emFReg f)
         if m.loc.kind != InFReg: g.rb.unsealF f
+    proc loadFWord(g: var CodeGen; dst: FReg; p: Reg; idx, bytes: int) =
+      g.ab.tree fmovInst(bytes * 8): (g.emFReg dst; g.emFWordThroughPtr(p, idx, bytes * 8))
+    proc bindFArg(g: var CodeGen; m: ArgMove) =
+      g.ab.tree fmovInst(m.bytes * 8):
+        g.ab.tree ArgX:
+          g.ab.sym g.paramName(m.nameIdx)
+          if m.word >= 0: g.ab.intLit m.word.int64
+        g.emFReg m.fdst
     proc emitMove(g: var CodeGen; m: ArgMove) {.closure.} =
       if m.fdst != NoFReg:
         let bits = m.bytes * 8
@@ -4555,10 +4568,11 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
                  "arkham x64n: a float argument was loaded outside its ABI register"
         of msReg: g.fmovF(m.fdst, m.f, bits)
         of msLoc: g.emFloatScalarLoad(m.fdst, m.loc.name, bits)
+        of msSlotWord:
+          g.ab.tree fmovInst(bits): (g.emFReg m.fdst; g.emWordAtSlot(m.name, m.idx * 8))
+        of msPtrWord: g.loadFWord(m.fdst, m.r, m.idx, m.bytes)
         else: raiseAssert "arkham x64n: a float argument move from " & $m.kind
-        g.ab.tree (if bits == 32: MovssX64 else: MovsdX64):
-          g.ab.tree ArgX: g.ab.sym g.paramName(m.nameIdx)
-          g.emFReg m.fdst
+        g.bindFArg(m)
         return
       if not (m.kind == msReg and m.r == m.dst):
         g.releaseArgDest(m.dst, m.valueSym)
@@ -4587,13 +4601,20 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
     proc emitAddrGroup(g: var CodeGen; grp: seq[ArgMove]) {.closure.} =
       ## The words of one argument behind one address: the address is loaded once.
       for m in grp:
-        g.releaseArgDest(m.dst, NoSymId)
-        g.rb.sealAccum m.dst; sealedArgs.incl m.dst
+        if m.fdst != NoFReg:
+          g.rb.sealF m.fdst; sealedFArgs.incl m.fdst
+        else:
+          g.releaseArgDest(m.dst, NoSymId)
+          g.rb.sealAccum m.dst; sealedArgs.incl m.dst
       let s = g.pickStagingSealed("an aggregate-arg address", AddrSlot)
       g.loadAddr(grp[0], s)
       for m in grp:
-        g.loadWord(m.dst, s, m.idx, m.bytes)
-        g.bindArg(m.dst, m.nameIdx, m.word)
+        if m.fdst != NoFReg:
+          g.loadFWord(m.fdst, s, m.idx, m.bytes)
+          g.bindFArg(m)
+        else:
+          g.loadWord(m.dst, s, m.idx, m.bytes)
+          g.bindArg(m.dst, m.nameIdx, m.word)
       g.giveBack s
     proc evalInto(g: var CodeGen; m: var ArgMove; p: Location) =
       ## A leaf/computed move's expression, evaluated into `p` now; the move
@@ -4714,14 +4735,16 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
         var dsts: set[Reg] = {}
         var now = true                         # a stack word is always stored now
         var ms: seq[ArgMove] = @[]
+        var regs: seq[WordReg] = @[]
+        if not pl.onStack: regs = amd.wordRegs(pl)
         for k in 0 ..< pl.words:
-          let dst = (if pl.onStack: NoReg else: amd.gprAt(pl, k))
-          ms.add ArgMove(dst: dst, fdst: NoFReg, f: NoFReg, nameIdx: nameIdx,
+          let wr = (if pl.onStack: gprWord(NoReg) else: regs[k])
+          let dst = wr.r
+          ms.add ArgMove(dst: dst, fdst: wr.f, f: NoFReg, nameIdx: nameIdx,
                          word: (if pl.byRef: -1 else: k),
                          idx: k, bytes: min(8, byteSize - k * 8), r: NoReg)
-          if dst != NoReg:
-            dsts.incl dst
-            if not placeNow(j, ms[^1]): now = false
+          if dst != NoReg: dsts.incl dst
+          if not pl.onStack and not placeNow(j, ms[^1]): now = false
         template fromPtr(p: Location) =
           ## Every word through the pointer at `p` (a register or a slot).
           for m in ms.mitems:
@@ -4869,6 +4892,7 @@ proc emitCallInner(g: var CodeGen; c: Cursor; dest: var Location; hiddenPtr = fa
       var nf = 0
       for pl in plan.args:
         if pl.isFloat and not pl.onStack: inc nf
+        nf += card(pl.fpWords)
       g.releaseArgDest(RAX, NoSymId)
       g.ab.tree MovX64: (g.ab.rawReg RAX; g.ab.intLit nf.int64)
     if isSyscall: g.emSyscall()

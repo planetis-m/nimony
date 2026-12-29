@@ -150,6 +150,12 @@ const
     "tests/nimony/foreignnarrow/texternvalue"
   ]
 
+  NativeTestSkipArm64* = [
+    # An object of one to four equal floats travels in integer registers there,
+    # and C expects one SIMD register per field (planetis-m/nimony-bugs-llms#1224).
+    "tests/nimony/foreignnarrow/tfloatobject"
+  ]
+
   NativeBlacklistLinuxX64* = [
     # The discovered suite's known failures (see `nativeSuiteDiscovers`): tests
     # that do not ask for C (`usesCBackend`) and still do not compile or run
@@ -203,6 +209,9 @@ const
     "tests/nimony/foreignnarrow/tnarrowstack",
     # x86-64: C reads an object above 16 bytes from the stack, not through a pointer.
     "tests/nimony/foreignnarrow/tbigobject",
+    # x86-64: a word of floats travels in an SSE register, a misaligned packed
+    # object in memory.
+    "tests/nimony/foreignnarrow/tfloatobject",
     # The address of a C function, as a value and in static data.
     "tests/nimony/foreignnarrow/texternvalue",
     # One C function declared twice, with two signatures.
@@ -210,6 +219,9 @@ const
   ]
 
   NativeTestFiles* = [
+    # A small float object as the result of a C-convention proc: xmm0 under SysV,
+    # rax under Win64.
+    "tests/nimony/calls/tcdeclfloatresult",
     # Float codegen found by `bench/raytracer.nim`: the `Sqrt` row, a same-width
     # `uint32 -> int32` cast that skipped sign-extension, a float fold computing
     # into the register its rhs still read, and bit-casts kept as `cast`.
@@ -480,6 +492,9 @@ proc nativeBlacklisted*(file: string): bool =
       if stem == f: return true
   when defined(macosx):
     for f in NativeTestSkipMacos:
+      if stem == f: return true
+  when defined(arm64):
+    for f in NativeTestSkipArm64:
       if stem == f: return true
   when nativeSuiteDiscovers:
     for f in NativeBlacklistLinuxX64:

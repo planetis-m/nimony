@@ -1,0 +1,29 @@
+(.nif27)
+(stmts
+ (type :Obj.0 .
+  (object .
+   (fld :x.0 .
+    (f 32))
+   (fld :y.0 .
+    (f 32))))
+ (proc :exit.0
+  (params
+   (param :code.0 .
+    (i 32))).
+  (pragmas
+   (importc "exit"))
+  (stmts .))
+ (proc :subject.0
+  (params)
+  Obj.0
+  (pragmas
+   (assembler)
+   (cdecl))
+  (stmts .))
+ (proc :main.0
+  (params)
+  (i 32)
+  (pragmas
+   (exportc "main"))
+  (stmts
+   (call exit.0 0))))

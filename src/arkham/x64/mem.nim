@@ -1175,6 +1175,15 @@ proc emWordThroughPtr*(g: var CodeGen; p: Reg; idx: int) =
         g.emReg p
       g.ab.intLit idx.int64
 
+proc emFWordThroughPtr*(g: var CodeGen; p: Reg; idx, bits: int) =
+  ## The float twin of `emWordThroughPtr`: eightbyte `idx` at `[p]`, `bits` wide.
+  g.ab.tree MemX:
+    g.ab.tree AtX:
+      g.ab.tree CastX:
+        g.ab.aptrType: g.ab.floatType(bits)
+        g.emReg p
+      g.ab.intLit int64(idx * 64 div bits)
+
 proc emZeroBytesThroughPtr*(g: var CodeGen; p, z: Reg; n: int) =
   ## Write `n` zero bytes at `[p]`; `z` holds 0.
   ##
@@ -1219,22 +1228,25 @@ proc emPtrElemMem*(g: var CodeGen; p: Reg; elemTy: Cursor; idx: int) =
       g.ab.intLit idx.int64
 
 proc regsToStructThroughPtr*(g: var CodeGen; ptrReg: Reg; typeSym: SymId;
-                            regs: openArray[Reg]) =
+                            regs: openArray[WordReg]) =
   ## `[ptrReg] ← regs` — marshal a ≤16B aggregate held in `regs` (the by-value ABI
-  ## return registers rax:rdx) into the memory `ptrReg` points at. A FULL eightbyte is
+  ## return registers) into the memory `ptrReg` points at. A FULL eightbyte is
   ## a raw `(u 64)` word (handles packed fields); a trailing PARTIAL eightbyte goes
   ## through `storePartialThroughPtr`. The through-pointer twin of
   ## `regsToStruct` (which addresses a named stack slot) — used to store an aggregate
   ## call result into a global.
   let byteSize = aggrByteSize(g.prog, typeSym)
   for i in 0 ..< aggrWordCount(g.prog, typeSym):
-    if byteSize - i * 8 >= 8:
-      g.ab.tree MovX64: (g.emWordThroughPtr(ptrReg, i); g.emReg regs[i])
+    if regs[i].f != NoFReg:
+      let bits = min(64, (byteSize - i * 8) * 8)
+      g.ab.tree fmovInst(bits): (g.emFWordThroughPtr(ptrReg, i, bits); g.emFReg regs[i].f)
+    elif byteSize - i * 8 >= 8:
+      g.ab.tree MovX64: (g.emWordThroughPtr(ptrReg, i); g.emReg regs[i].r)
     else:
-      g.storePartialThroughPtr(ptrReg, regs[i], i * 8, byteSize - i * 8)
+      g.storePartialThroughPtr(ptrReg, regs[i].r, i * 8, byteSize - i * 8)
 
 proc marshalAggrFromAddr*(g: var CodeGen; addrReg: Reg; typeSym: SymId;
-                         regs: openArray[Reg]) =
+                         regs: openArray[WordReg]) =
   ## `regs ← [addrReg]` — load a ≤16B aggregate at `[addrReg]` into the by-value ABI
   ## argument registers (a FULL eightbyte as a raw `(u 64)` word, a trailing PARTIAL
   ## through `loadPartialThroughPtr`). The reverse of `regsToStructThroughPtr`; lets an aggregate
@@ -1242,9 +1254,9 @@ proc marshalAggrFromAddr*(g: var CodeGen; addrReg: Reg; typeSym: SymId;
   let byteSize = aggrByteSize(g.prog, typeSym)
   for i in 0 ..< aggrWordCount(g.prog, typeSym):
     if byteSize - i * 8 >= 8:
-      g.ab.tree MovX64: (g.emReg regs[i]; g.emWordThroughPtr(addrReg, i))
+      g.ab.tree MovX64: (g.emReg regs[i].r; g.emWordThroughPtr(addrReg, i))
     else:
-      g.loadPartialThroughPtr(regs[i], addrReg, i * 8, byteSize - i * 8)
+      g.loadPartialThroughPtr(regs[i].r, addrReg, i * 8, byteSize - i * 8)
 
 proc emLvalFieldMem*(g: var CodeGen; lhs: Cursor; field: SymId) =
   ## `(mem (dot <lvalue address> field))` — a field within the aggregate addressed by

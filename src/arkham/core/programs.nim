@@ -1644,6 +1644,8 @@ proc stackSlotAlign*(p: var Program; c: Cursor): int =
   if r.kind == TagLit and r.typeKind == ArrayT and sz >= 16:
     result = max(16, al)
 
+proc classifyWords(p: var Program; c: Cursor; s: var AsmSlot)
+
 proc slotOf*(p: var Program; c: Cursor): AsmSlot =
   ## Classify a type cursor into an `AsmSlot`, resolving named types (across
   ## modules) first. A named `enum`/scalar typedef becomes its underlying scalar
@@ -1663,6 +1665,7 @@ proc slotOf*(p: var Program; c: Cursor): AsmSlot =
   of ObjectT, UnionT, ArrayT:
     let (sz, al) = typeSizeAlign(p, c)       # not `r`: it lost `{.packed.}`
     result = AsmSlot(cls: AMem, size: sz, align: al, typ: r)  # carry the type, like every other path
+    if sz in 1 .. 16 and wordSize() == 8: classifyWords(p, c, result)
   else:
     result = typeToSlot(r)                      # scalars, ptr, void, …
 
@@ -2199,6 +2202,83 @@ proc aggrLayout*(p: var Program; typeSym: SymId): seq[FieldInfo] =
   assert body.kind == TagLit and body.typeKind == ObjectT,
     "arkham: aggregate ABI requires an object type: " & symString(p.pool, typeSym)
   layoutObjBody(p, body, 0, result, typeSymIsPacked(p, typeSym))
+
+type WordClasses = object
+  ## The eightbytes of an aggregate that hold an integer or pointer, those that hold
+  ## a float, and whether some scalar sits off its natural alignment.
+  ints, floats: set[EightByte]
+  misaligned: bool
+
+proc classLeaves(p: var Program; t: Cursor; off: int; packed: bool; w: var WordClasses)
+
+proc classSym(p: var Program; s: SymId; off: int; w: var WordClasses) =
+  ## `classLeaves` for a named type, whose declaration says if it is `{.packed.}`.
+  var d = lookupType(p, s)
+  var body = default(Cursor)
+  var pk = false
+  d.into:
+    inc d; pk = pragmasArePacked(d); skip d
+    body = d; skip d
+  classLeaves(p, body, off, pk, w)
+
+proc classLeaves(p: var Program; t: Cursor; off: int; packed: bool; w: var WordClasses) =
+  ## SysV's classification: note every scalar inside `t`, which sits at `off`. The
+  ## members of a union overlap, and so do the branches of a `case` object, so an
+  ## eightbyte with a float in one and an integer in another holds both.
+  if t.kind == Symbol:
+    classSym(p, t.symId, off, w)
+    return
+  case t.typeKind
+  of ObjectT:
+    var lay: seq[FieldInfo] = @[]
+    layoutObjBody(p, t, off, lay, packed)
+    for f in lay: classLeaves(p, fieldType(p, t, f.name), f.off, false, w)
+  of UnionT:
+    var u = t
+    u.into:
+      while u.hasMore:
+        let b = unionBranchBody(u)
+        if b.kind == TagLit and b.substructureKind == FldU:
+          var fc = b
+          inc fc; inc fc; skip fc
+          classLeaves(p, fc, off, false, w)
+        elif b.kind != DotToken: classLeaves(p, b, off, false, w)
+        skip u
+  of ArrayT:
+    var a = t
+    inc a
+    let (total, _) = typeSizeAlign(p, t)
+    let esz = typeSizeAlign(p, a)[0]
+    if esz > 0:
+      for i in 0 ..< total div esz: classLeaves(p, a, off + i * esz, false, w)
+  of FlexarrayT, VoidT: discard
+  of EnumT:
+    var e = t
+    inc e
+    classLeaves(p, e, off, false, w)
+  else:
+    let (sz, al) = typeSizeAlign(p, t)
+    if off mod al != 0: w.misaligned = true
+    if sz > 0 and off + sz <= 16:
+      for k in off div 8 .. (off + sz - 1) div 8:
+        if t.typeKind == FT: w.floats.incl EightByte(k) else: w.ints.incl EightByte(k)
+
+proc classifyWords(p: var Program; c: Cursor; s: var AsmSlot) =
+  ## Fill in `sseWords` and `misaligned` for the aggregate type `c`.
+  var w = default(WordClasses)
+  classLeaves(p, c, 0, false, w)
+  s.misaligned = w.misaligned
+  s.sseWords = w.floats - w.ints
+
+proc aggrSlotOf*(p: var Program; s: SymId): AsmSlot =
+  ## `slotOf` for an aggregate known by its type's name.
+  let (sz, al) = typeSymSizeAlign(p, s)
+  result = AsmSlot(cls: AMem, size: sz, align: al)
+  if sz in 1 .. 16 and wordSize() == 8:
+    var w = default(WordClasses)
+    classSym(p, s, 0, w)
+    result.misaligned = w.misaligned
+    result.sseWords = w.floats - w.ints
 
 proc fieldByteOffset*(p: var Program; typeSym, field: SymId): int =
   ## The byte offset of `typeSym.field` (inherited fields included, as

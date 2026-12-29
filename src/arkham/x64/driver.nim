@@ -138,16 +138,17 @@ proc genProc(g: var CodeGen; info: ProcInfo) =
   g.rb.resetProc()                            # per-proc register-binding state
   g.aliasToDecl.clear()                       # per-proc param ABI alias → decl name
   g.loopEnds = @[]                            # per-proc loop-exit label stack (while/break)
-  # Aggregate return convention (before allocation): a named object ≤16B → rax:rdx;
-  # >16B → a hidden pointer the caller passes in rdi, parked in a callee-saved reg
-  # (rbx) for the proc's lifetime and written through on `ret`.
+  # Aggregate return convention (before allocation): a named object ≤16B → the
+  # registers of its word classes (`retWordRegs`); class MEMORY → a hidden pointer
+  # the caller passes in rdi, parked in a callee-saved reg (rbx) for the proc's
+  # lifetime and written through on `ret`.
   block:
     var rc = info.decl
     inc rc; inc rc; skip rc                    # head → name → params, skip → ret type
     g.retIsVoid = rc.kind == DotToken            # `(proc :f (params …) . (pragmas …) …)`
     if rc.kind == Symbol and slotOf(g.prog, rc).kind == AMem:
       g.retAggrSym = rc.symId
-      g.retIndirect = g.entryMd.passesByRef(aggrByteSize(g.prog, g.retAggrSym))
+      g.retIndirect = g.entryMd.passesByRef(slotOf(g.prog, rc))
     elif rc.kind == TagLit and rc.typeKind == FT:
       g.retIsFloat = true                       # float return → xmm0
       g.retFloatBits = if slotOf(g.prog, rc).size == 4: 32 else: 64

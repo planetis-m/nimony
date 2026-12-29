@@ -284,6 +284,12 @@ const arkhamRejections: seq[(string, string)] = @[
   ("err_asm_param_stack", "parameter `s` is passed on the stack by the C ABI"),
   ("err_asm_param_after_pair", "parameter `v` is passed in rdx by the C ABI, but is pinned to rsi"),
   ("err_asm_param_float", "parameter `f` is passed in a floating-point register"),
+  # So does what the object holds: two floats travel in xmm0, and one with a
+  # misaligned `{.packed.}` field in memory, as a parameter and as a result.
+  ("err_asm_param_float_object", "parameter `s` is passed in a floating-point register"),
+  ("err_asm_param_packed", "parameter `s` is passed on the stack by the C ABI"),
+  ("err_asm_result_float", "the C ABI returns this object in floating-point registers"),
+  ("err_asm_result_packed", "the C ABI returns this object through a hidden pointer"),
   ("err_asm_varargs", "an `.assembler` proc cannot be `{.varargs.}`"),
   ("err_asm_rsp_framed", "only a `{.naked.}` proc, which has no frame, may name it"),
   ("err_syscall_not_naked", "must be `{.assembler, naked.}`"),

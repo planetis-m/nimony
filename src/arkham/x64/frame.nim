@@ -348,10 +348,10 @@ proc emitParamMoves*(g: var CodeGen; decl: Cursor) =
         g.ab.tree KillX64: g.ab.sym g.paramName(pl.ord)
       elif tn != NoTypeSym and loc.kind == NamedStack and not pl.onStack:
         # A register-passed ≤16B by-value aggregate in a `(s)` home: the slot IS the
-        # struct, filled from its GPR word(s).
+        # struct, filled from its registers.
         g.varType[nm] = tn
         g.emStackVar(nm, tn)
-        g.regsToStruct(nm, tn, g.entryMd.intArgRegs[pl.gpFirst ..< pl.gpFirst + pl.words])
+        g.regsToStruct(nm, tn, g.entryMd.wordRegs(pl))
       elif tn != NoTypeSym and loc.kind == InRegPair:
         # ≤16B by-value aggregate kept in GPRs (the ABI eightbytes ARE the fields).
         # Relocate each incoming arg word to its home; no stack copy.

@@ -985,7 +985,7 @@ proc asmRetByRef(g: var CodeGen; decl: Cursor): bool =
   inc rc; inc rc; skip rc                        # → return type
   if retIsVoid(rc): return false
   let rs = slotOf(g.prog, rc)
-  result = rs.kind == AMem and g.entryMd.passesByRef(rs.size)
+  result = rs.kind == AMem and g.entryMd.passesByRef(rs)
 
 proc genAsmProc*(g: var CodeGen; info: ProcInfo) =
   ## Emit an `.assembler` proc: no allocator, no analyser, no value core. The
@@ -1036,7 +1036,7 @@ proc genAsmProc*(g: var CodeGen; info: ProcInfo) =
               lengError nameC, "parameter `" & g.userName(nm) & "` is passed on the " &
                         "stack by the C ABI, and an `.assembler` body names registers" &
                         (if pl.isAgg: "; pass a `ptr` to it instead" else: ""), g.asmInfo
-            if pl.isFloat:
+            if pl.isFloat or pl.fpWords != {}:
               lengError nameC, "parameter `" & g.userName(nm) & "` is passed in a " &
                         "floating-point register, which this mode cannot name yet",
                         g.asmInfo
@@ -1068,6 +1068,13 @@ proc genAsmProc*(g: var CodeGen; info: ProcInfo) =
     inc rc; inc rc; skip rc                      # → return type
     if not (rc.kind == DotToken or (rc.kind == TagLit and rc.typeKind == VoidT)):
       used.incl g.md.intRetReg
+      let rs = slotOf(g.prog, rc)
+      if rs.kind == AMem and rs.size <= 16 and not g.entryMd.positionalArgs and
+         (rs.sseWords != {} or rs.misaligned):
+        lengError rc, "the C ABI returns this object " &
+                  (if rs.misaligned: "through a hidden pointer" else: "in floating-point registers") &
+                  ", which an `.assembler` proc cannot do; write it through a `ptr` parameter",
+                  g.asmInfo
   var anyStack = false
   block:                                         # scan the BODY (`asmScanLocs` stops at a `proc`)
     var bc = info.decl

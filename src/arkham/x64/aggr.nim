@@ -182,8 +182,8 @@ proc genMemIntrinBody*(g: var CodeGen; builtin: string) =
   g.unbindTemp(RCX); g.unbindTemp(RDX); g.unbindTemp(RSI)
 
 proc transferAggrWords(g: var CodeGen; varName: SymId; typeSym: SymId;
-                       regs: openArray[Reg]; toRegs: bool) =
-  ## Move an aggregate between memory and the GPRs that carry it, one register per
+                       regs: openArray[WordReg]; toRegs: bool) =
+  ## Move an aggregate between memory and the registers that carry it, one register per
   ## 8-byte ABI eightbyte (the by-value aggregate ABI). `toRegs` picks the direction
   ## — `regs[i] ← word i` (load) or `word i ← regs[i]` (store).
   ##
@@ -206,9 +206,9 @@ proc transferAggrWords(g: var CodeGen; varName: SymId; typeSym: SymId;
     for i in 0 ..< aggrWordCount(g.prog, typeSym):
       let w = pairWord(loc, i)
       if toRegs:
-        if regs[i] != w: g.movReg(regs[i], w)
+        if regs[i].r != w: g.movReg(regs[i].r, w)
       else:
-        if w != regs[i]: g.movReg(w, regs[i])
+        if w != regs[i].r: g.movReg(w, regs[i].r)
     return
   var baseReg = NoReg
   var addrTmp = NoReg
@@ -237,21 +237,29 @@ proc transferAggrWords(g: var CodeGen; varName: SymId; typeSym: SymId;
       g.emSymAddrByName(addrTmp, varName)
     baseReg = addrTmp
   for i in 0 ..< aggrWordCount(g.prog, typeSym):
-    g.ab.tree MovX64:
+    let isF = regs[i].f != NoFReg
+    template theReg() =
+      if isF: g.emFReg regs[i].f else: g.emReg regs[i].r
+    g.ab.tree (if isF: MovsdX64 else: MovX64):
       if toRegs:
-        g.emReg regs[i]
+        theReg()
         if slotDirect: g.emWordAtSlot(varName, i * 8) else: g.emWordThroughPtr(baseReg, i)
       else:
         if slotDirect: g.emWordAtSlot(varName, i * 8) else: g.emWordThroughPtr(baseReg, i)
-        g.emReg regs[i]
+        theReg()
   if addrTmp != NoReg: g.giveBack addrTmp
 
-proc structToRegs*(g: var CodeGen; varName: SymId; typeSym: SymId; regs: openArray[Reg]) =
-  ## aggregate → regs[i] (one GPR per 8-byte word).
+proc structToWordRegs*(g: var CodeGen; varName: SymId; typeSym: SymId; regs: openArray[WordReg]) =
+  ## aggregate → regs[i], one register per 8-byte word.
   g.transferAggrWords(varName, typeSym, regs, toRegs = true)
 
-proc regsToStruct*(g: var CodeGen; varName: SymId; typeSym: SymId; regs: openArray[Reg]) =
-  ## regs[i] → aggregate (one GPR per 8-byte word).
+proc structToRegs*(g: var CodeGen; varName: SymId; typeSym: SymId; regs: openArray[Reg]) =
+  ## aggregate → the registers this proc returns it in: `regs` for the integer words,
+  ## xmm0 and xmm1 for the words the proc's convention puts there.
+  g.structToWordRegs(varName, typeSym, g.prog.retWordRegs(g.entryMd, typeSym, regs))
+
+proc regsToStruct*(g: var CodeGen; varName: SymId; typeSym: SymId; regs: openArray[WordReg]) =
+  ## regs[i] → aggregate, one register per 8-byte word.
   g.transferAggrWords(varName, typeSym, regs, toRegs = false)
 
 proc genAtomicXadd(g: var CodeGen; dst, pReg, work: Reg; val: Location;

@@ -29,12 +29,18 @@ type
     AInt, AUInt, AFloat
     AMem           # aggregate / by-reference (object, array, union, void)
 
+  EightByte* = range[0..1]
+
   AsmSlot* = object
     cls*: AsmTypeKind             # the value class — read via the `kind` accessor below,
                                   # never directly. `typ` is meant to be the source of
                                   # truth; `cls` is the cached projection of it until every
                                   # slot reliably carries a `typ` (see `kind`).
     size*, align*, offset*: int   # offset only meaningful for fields/slots
+    sseWords*: set[EightByte]     # an aggregate of at most 16 bytes: its eightbytes that
+                                  # hold nothing but floats (SysV's class SSE). `slotOf` fills it
+    misaligned*: bool             # ... and does a `{.packed.}` field sit off its natural
+                                  # alignment (SysV's class MEMORY at any size)?
     typ*: Cursor                  # the Leng type this slot was classified from, when
                                   # known (a `typeToSlot` result carries it). Lets a
                                   # scratch register be `(rebind …)`'d to its concrete

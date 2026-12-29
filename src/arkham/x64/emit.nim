@@ -62,7 +62,7 @@ const FloatStagingBridge* = F15
   ## free for `pickFStaging` to hand out, making `produceIntoFMem` total (the SIMD
   ## twin of R11 in `StagingCandidates`).
 
-const x64RetRegs* = [RAX, RDX]   # SysV ≤16B aggregate result: rax (word 0), rdx (word 1)
+const x64RetRegs* = [RAX, RDX]   # SysV aggregate result: its integer words, in order (`retWordRegs`)
 
 type AggrEnd* = object
   ## One end (source or destination) of a whole-aggregate copy, in the form the MACHINE
@@ -1180,6 +1180,17 @@ proc genPointee*(g: var CodeGen; c: var Cursor) =
   else:
     g.genTypeBody(c)
 
+proc emWordRegs(g: var CodeGen; regs: seq[WordReg]) =
+  for w in regs:
+    if w.f != NoFReg: g.ab.xmmReg w.f else: g.ab.rawReg w.r
+
+proc retWordRegs*(p: var Program; md: MachineDesc; tn: SymId;
+                  gprs: openArray[Reg] = x64RetRegs): seq[WordReg] =
+  ## Where a small aggregate result of type `tn` travels under convention `md`: SysV
+  ## takes rax, rdx and xmm0, xmm1 by word class; Win64 has rax alone.
+  if md.positionalArgs: @[gprWord(gprs[0])]
+  else: resultRegs(p.aggrSlotOf(tn), gprs, [F0, F1])
+
 proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
                          amd: MachineDesc; tail: openArray[AsmSlot] = []): set[Reg] =
   ## Emit the `(params (param :pN.0 <reg|s> T)…) (result (res :ret.0 (rax) T))?` of a
@@ -1203,7 +1214,7 @@ proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
   var retByRef = false
   if not retIsVoid(retC):
     let rs = slotOf(g.prog, retC)
-    retByRef = rs.kind == AMem and amd.passesByRef(rs.size)
+    retByRef = rs.kind == AMem and amd.passesByRef(rs)
   # THE plan (see abi.nim): register indices and name ordinals below read it —
   # a param's NAME ordinal advances by exactly 1 per param, decoupled from the
   # GPR index (a stack/float param consumes 0 GPRs, an aggregate several).
@@ -1263,8 +1274,7 @@ proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
               g.ab.tree ParamD:
                 g.ab.symDef g.paramName(pl.ord)
                 if not pl.onStack:
-                  g.ab.tree RegsD:
-                    for k in 0 ..< pl.words: g.ab.rawReg amd.gprAt(pl, k)
+                  g.ab.tree RegsD: g.emWordRegs(amd.wordRegs(pl))
                 else:
                   g.ab.keyword SO              # doesn't fit → entirely on the stack
                 if pl.byRef:
@@ -1289,8 +1299,7 @@ proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
           if pl.onStack: g.ab.keyword SO
           elif pl.isFloat: g.ab.xmmReg amd.floatArgRegs[pl.fpIndex]
           elif pl.isAgg:
-            g.ab.tree RegsD:
-              for w in 0 ..< pl.words: g.ab.rawReg amd.gprAt(pl, w)
+            g.ab.tree RegsD: g.emWordRegs(amd.wordRegs(pl))
           else: g.ab.rawReg amd.gprAt(pl)
           if pl.isFloat: g.ab.floatType(64)
           elif pl.isAgg and not pl.byRef:
@@ -1311,9 +1320,9 @@ proc emitParamsAndResult*(g: var CodeGen; c: var Cursor; byRef: bool;
         g.ab.xmmReg FloatRet
         if byRef: g.genPointee(c) else: g.genTypeBody(c)
       elif rs.kind == AMem:
-        # A ≤16B by-value aggregate result travels in rax:rdx with an EMPTY result slot
-        # (like a >16B by-ref result): the callee marshals it into rax:rdx and the caller
-        # reads those raw after the call — no `(res ret.0)` binding to declare here.
+        # A by-value aggregate result travels in the registers `retWordRegs` names, with
+        # an EMPTY result slot (like a by-ref result): the callee marshals it into them
+        # and the caller reads those raw after the call — no `(res ret.0)` binding to declare here.
         skip c
       else:
         g.ab.symDef g.lengSym(synth("ret.0"))
@@ -1708,8 +1717,12 @@ proc variadicTarget*(g: var CodeGen; asmName: SymId; slots: openArray[AsmSlot];
     case s.kind
     of AFloat: key.add 'f'
     of AMem:
-      if amd.passesByRef(s.size) and not amd.aggrArgOnStack(s.size): key.add 'r'
-      else: key.add 'a' & $((s.size + 7) div 8)
+      if amd.aggrArgOnStack(s): key.add 'm' & $((s.size + 7) div 8)
+      elif amd.passesByRef(s): key.add 'r'
+      else:
+        key.add 'a'
+        for k in 0 ..< (s.size + 7) div 8:
+          key.add(if k in s.sseWords and not amd.positionalArgs: 'x' else: 'g')
     else: key.add 'i'
   let ex = externOf(g.prog, asmName)
   assert ex.asmName != NoSymId, "arkham x64: a variadic call to an unknown extern " & g.spelling(asmName)
