@@ -766,6 +766,10 @@ proc genGlobalConstr(c: var LLVMCode; n: var Cursor;
     result = llIntText($ord(n.charLit), typ)
     inc n
   of StrLit:
+    if genTypeLLVMReadOnly(c, declaredType).kind == llPtr:
+      result = LLValue()
+      genExprLLVM(c, n, result) # a `cstring`: the characters are a global of their own
+      return
     let s = c.m.pool.strings[n.litId]
     inc n
     if s.len == 0:
