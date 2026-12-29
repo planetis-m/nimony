@@ -1,6 +1,7 @@
 {.feature: "staticContracts".}
 
 import std/assertions
+import std/private/exchange
 
 type
   SortOrder* = enum
@@ -60,7 +61,7 @@ proc mergeAlt[T](a, b: var openArray[T];
       swap a[k], b[i]
       inc(i)
     else:
-      swap a[k], a[j]
+      exchange a, k, j
       inc(j)
     inc(k)
   # copy rest of b:

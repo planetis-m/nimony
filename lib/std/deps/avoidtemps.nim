@@ -160,7 +160,9 @@ proc matchChain(r: Rewriter; n: NifCursor; ch: var Chain): bool =
     var i = 0
     var j = ch.steps.high
     while i < j:
-      swap ch.steps[i], ch.steps[j]
+      let t = ch.steps[i]
+      ch.steps[i] = ch.steps[j]
+      ch.steps[j] = t
       inc i
       dec j
 

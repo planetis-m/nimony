@@ -17,6 +17,8 @@
 # above); that is documented behaviour, so opt out of the shared-global check.
 {.feature: "assumeSync".}
 
+import std/private/exchange
+
 type
   Rand* = object ## State of a random number generator. Create one with `initRand`.
     a0, a1: uint64
@@ -120,7 +122,7 @@ proc shuffle*[T](r: var Rand; x: var openArray[T]) =
   var i = x.len - 1
   while i >= 1:
     let j = rand(r, i)
-    swap(x[i], x[j])
+    exchange x, i, j
     dec i
 
 proc shuffle*[T](x: var openArray[T]) =

@@ -552,7 +552,9 @@ proc fieldStorePath(lhs: Cursor; root: var SymId; path: var seq[SymId]): bool =
   if n.kind != Symbol or path.len == 0: return false
   root = symId(n)
   for i in 0 ..< path.len div 2:
-    swap path[i], path[path.len - 1 - i]
+    let t = path[i]
+    path[i] = path[path.len - 1 - i]
+    path[path.len - 1 - i] = t
   result = true
 
 proc writesPath(rhs: Cursor; path: seq[SymId]; i: int): bool =

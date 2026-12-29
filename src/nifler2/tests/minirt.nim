@@ -199,7 +199,9 @@ proc insertAt(buf: var seq[BufTok]; t: BufTok; pos: int) =
   buf.add t
   var i = buf.len - 1
   while i > pos:
-    swap buf[i], buf[i-1]
+    let t = buf[i]
+    buf[i] = buf[i-1]
+    buf[i-1] = t
     dec i
 
 proc insertLeafAt*(p: var Parser; m: Mark; text: string) =

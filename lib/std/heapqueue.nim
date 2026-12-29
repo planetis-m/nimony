@@ -13,6 +13,7 @@
 ## elements in ascending order. The element type must be `Comparable`.
 
 import std/[assertions]
+import std/private/exchange
 
 type
   HeapQueue*[T] = object
@@ -34,13 +35,12 @@ func `[]`*[T](heap: HeapQueue[T]; i: Natural): var T {.inline.} =
 
 proc siftUp[T: Comparable](heap: var HeapQueue[T]; p: int) =
   ## Bubbles the element at `p` up toward the root until the heap property
-  ## holds. Uses `swap` to move elements (Nimony rejects `s[i] = s[j]` on a
-  ## `var` seq as an aliasing copy).
+  ## holds. Uses `exchange` to move elements without copying them.
   var pos = p
   while pos > 0:
     let parent = (pos - 1) shr 1
     if heap.data[pos] < heap.data[parent]:
-      swap(heap.data[pos], heap.data[parent])
+      exchange heap.data, pos, parent
       pos = parent
     else:
       break
@@ -60,7 +60,7 @@ proc siftDown[T: Comparable](heap: var HeapQueue[T]; p: int) =
       smallest = right
     if smallest == pos:
       break
-    swap(heap.data[pos], heap.data[smallest])
+    exchange heap.data, pos, smallest
     pos = smallest
 
 proc push*[T: Comparable](heap: var HeapQueue[T]; item: sink T) =
@@ -85,7 +85,7 @@ proc pop*[T: Comparable](heap: var HeapQueue[T]): T =
   if n == 1:
     result = heap.data.pop()
   else:
-    swap(heap.data[0], heap.data[n - 1])
+    exchange heap.data, 0, n - 1
     result = heap.data.pop()
     siftDown(heap, 0)
 
@@ -123,7 +123,7 @@ proc del*[T: Comparable](heap: var HeapQueue[T]; index: Natural) =
   if index >= last:
     discard heap.data.pop()
   else:
-    swap(heap.data[index], heap.data[last])
+    exchange heap.data, index, last
     discard heap.data.pop()
     # the moved-in element belongs either up or down; restoring both ways is
     # safe because exactly one direction applies (the rest of the heap is valid).

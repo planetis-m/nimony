@@ -820,7 +820,9 @@ proc collectClass(c: var Context; n: var Cursor) =
       deps.add inh
     # reverse:
     for i in 0 ..< deps.len div 2:
-      swap deps[i], deps[deps.len - 1 - i]
+      let t = deps[i]
+      deps[i] = deps[deps.len - 1 - i]
+      deps[deps.len - 1 - i] = t
     for i in 0 ..< deps.len:
       registerClass c, deps[i], false
     deps.add cls # add `self` for the display

@@ -1191,7 +1191,9 @@ proc collect*(buf: var TokenBuf; inputPath: string; tags: TagPool;
   # Emit the entry proc first so it begins the text section.
   for i in 0 ..< result.procs.len:
     if result.procs[i].isEntry and i != 0:
-      swap result.procs[0], result.procs[i]
+      let t = result.procs[0]
+      result.procs[0] = result.procs[i]
+      result.procs[i] = t
       break
 
 # ── cross-module type lookup (lazy foreign-module loading) ──────────────────

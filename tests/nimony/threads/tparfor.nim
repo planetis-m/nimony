@@ -14,6 +14,14 @@ proc check(lo, hi: int): bool =
     if x[i] != input[i] * 2 + 1:
       result = false
 
+type Pair = object
+  a, b: int
+
+proc fillViewed(v: var openArray[Pair]) =
+  ## Indexing a `var openArray` selects one element, as indexing a seq does.
+  for i in 0 ||< v.len:
+    v[i].a = i
+
 proc main =
   for i in 0 ..< N:
     input[i] = i
@@ -79,7 +87,13 @@ proc main =
     x[i] = input[i] * 2 + row[1] * o.code
   let okFields = check(0, N)
 
-  if okFull and okSub and okReduce and okStep and okChunks and okFields:
+  var pairs = newSeq[Pair](N)
+  fillViewed pairs
+  var okView = true
+  for i in 0 ..< N:
+    if pairs[i].a != i: okView = false
+
+  if okFull and okSub and okReduce and okStep and okChunks and okFields and okView:
     echo "parfor ok"
   else:
     echo "parfor FAIL"

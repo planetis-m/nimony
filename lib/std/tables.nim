@@ -1,6 +1,7 @@
 {.feature: "staticContracts".}
 
 import algorithm, hashes, assertions
+import std/private/exchange
 
 type
   Keyable* = concept of Hashable ## Types usable as table keys: `Hashable` plus `==`.
@@ -321,7 +322,9 @@ func del*[K: Keyable, V](t: var Table[K, V]; k: K) =
     let m = slotOf(t.hashes, lastHash, last+1)
     if m >= 0: t.hashes[m].position = idx+1
   {.assume: 0 <= idx and idx <= last and last == t.data.len - 1.}
-  swap t.data[idx], t.data[last]
+  exchange t.data, idx, last
+  # `exchange` writes through a view: the length is the same
+  {.assume: last == t.data.len - 1.}
   t.data.shrink(last)
 
 func pop*[K: Keyable, V: HasDefault](t: var Table[K, V]; key: K; val: var V): bool =

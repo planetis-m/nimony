@@ -14,6 +14,7 @@
 ## value-oriented core.
 
 import std/[assertions]
+import std/private/exchange
 
 func repeat*[T](x: T; n: Natural): seq[T] =
   ## Returns a sequence with `x` repeated `n` times.
@@ -202,7 +203,7 @@ func delete*[T](s: var seq[T]; first, last: Natural) =
   var w = lo             # next survivor slot to fill
   var i = hi + 1
   while i < L:
-    swap(s[w], s[i])
+    exchange s, w, i
     inc w
     inc i
   shrink(s, w)           # destroys the dropped elements now sitting in `[w ..< L]`

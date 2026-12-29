@@ -7,7 +7,9 @@ func sort(a: var openArray[int]) =
     var i = 0
     while i < n-1:
       if a[i] > a[i+1]:
-        swap a[i], a[i+1]
+        let t = a[i]
+        a[i] = a[i+1]
+        a[i+1] = t
         swapped = true
       inc i
     dec n

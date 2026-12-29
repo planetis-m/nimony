@@ -16,7 +16,9 @@ func sort[T](s: var seq[T], f: proc( a: T, b: T ): bool {.noSideEffect.} ) =
   for j in 0..high(s):
     for i in 0..high(s)-1:
       if f( s[i], s[i+1]):
-        swap s[i], s[i+1]
+        let t = s[i]
+        s[i] = s[i+1]
+        s[i+1] = t
 
 var arr = @[ "a", "f", "d", "c", "b", "e" ]
 

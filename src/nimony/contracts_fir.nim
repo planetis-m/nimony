@@ -609,11 +609,13 @@ proc writtenRoot(c: var FirContext; n: Cursor): SymId =
   result = if r.isSymbol: r.symId else: NoSymId
 
 func isSelector(n: Cursor): bool {.inline.} =
-  n.isTagLit and n.exprKind in {DotX, DdotX, TupatX, ArratX, AtX, PatX}
+  ## A step that picks a part of a location. A call does, too: its result lies
+  ## somewhere in the first argument.
+  n.isTagLit and n.exprKind in {DotX, DdotX, TupatX, ArratX, AtX, PatX} + CallKinds
 
 proc nextSelector(c: var FirContext; n: Cursor; follow: bool): Cursor =
-  ## The outermost field or index selection of the location `n`, or its root
-  ## when there is none.
+  ## The outermost field or index selection or call of the location `n`, or its
+  ## root when there is none.
   result = n
   var guard = 0
   while not isSelector(result) and guard < 64:
@@ -627,7 +629,7 @@ proc selectorDepth(c: var FirContext; n: Cursor; follow: bool): int =
   var r = nextSelector(c, n, follow)
   while isSelector(r):
     inc result
-    r = nextSelector(c, r.childCursor, follow)
+    r = nextSelector(c, locInner(c, r, follow), follow)
 
 proc typeBody(c: var FirContext; typ: Cursor; t: var Cursor): bool
 
@@ -670,6 +672,45 @@ proc selectorsDisjoint(c: var FirContext; a, b: Cursor): bool =
   else:
     result = false
 
+proc sameLinearAccessor(c: var FirContext; a, b: Cursor): bool =
+  ## Do two calls pick elements with one `system.linear` accessor? Then they
+  ## return the same element or separate ones.
+  if a.exprKind notin CallKinds or b.exprKind notin CallKinds: return false
+  let f = a.childCursor
+  let g = b.childCursor
+  if not f.isSymbol or not g.isSymbol or f.symId != g.symId: return false
+  var fnType = skipProcTypeToParams(getType(c.typeCache, f))
+  if not fnType.isParamsTag: return false
+  skip fnType # params
+  skip fnType # return type
+  result = hasLinearPragma(fnType)
+
+func distinctKeys(a, b: Cursor): bool =
+  ## Do two calls of one accessor pass different literals as the key, the first
+  ## argument after the container?
+  var x = a.childCursor
+  var y = b.childCursor
+  for i in 0..1: # the accessor and the container
+    skip x
+    skip y
+  result = x.hasMore and y.hasMore and x.isIntLit and y.isIntLit and
+    x.intVal != y.intVal
+
+proc keyDecides(c: var FirContext; n, element: Cursor; follow: bool): bool =
+  ## Do different keys keep `n`, a location in or behind `element`, apart from
+  ## another one? Only if nothing but fields leads to the container, or it may
+  ## lie in an element of the other one, and if `n` is stored in the element:
+  ## two elements can hold the same pointer, and a call may dereference it.
+  result = true
+  var forbidden = {DerefX, DdotX, PatX} + CallKinds
+  var r = n
+  while result and not cursorIsNil(r):
+    if r.toUniqueId == element.toUniqueId:
+      forbidden = {ArratX, AtX, PatX} + CallKinds
+    elif r.isTagLit:
+      result = r.exprKind notin forbidden
+    r = locInner(c, r, follow)
+
 proc overlaps(c: var FirContext; a: Cursor; followA: bool;
               b: Cursor; followB: bool): bool =
   ## Can a write to the location `a` change the location `b`? The written one
@@ -677,7 +718,8 @@ proc overlaps(c: var FirContext; a: Cursor; followA: bool;
   ## field of a branch leaves the discriminator alone. Rooted at the same
   ## variable, one lies within the other unless a field or index selection on
   ## the way tells them apart: `a.b` and `a.c` do not overlap, `s[0]` and
-  ## `s[1]` do not either, `s[i]` and `s[j]` may.
+  ## `s[1]` do not either, `s[i]` and `s[j]` may. The result of a call may lie
+  ## anywhere in its first argument, whatever is selected from it.
   let ra = locRootSym(c, a, followA)
   if ra == NoSymId or ra != locRootSym(c, b, followB): return false
   var x = nextSelector(c, a, followA)
@@ -685,16 +727,20 @@ proc overlaps(c: var FirContext; a: Cursor; followA: bool;
   var dx = selectorDepth(c, x, followA)
   var dy = selectorDepth(c, y, followB)
   while dx > dy:
-    x = nextSelector(c, x.childCursor, followA)
+    x = nextSelector(c, locInner(c, x, followA), followA)
     dec dx
   while dy > dx:
-    y = nextSelector(c, y.childCursor, followB)
+    y = nextSelector(c, locInner(c, y, followB), followB)
     dec dy
   result = true
   while isSelector(x) and isSelector(y):
-    if selectorsDisjoint(c, x, y): return false
-    x = nextSelector(c, x.childCursor, followA)
-    y = nextSelector(c, y.childCursor, followB)
+    if x.exprKind in CallKinds or y.exprKind in CallKinds:
+      if not sameLinearAccessor(c, x, y): result = true
+      elif distinctKeys(x, y) and keyDecides(c, a, x, followA) and
+          keyDecides(c, b, y, followB): result = false
+    elif selectorsDisjoint(c, x, y): result = false
+    x = nextSelector(c, locInner(c, x, followA), followA)
+    y = nextSelector(c, locInner(c, y, followB), followB)
 
 proc readsInlineTemp(c: var FirContext; n: Cursor): bool =
   ## Is the location `n` read through a hoisted call's temp? Sinking it copies.
@@ -4604,7 +4650,8 @@ type
   ArgMode = enum
     amByValue       ## a copy: it cannot alias anything the callee mutates
     amByPointer     ## immutable, but the callee reads it through a pointer
-    amForwardedMut  ## a `var` parameter passed on to a `var`/`out` formal
+    amForwardedMut  ## a `var` parameter or a `var T` result passed on to a
+                    ## `var`/`out` formal
 
 proc collectMutatedArgs(c: var FirContext; n: Cursor; dest: var seq[Cursor]) =
   ## The paths `n` may mutate through a `var`/`out` argument of a call it
@@ -4903,11 +4950,7 @@ proc analyseCallArgs(c: var FirContext; n: var Cursor; call: var CallContext;
         let tracked = borrowMode(c, n).isTracked
         if tracked:
           checkBorrowConflict(c, n, n.info, justBorrowed = call.borrower)
-        # ... and against the other arguments of this call. Only a forwarded
-        # parameter: an inline temp holding a `var T` call result (`s[i]`)
-        # was never judged as a location for a local either.
-        if n.kind == Symbol and
-            isParamLike(getLocalInfo(c.typeCache, n.symId).kind) and tracked:
+          # ... and against the other arguments of this call.
           needsBorrowCheck = true
           modes[modes.len-1] = amForwardedMut
       if root != NoSymId and isElementView(c, param.typ) and

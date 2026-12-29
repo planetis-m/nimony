@@ -174,7 +174,9 @@ func sortStrings(s: var seq[string]) =
   for i in 1 ..< s.len:
     var j = i
     while j > 0 and s[j] < s[j-1]:
-      swap s[j], s[j-1]
+      let t = s[j]
+      s[j] = s[j-1]
+      s[j-1] = t
       dec j
 
 func newNode(k: NodeKind; text = ""): Node =
