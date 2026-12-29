@@ -85,7 +85,8 @@ proc getSizeObject(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; ite
   if result:
     if n.substructureKind == CaseU:
       assert UnionP notin pragmas.pragmas, "Case objects cannot work with union pragma."
-      var cCase = createSizeofValue(c.strict)
+      let packed = PackedP in pragmas.pragmas
+      var cCase = createSizeofValue(c.strict, packed)
       n.into CaseU:
         # selector
         let field = takeLocal(n, SkipFinalParRi)
@@ -96,7 +97,7 @@ proc getSizeObject(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; ite
             n.into OfU:
               # ranges
               skip n
-              var cOf = createSizeofValue(c.strict)
+              var cOf = createSizeofValue(c.strict, packed)
               n.into StmtsU:
                 while n.hasMore:
                   if n.substructureKind == NilU:
@@ -108,7 +109,7 @@ proc getSizeObject(c: var SizeofValue; cache: var Table[SymId, SizeofValue]; ite
               while n.hasMore: skip n
           of ElseU:
             n.into ElseU:
-              var cElse = createSizeofValue(c.strict)
+              var cElse = createSizeofValue(c.strict, packed)
               n.into StmtsU:
                 while n.hasMore:
                   if n.substructureKind == NilU:
@@ -508,3 +509,24 @@ when isMainModule:
        (stmts
         (fld :x.0.mod123abc . .
          (c 8) .))))))""", 16)
+
+  # `packed` covers the branch fields: 1 + max(1 + 8, 1)
+  testSizeof("""
+   (type :CharIntCaseObjPacked.0.mod123abc . .
+    (pragmas
+     (packed))
+    (object .
+     (case
+      (fld :k.0.mod123abc . . XYEnum.0.mod123abc .)
+      (of
+       (ranges X.0.mod123abc)
+       (stmts
+        (fld :c.0.mod123abc . .
+         (c 8) .)
+        (fld :i.0.mod123abc . .
+         (i 64) .)))
+      (of
+       (ranges Y.0.mod123abc)
+       (stmts
+        (fld :x.0.mod123abc . .
+         (c 8) .))))))""", 10)

@@ -140,8 +140,7 @@ const cd = Derived(c: 'a', i: 1, j: 2)
 echo "base:    ", cd.c, cd.i, cd.j
 
 # A packed object with a `case` part: constants, locals and globals agree on
-# where a branch field is. The size of such a type is not asserted, only that
-# what follows it starts right behind it.
+# where a branch field is.
 type
   Var1 {.packed.} = object
     h: char
@@ -180,7 +179,7 @@ variants(1)
 type
   VarPtr {.packed.} = object
     h: char
-    pad: array[6, char]
+    pad: array[5, char]
     case k: bool
     of true:
       c: char
@@ -198,3 +197,44 @@ proc pointers(k: int) =
   echo "cstring: ", cp[k - 1].v.c, cp[k - 1].v.x, cp[k - 1].v.s, " ", cp[k].v.x, cp[k].v.s, " ",
        lp.v.c, lp.v.x, lp.v.s, " ", local[k - 1].v.x, local[k - 1].v.s
 pointers(1)
+
+# `{.packed.}` covers the fields inside a branch, at any depth. The fields have
+# fixed sizes, so the layout is the same on every target, and the compile-time
+# size is the run-time one.
+type
+  Inner = object                   # not packed: keeps its own layout
+    a: char
+    n: int32
+  Var2 {.packed.} = object
+    h: char
+    case k: uint8
+    of 0'u8:
+      c: char
+      x: int64
+    of 1'u8:
+      d: char
+      n: Inner
+    of 2'u8:
+      e: char
+      case k2: bool
+      of true:
+        q: char
+        z: int64
+      of false: r: char
+    else: discard
+    t: int16
+const sizeVar2 = sizeof(Var2)
+proc offsets() =
+  let a = Var2(h: 'h', k: 0'u8, c: 'c', x: 1, t: 2)
+  let b = Var2(h: 'h', k: 1'u8, d: 'd', n: Inner(a: 'a', n: 3), t: 4)
+  let c = Var2(h: 'h', k: 2'u8, e: 'e', k2: true, q: 'q', z: 5, t: 6)
+  let pa = cast[uint](addr a)
+  let pb = cast[uint](addr b)
+  let pc = cast[uint](addr c)
+  echo "branch:  size=", sizeof(Var2), " ", sizeVar2,
+       " c=", cast[uint](addr a.c) - pa, " x=", cast[uint](addr a.x) - pa,
+       " t=", cast[uint](addr a.t) - pa,
+       " n=", cast[uint](addr b.n) - pb, " n.n=", cast[uint](addr b.n.n) - pb
+  echo "nested:  k2=", cast[uint](addr c.k2) - pc, " q=", cast[uint](addr c.q) - pc,
+       " z=", cast[uint](addr c.z) - pc, " ", a.x, a.t, b.n.n, b.t, c.q, c.z, c.t
+offsets()

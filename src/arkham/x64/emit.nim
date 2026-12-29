@@ -1434,7 +1434,7 @@ proc genTypeBody*(g: var CodeGen; c: var Cursor; packed = false) =
               # union is UNTAGGED, so emit only the bodies — the discriminant lives in
               # the `fld` preceding the union, which is emitted as an ordinary field.
               # A body-less branch (`of x: nil`) contributes no member.
-              g.genUnionBody(c)
+              g.genUnionBody(c, packed)
             else:
               g.genFldDef(c)                  # (fld :name pragmas type)
     of UnionT:
@@ -1492,7 +1492,7 @@ proc genUnionBody*(g: var CodeGen; c: var Cursor; packed = false) =
         if bodyc.kind == TagLit and bodyc.substructureKind == FldU:
           g.genFldDef(bodyc)
         elif bodyc.kind != DotToken:
-          g.genTypeBody(bodyc)
+          g.genTypeBody(bodyc, packed)
         skip c
 
 proc emImm*(g: var CodeGen; loc: Location) =

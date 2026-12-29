@@ -1458,8 +1458,9 @@ proc unionBranchBody*(c: Cursor): Cursor =
 # ── size / layout (name-resolving — lives here, not in slots) ────────────────
 
 proc typeSizeAlign*(p: var Program; c: Cursor): (int, int)
+proc objSizeAlign(p: var Program; bodyc: Cursor; packed = false): (int, int)
 
-proc unionSizeAlign(p: var Program; unionc: Cursor; packed = false): (int, int) =
+proc unionSizeAlign*(p: var Program; unionc: Cursor; packed = false): (int, int) =
   ## A union's branches OVERLAP: size = max(branch size), align = max(branch align).
   ## A `{.union.}`'s children are `(object …)` / `(fld …)` nodes directly; an object
   ## VARIANT's are `(of RANGES BODY)` / `(else BODY)` branches whose body is the
@@ -1482,8 +1483,10 @@ proc unionSizeAlign(p: var Program; unionc: Cursor; packed = false): (int, int) 
             inc fc; skip fc                     # name, field-pragmas
             (bsz, bal) = typeSizeAlign(p, fc); skip fc
             while fc.hasMore: skip fc           # trailing extras (offsets etc.)
+        elif bodyc.typeKind == ObjectT:       # an object VARIANT's branch: `packed`
+          (bsz, bal) = objSizeAlign(p, bodyc, packed)  # covers its fields too
         else:
-          (bsz, bal) = typeSizeAlign(p, bodyc)  # an (object …) branch
+          (bsz, bal) = typeSizeAlign(p, bodyc)
         if bsz > maxSz: maxSz = bsz
         if not packed and bal > maxAl: maxAl = bal
       skip uc
@@ -1549,8 +1552,7 @@ proc objSizeAlign(p: var Program; bodyc: Cursor; packed = false): (int, int) =
     skip oc                                    # base / inheritance slot
     while oc.hasMore:
       if oc.kind == TagLit and oc.typeKind == UnionT:   # an object VARIANT's union part
-        let (usz, ual) = unionSizeAlign(p, oc)
-        let ua = if packed: 1 else: ual
+        let (usz, ua) = unionSizeAlign(p, oc, packed)
         off = align(off, ua) + usz
         if ua > maxAl: maxAl = ua
         skip oc
@@ -2128,16 +2130,15 @@ proc layoutObjBody(p: var Program; bodyc: Cursor; base: int;
         # this case the `(union …)` node fell into the `(fld …)` arm below and
         # `symName` asserted on its first child, an `(object …)` TagLit: any
         # variant type reaching the aggregate-ABI path killed arkham outright.
-        # `packed` places the union but does not reach into it: a branch is a
-        # struct of its own, laid out naturally, as in C.
-        let (usz, ual) = unionSizeAlign(p, oc)
-        off = align(off, (if packed: 1 else: ual))
+        # `packed` reaches into the branches: their fields are the object's own.
+        let (usz, ual) = unionSizeAlign(p, oc, packed)
+        off = align(off, ual)
         var u = oc
         u.into:
           while u.hasMore:
             let br = unionBranchBody(u)
             if br.kind != DotToken:           # `.` ⇒ branch declares no fields
-              layoutObjBody(p, br, base + off, res)
+              layoutObjBody(p, br, base + off, res, packed)
             skip u
         off += usz
         skip oc

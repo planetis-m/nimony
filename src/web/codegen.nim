@@ -420,8 +420,8 @@ proc fieldOffsetIn(g: var WebGen; objType: Cursor; field: SymId;
       if oc.kind == TagLit and oc.typeKind == UnionT:
         # A variant payload (hexer lowers case objects to a union of
         # anonymous objects): every branch OVERLAYS at the union's offset.
-        let (usz, ual) = typeSizeAlign(g.prog, oc)
-        off = align(off, if packed: 1 else: ual)
+        let (usz, ual) = unionSizeAlign(g.prog, oc, packed)
+        off = align(off, ual)
         var un = oc
         un.into:
           while un.hasMore:
@@ -432,9 +432,7 @@ proc fieldOffsetIn(g: var WebGen; objType: Cursor; field: SymId;
               var bodyc = unionBranchBody(un)
               if bodyc.kind != DotToken:
                 var inner = false
-                # `packed` is the outer struct's: C and `unionSizeAlign` lay a
-                # branch out naturally.
-                let innerOff = fieldOffsetIn(g, bodyc, field, false, inner)
+                let innerOff = fieldOffsetIn(g, bodyc, field, packed, inner)
                 if inner:
                   found = true
                   result = off + innerOff

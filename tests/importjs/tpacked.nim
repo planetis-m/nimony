@@ -48,5 +48,7 @@ proc main() =
   echo v[0].z, v[0].t, v[0].y, v[1].z, v[1].x
   let n = Natural(c: 'a', i: 5, d: 'q')
   echo n.c, n.i, n.d, " ", sizeof(Rec), " ", sizeof(Natural)
+  const size = sizeof(Variant)
+  echo sizeof(Variant), " ", size, " ", cast[uint](addr v[0].y) - cast[uint](addr v[0])
 
 main()

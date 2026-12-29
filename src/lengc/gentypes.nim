@@ -534,9 +534,21 @@ proc mangleDecl(c: var GeneratedCode; n, pragmas: Cursor; skipDecl: var bool;
     result = "InvalidFieldName"
     error c.m, "declaration must have a SymbolDef, but got: ", n
 
-proc genObjectOrUnionBody(c: var GeneratedCode; n: var Cursor; isImported: bool) =
+proc addPacked(c: var GeneratedCode; packed: bool) =
+  if packed:
+    # `alignas` is in C23 standard but `alignas(1)` doesn't reduce minimum alignment and
+    # work like `packed` attribute.
+    # `[[gnu::packed]]` is not supported by MSVC and old GCC/Clang.
+    # `#pragma pack(push, 1)` is supported by GCC, Clang and MSVC, but a not in C standard
+    # and `aligned (x)` attribute in struct fields are ignored.
+    # `__attribute__ ((__packed__))` is not supported by MSVC.
+    c.add "__attribute__ ((__packed__)) "
+
+proc genObjectOrUnionBody(c: var GeneratedCode; n: var Cursor; isImported, packed: bool) =
   ## `isImported`: the body is that of an `importc`/`importcpp` type, so its
   ## fields keep their Nim names (see `fieldName`).
+  ## `packed`: C's attribute does not reach into a nested struct, so every
+  ## anonymous one repeats it.
   let kind = n.typeKind
   n.into:
     if kind == ObjectT:
@@ -565,14 +577,16 @@ proc genObjectOrUnionBody(c: var GeneratedCode; n: var Cursor; isImported: bool)
             c.add Semicolon
         elif n.typeKind == ObjectT:
           c.add AnonStruct
+          c.addPacked packed
           c.add CurlyLe
-          genObjectOrUnionBody(c, n, isImported)  # recurse; consumes the anon scope
+          genObjectOrUnionBody(c, n, isImported, packed)  # recurse; consumes the anon scope
           c.add CurlyRi
           c.add Semicolon
         elif n.typeKind == UnionT:
           c.add AnonUnion
+          c.addPacked packed
           c.add CurlyLe
-          genObjectOrUnionBody(c, n, isImported)
+          genObjectOrUnionBody(c, n, isImported, packed)
           c.add CurlyRi
           c.add Semicolon
         elif isUnionBranch(n):
@@ -584,8 +598,9 @@ proc genObjectOrUnionBody(c: var GeneratedCode; n: var Cursor; isImported: bool)
           if b.body.typeKind == ObjectT:
             var body = b.body
             c.add AnonStruct
+            c.addPacked packed
             c.add CurlyLe
-            genObjectOrUnionBody(c, body, isImported)
+            genObjectOrUnionBody(c, body, isImported, packed)
             c.add CurlyRi
             c.add Semicolon
           skip n
@@ -717,18 +732,11 @@ proc generateTypes(c: var GeneratedCode; o: TypeOrder) =
       else:
         let prag = parseTypePragmas(c, decl.pragmas)
         c.add declKeyword
-        if PackedP in prag:
-          # `alignas` is in C23 standard but `alignas(1)` doesn't reduce minimum alignment and
-          # work like `packed` attribute.
-          # `[[gnu::packed]]` is not supported by MSVC and old GCC/Clang.
-          # `#pragma pack(push, 1)` is supported by GCC, Clang and MSVC, but a not in C standard
-          # and `aligned (x)` attribute in struct fields are ignored.
-          # `__attribute__ ((__packed__))` is not supported by MSVC.
-          c.add "__attribute__ ((__packed__)) "
+        c.addPacked PackedP in prag
         c.add s
         c.add CurlyLe
         # XXX generate attributes and pragmas here
-        c.genObjectOrUnionBody decl.body, {ImportcP, ImportcppP} * prag != {}
+        c.genObjectOrUnionBody decl.body, {ImportcP, ImportcppP} * prag != {}, PackedP in prag
         c.add CurlyRi
         c.add s
         c.add Semicolon
