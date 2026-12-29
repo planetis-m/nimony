@@ -528,8 +528,9 @@ proc genDITypeForSymbol(c: var LLVMCode; symId: SymId): int =
 
 # ---- Composite type (struct / union) ----------------------------------
 
-proc genDIUnionType(c: var LLVMCode; n: var Cursor; selectorType: Cursor = default(Cursor)): int
-proc genDIAnonObject(c: var LLVMCode; n: var Cursor; name = ""): int
+proc genDIUnionType(c: var LLVMCode; n: var Cursor; selectorType: Cursor = default(Cursor);
+                    packed = false): int
+proc genDIAnonObject(c: var LLVMCode; n: var Cursor; name = ""; packed = false): int
 
 proc enumFieldName(c: var LLVMCode; enumType: Cursor; value: int64): string =
   ## Map a discriminant value back to its enum field name. `lengcgen` folds enum
@@ -587,12 +588,13 @@ func diElemsList(members: seq[int]): string =
     result.add "!" & $m
 
 proc addFieldMember(c: var LLVMCode; fd: FieldDecl; members: var seq[int];
-                    fieldOffset: var int) =
+                    fieldOffset: var int; packed: bool) =
   let fieldName = nifSymBaseName(c, fd.name.symId)
   let fieldType = genDITypeReadOnly(c, fd.typ)
   if fieldType == 0: return
   let fieldSize = typeSizeBits(c, fd.typ)
-  let fieldAlign = if fd.typ.typeKind in {PtrT, AptrT, ProctypeT}:
+  let fieldAlign = if packed: 8
+                   elif fd.typ.typeKind in {PtrT, AptrT, ProctypeT}:
                     c.bits else: min(fieldSize, c.bits)
   if fieldAlign > 0:
     fieldOffset = ((fieldOffset + fieldAlign - 1) div fieldAlign) * fieldAlign
@@ -616,14 +618,14 @@ proc addFieldMember(c: var LLVMCode; fd: FieldDecl; members: var seq[int];
   fieldOffset += fieldSize
 
 proc addUnionMember(c: var LLVMCode; n: var Cursor; members: var seq[int];
-                    fieldOffset: var int; selectorType: Cursor) =
+                    fieldOffset: var int; selectorType: Cursor;
+                    packed: bool) =
   ## Add the embedded union ``n`` (UnionT) as a single member whose baseType
   ## is an anonymous DICompositeType union. Consumes ``n``.
   ## ``selectorType`` is the discriminator field's type for a case object, used
   ## to name each branch after the enum value that selects it.
-  let uSize = typeSizeBits(c, n)
-  let uAlign = typeAlignBits(c, n)
-  let udi = genDIUnionType(c, n, selectorType)
+  let (uSize, uAlign) = aggrLayoutBits(c, n, packed)
+  let udi = genDIUnionType(c, n, selectorType, packed)
   if uAlign > 0:
     fieldOffset = ((fieldOffset + uAlign - 1) div uAlign) * uAlign
   if udi != 0:
@@ -637,14 +639,13 @@ proc addUnionMember(c: var LLVMCode; n: var Cursor; members: var seq[int];
     members.add c.addMetadata(mStr)
   fieldOffset += uSize
 
-proc genDIAnonObject(c: var LLVMCode; n: var Cursor; name = ""): int =
+proc genDIAnonObject(c: var LLVMCode; n: var Cursor; name = ""; packed = false): int =
   ## Generate a DICompositeType struct for an inline object body. ``name`` is
   ## set for a case object's branch payload so a debugger can print which
   ## branch it is looking at; otherwise the struct stays anonymous.
   var members: seq[int] = @[]
   var fieldOffset = 0
-  let oSize = typeSizeBits(c, n)
-  let oAlign = typeAlignBits(c, n)
+  let (oSize, oAlign) = aggrLayoutBits(c, n, packed)
   let kind = n.typeKind
   var selectorType = default(Cursor)
   n.into:
@@ -655,9 +656,9 @@ proc genDIAnonObject(c: var LLVMCode; n: var Cursor; name = ""): int =
       if n.substructureKind == FldU:
         var fd = takeFieldDecl(n)
         selectorType = fd.typ   # a union sees the field just before it
-        addFieldMember(c, fd, members, fieldOffset)
+        addFieldMember(c, fd, members, fieldOffset, packed)
       elif n.typeKind == UnionT:
-        addUnionMember(c, n, members, fieldOffset, selectorType)
+        addUnionMember(c, n, members, fieldOffset, selectorType, packed = false)
       else:
         skip n
   var s = "!DICompositeType(tag: DW_TAG_structure_type"
@@ -668,7 +669,8 @@ proc genDIAnonObject(c: var LLVMCode; n: var Cursor; name = ""): int =
     ", align: " & $oAlign & ")"
   result = c.addMetadata(s)
 
-proc genDIUnionType(c: var LLVMCode; n: var Cursor; selectorType: Cursor = default(Cursor)): int =
+proc genDIUnionType(c: var LLVMCode; n: var Cursor; selectorType: Cursor = default(Cursor);
+                    packed = false): int =
   ## Generate an anonymous DICompositeType union for an inline union body.
   ## Each branch (nested object / field) becomes an overlapping member.
   ##
@@ -677,21 +679,20 @@ proc genDIUnionType(c: var LLVMCode; n: var Cursor; selectorType: Cursor = defau
   ## a debugger prints the branches as unnamed members, which is what
   ## nim-lang/nimony#2068 reports.
   var members: seq[int] = @[]
-  let uSize = typeSizeBits(c, n)
-  let uAlign = typeAlignBits(c, n)
+  let (uSize, uAlign) = aggrLayoutBits(c, n, packed)
   n.into:
     while n.hasMore:
       if n.substructureKind == FldU:
         var fd = takeFieldDecl(n)
         var off = 0
-        addFieldMember(c, fd, members, off)
+        addFieldMember(c, fd, members, off, packed)
       elif n.typeKind == ObjectT:
-        let bdi = genDIAnonObject(c, n)
+        let bdi = genDIAnonObject(c, n, packed = packed)
         if bdi != 0:
           members.add c.addMetadata("!DIDerivedType(tag: DW_TAG_member" &
             ", baseType: !" & $bdi & ")")
       elif n.typeKind == UnionT:
-        let ndi = genDIUnionType(c, n)
+        let ndi = genDIUnionType(c, n, packed = packed)
         if ndi != 0:
           members.add c.addMetadata("!DIDerivedType(tag: DW_TAG_member" &
             ", baseType: !" & $ndi & ")")
@@ -700,14 +701,15 @@ proc genDIUnionType(c: var LLVMCode; n: var Cursor; selectorType: Cursor = defau
         if b.body.typeKind == ObjectT:
           let bname = branchName(c, b, selectorType)
           var body = b.body
-          let bdi = genDIAnonObject(c, body, bname)
+          let bdi = genDIAnonObject(c, body, bname, packed)
           if bdi != 0:
+            let (brSize, brAlign) = aggrLayoutBits(c, b.body, packed)
             var mStr = "!DIDerivedType(tag: DW_TAG_member"
             if bname.len > 0:
               mStr.add ", name: \"" & bname & "\""
             mStr.add ", baseType: !" & $bdi &
-              ", size: " & $typeSizeBits(c, b.body) &
-              ", align: " & $typeAlignBits(c, b.body) & ")"
+              ", size: " & $brSize &
+              ", align: " & $brAlign & ")"
             members.add c.addMetadata(mStr)
         skip n
       else:
@@ -746,8 +748,8 @@ proc genDICompositeType(c: var LLVMCode; n: var Cursor): int =
   let tag = if decl.body.typeKind == UnionT: "DW_TAG_union_type"
             else: "DW_TAG_structure_type"
   let typeName = nifSymBaseName(c, symId)
-  let totalSize = typeSizeBits(c, decl.body)
-  let totalAlign = typeAlignBits(c, decl.body)
+  let packed = declIsPacked(decl)
+  let (totalSize, totalAlign) = aggrLayoutBits(c, decl.body, packed)
 
   # Source location for the type declaration
   let declInfo = decl.name.info
@@ -783,9 +785,9 @@ proc genDICompositeType(c: var LLVMCode; n: var Cursor): int =
         # (an invariant of `lengcgen.trObjFields`), so remembering the last
         # field is enough to name the branches.
         selectorType = fd.typ
-        addFieldMember(c, fd, members, fieldOffset)
+        addFieldMember(c, fd, members, fieldOffset, packed)
       elif body.typeKind == UnionT:
-        addUnionMember(c, body, members, fieldOffset, selectorType)
+        addUnionMember(c, body, members, fieldOffset, selectorType, packed = false)
       elif body.typeKind == ObjectT:
         skip body
       else:

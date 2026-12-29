@@ -43,6 +43,8 @@ proc toString(c: Cursor; spaces: bool): string =
 
 const InitFuncIdx* = -1
 
+include llvmabitypes
+
 type
   LLVMGenFlag* = enum
     gfMainModule
@@ -56,6 +58,7 @@ type
     vflags*: HashSet[SymId]
     retType*: LLType
     retTypeCursor*: Cursor
+    retPass: AbiPass
     spName*: string
     spLine*: int
     spScopeLine*: int
@@ -279,11 +282,68 @@ func emitLoad*(c: var LLVMCode; ptrVal: LLValue; typ: LLType): LLValue =
   result = llReg(t, typ)
   c.emit LLInstr(kind: llLoad, result: result, loadPtr: ptrVal)
 
-func emitStore*(c: var LLVMCode; value, ptrVal: LLValue) =
-  c.emit LLInstr(kind: llStore, storeValue: value, storePtr: ptrVal)
 
 func llIntTextC*(text: string; typ: LLType): LLValue {.inline.} =
   LLValue(kind: llvInt, intText: text, typ: typ)
+
+func declareExtern(c: var LLVMCode; e: LLExternDecl) =
+  if e.name notin c.declaredExterns:
+    c.declaredExterns.incl e.name
+    c.module.externs.add e
+
+const
+  MemmoveName = "llvm.memmove.p0.p0.i64"
+
+func emitMemmove(c: var LLVMCode; dest, src, size: LLValue) =
+  c.emit LLInstr(kind: llCall,
+    callCallee: llGlobalRef(MemmoveName, c.prim.ptrT),
+    callRetType: c.prim.voidT,
+    callArgs: @[dest, src, size, llIntTextC("0", c.prim.i1)])
+  declareExtern(c, LLExternDecl(name: MemmoveName,
+    raw: "declare void @llvm.memmove.p0.p0.i64(ptr nocapture writeonly, ptr nocapture readonly, i64, i1 immarg)"))
+
+func dataBits(c: LLVMCode; t: LLType): int
+
+func isAbiTemp(v: LLValue): bool =
+  v.kind == llvReg and v.regName.endsWith(".abi")
+
+func bigValueSource(c: var LLVMCode; value: LLValue): LLValue =
+  ## The address that `value`, an object or array above 16 bytes, was loaded
+  ## from, if nothing can have written there since. Else `llvNone`.
+  result = llNoneVal()
+  if value.kind != llvReg or value.typ == nil or
+      value.typ.kind notin {llStruct, llArray}: return
+  var i = currentBlock(c).instrs.high
+  while i >= 0:
+    let it = currentBlock(c).instrs[i]
+    case it.kind
+    of llLoad:
+      if it.result.regName == value.regName:
+        if not it.loadVolatile and dataBits(c, value.typ) > 128: result = it.loadPtr
+        return
+    of llBinOp..llPtrtoint, llGep, llExtractValue, llInsertValue, llSelect, llFneg:
+      discard
+    of llStore:
+      if not isAbiTemp(it.storePtr): return
+    of llCall:
+      # another argument on its way to its temporary
+      if it.callCallee.kind != llvGlobal or it.callCallee.globalName != MemmoveName or
+          not isAbiTemp(it.callArgs[0]): return
+    else: return
+    dec i
+
+proc emitStore*(c: var LLVMCode; value, ptrVal: LLValue) =
+  let src = bigValueSource(c, value)
+  if src.kind == llvNone:
+    c.emit LLInstr(kind: llStore, storeValue: value, storePtr: ptrVal)
+  else:
+    # LLVM copies a loaded object field by field, which takes `clang` minutes
+    # and gigabytes for a large array. Not `memcpy`: members of a union can
+    # overlap in part, and the load comes before the store.
+    var size = "ptrtoint (ptr getelementptr ("
+    serialize(value.typ, size)
+    size.add ", ptr null, i32 1) to i64)"
+    emitMemmove(c, ptrVal, src, llIntTextC(size, c.prim.i64))
 
 # ---- Type / value helpers ----
 
@@ -424,6 +484,22 @@ proc genFuncTypeLLVM*(c: var LLVMCode; procDecl: Cursor): LLType =
         paramTypes.add genTypeLLVM(c, t)
   result = newLLFuncType(retType, paramTypes, isVarargs)
 
+include llvmabi
+
+proc emitRet(c: var LLVMCode; val: LLValue) =
+  let p = c.currentProc.retPass
+  case p.kind
+  of akAsIs: c.emit LLInstr(kind: llRet, retVal: val)
+  of akByRef:
+    c.emitStore(val, llReg("ret.abi.param", c.prim.ptrT))
+    c.emit LLInstr(kind: llRet, retVal: llNoneVal())
+  of akParts:
+    let typ = c.currentProc.retTypeCursor
+    let tmp = abiTemp(c, typ)
+    c.emitStore(val, tmp)
+    let v = c.emitLoad(tmp, partsType(p))
+    c.emit LLInstr(kind: llRet, retVal: v)
+
 # ---- DWARF debug info (metadata infra + type generation) ----
 
 include llvmdebug
@@ -536,10 +612,13 @@ proc genGlobalVarDeclLLVM(c: var LLVMCode; n: var Cursor; vk: VarKindLLVM;
       if d.value.kind != DotToken:
         var v = d.value
         let initVal = genGlobalConstr(c, v, d.typ)
+        var align = int alignVal
+        if align == 0 and initVal.typ.kind == llStruct and initVal.typ.structPacked:
+          align = typeAlignBits(c, d.typ) div 8 # `initVal.typ` spells the gaps out
         c.module.globals.add LLGlobal(name: name, typ: initVal.typ,
             initVal: initVal, isThreadLocal: (vk == IsThreadlocal),
             isConstant: (vk == IsConst), isPrivate: isPriv,
-            align: int alignVal, dbgLoc: dbgvSuffix)
+            align: align, dbgLoc: dbgvSuffix)
       else:
         skip d.value
         let zeroVal = llDefaultZero(typ)
@@ -581,8 +660,7 @@ proc genLocalVarDeclLLVM(c: var LLVMCode; n: var Cursor) =
         var onErrAction = onErr
         var val = LLValue(); genCallExprLLVM(c, d.value, val)
         c.setLoc(varInfo)
-        c.emit LLInstr(kind: llStore, storeValue: val,
-                       storePtr: llReg(name, c.prim.ptrT))
+        c.emitStore(val, llReg(name, c.prim.ptrT))
         if onErrAction.kind != DotToken:
           genOnErrorLLVM(c, onErrAction)
       else:
@@ -590,8 +668,7 @@ proc genLocalVarDeclLLVM(c: var LLVMCode; n: var Cursor) =
         var val = LLValue(); genExprLLVM(c, d.value, val)
         coerceInPlace(c, val, srcType, d.typ)
         c.setLoc(varInfo)
-        c.emit LLInstr(kind: llStore, storeValue: val,
-                       storePtr: llReg(name, c.prim.ptrT))
+        c.emitStore(val, llReg(name, c.prim.ptrT))
     else:
       inc d.value
       let zeroVal = llDefaultZero(typ)
@@ -775,6 +852,7 @@ proc genProcDeclLLVM(c: var LLVMCode; n: var Cursor; isExtern: bool) =
 
   var isVarargs = false
   var paramTypes: seq[LLType] = @[]
+  var paramCursors: seq[Cursor] = @[]
   var paramNames: seq[string] = @[]
   var paramWasNames: seq[string] = @[]
   var paramSyms: seq[SymId] = @[]
@@ -791,6 +869,7 @@ proc genProcDeclLLVM(c: var LLVMCode; n: var Cursor; isExtern: bool) =
         let paramType = genTypeLLVM(c, t)
         if d.typ.typeKind != VarargsT:
           paramTypes.add paramType
+          paramCursors.add d.typ
           let paramName = mangleToC(c.m.pool.symString(s))
           paramNames.add paramName
           paramWasNames.add extractWasPragma(d.pragmas)
@@ -806,26 +885,48 @@ proc genProcDeclLLVM(c: var LLVMCode; n: var Cursor; isExtern: bool) =
       else:
         error c.m, "expected SymbolDef but got: ", d.name
 
+  var st = initAbiState(c)
+  var retPass = AbiPass(kind: akAsIs)
+  if prc.returnType.kind != DotToken:
+    retPass = classify(c, st, prc.returnType, true)
+  var abiRet = retType
+  var abiParams: seq[LLType] = @[]
+  case retPass.kind
+  of akAsIs: discard
+  of akParts: abiRet = partsType(retPass)
+  of akByRef:
+    abiRet = c.prim.voidT
+    abiParams.add byRefType(retPass)
+  var passes: seq[AbiPass] = @[]
+  for i, t in paramCursors:
+    passes.add classify(c, st, t, false)
+    addAbiParams(passes[i], paramTypes[i], abiParams)
+
   if {NodeclP, HeaderP} * prag.flags != {}:
     discard
   elif isExtern or {ImportcP, ImportcppP} * prag.flags != {}:
     let externName = name
     if externName notin c.declaredExterns:
       c.declaredExterns.incl externName
-      c.module.externs.add LLExternDecl(name: externName, retType: retType,
-          params: paramTypes, isVarargs: isVarargs)
+      c.module.externs.add LLExternDecl(name: externName, retType: abiRet,
+          params: abiParams, isVarargs: isVarargs)
   else:
     # Function definition: build an LLFunc
     let displayName = if prag.wasName.len > 0: prag.wasName else: name
     let spId = createSubprogram(c, displayName, procInfo)
     c.currentProc.subprogramId = spId
 
-    var f = LLFunc(name: name, retType: retType, isVarargs: isVarargs,
+    var f = LLFunc(name: name, retType: abiRet, isVarargs: isVarargs,
         alwaysInline: (InlineP in prag.flags),
         noInline: (NoinlineP in prag.flags))
     var params: seq[(string, LLType)] = @[]
+    if retPass.kind == akByRef: params.add ("ret.abi", abiParams[0])
     for i, pn in paramNames:
-      params.add (pn, paramTypes[i])
+      case passes[i].kind
+      of akAsIs: params.add (pn, paramTypes[i])
+      of akByRef: params.add (pn, byRefType(passes[i]))
+      of akParts:
+        for j, x in passes[i].parts: params.add (pn & "." & $j, x)
     f.params = move params
     f.metadata.subprogramId = spId
     f.blocks.add LLBlock(label: "entry") # entry block
@@ -833,14 +934,24 @@ proc genProcDeclLLVM(c: var LLVMCode; n: var Cursor; isExtern: bool) =
     c.currentProc.funcIdx = c.module.funcs.high
     c.currentProc.retType = retType
     c.currentProc.retTypeCursor = prc.returnType
+    c.currentProc.retPass = retPass
     c.currentBlockIdx = 0
 
     # Alloca + store for each parameter
     for i, pn in paramNames:
       c.emitAlloca(pn, paramTypes[i])
-      let paramVal = llReg(pn & ".param", paramTypes[i])
-      c.emit LLInstr(kind: llStore, storeValue: paramVal,
-                     storePtr: llReg(pn, c.prim.ptrT))
+      var paramVal = llReg(pn & ".param", paramTypes[i])
+      case passes[i].kind
+      of akAsIs: discard
+      of akByRef:
+        paramVal = c.emitLoad(llReg(pn & ".param", c.prim.ptrT), paramTypes[i])
+      of akParts:
+        let tmp = abiTemp(c, paramCursors[i])
+        for j, x in passes[i].parts:
+          let at = partPtr(c, tmp, j)
+          c.emitStore(llReg(pn & "." & $j & ".param", x), at)
+        paramVal = c.emitLoad(tmp, paramTypes[i])
+      c.emitStore(paramVal, llReg(pn, c.prim.ptrT))
       let pdi = if i < paramDITypes.len: paramDITypes[i] else: 0
       let psym = if i < paramSyms.len: paramSyms[i] else: SymId(0)
       emitDbgDeclare(c, "%" & pn, psym, paramWasNames[i], procInfo, pdi,
@@ -859,7 +970,7 @@ proc genProcDeclLLVM(c: var LLVMCode; n: var Cursor; isExtern: bool) =
       else:
         let zeroVal = llDefaultZero(retType)
         c.setLoc(procInfo)
-        c.emit LLInstr(kind: llRet, retVal: zeroVal)
+        emitRet(c, zeroVal)
 
   c.m.closeScope()
   c.inToplevel = true

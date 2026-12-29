@@ -45,7 +45,9 @@ proc serialize*(typ: LLType; result: var string) =
     of 64: result.add "double"
     of 128: result.add "fp128"
     else: result.add "double"
-  of llPtr: result.add "ptr"
+  of llPtr:
+    result.add "ptr"
+    result.add typ.ptrAttrs
   of llArray:
     result.add "[" & $typ.arrLen & " x "
     serialize(typ.arrElem, result)
@@ -54,14 +56,12 @@ proc serialize*(typ: LLType; result: var string) =
     if typ.name.len > 0:
       result.add "%" & typ.name
     else:
-      if typ.structPacked: result.add "<"
-      result.add "{ "
+      result.add (if typ.structPacked: "<{ " else: "{ ")
       for i in 0 ..< typ.structFields.len:
         let f = typ.structFields[i]
         if i > 0: result.add ", "
         serialize(f.typ, result)
-      result.add " }"
-      if typ.structPacked: result.add ">"
+      result.add (if typ.structPacked: " }>" else: " }")
   of llUnion: serialize(typ.repType, result)
   of llFunc: result.add "ptr"
 
@@ -72,13 +72,14 @@ proc serialize*(typ: LLType): string =
   serialize(typ, result)
 
 proc appendParamList*(params: openArray[LLType]; isVarargs: bool;
-    result: var string) =
+    result: var string; attrs = true) =
   ## Append a parameter-type list `(t1, t2, ...)` — the shared spelling behind
   ## `declare` lines and varargs call annotations.
   result.add "("
   for i, p in params:
     if i > 0: result.add ", "
-    serialize(p, result)
+    if p.kind == llPtr and not attrs: result.add "ptr"
+    else: serialize(p, result)
   if isVarargs:
     if params.len > 0: result.add ", "
     result.add "..."
@@ -100,10 +101,7 @@ proc serializeNamedTypeDef*(nt: LLNamedType; result: var string) =
       serialize(p, result)
     result.add ")*"
   else:
-    var bodyStr = ""
-    serialize(nt.body, bodyStr)
-    if nt.packed: result.add "<" & bodyStr & ">"
-    else: result.add bodyStr
+    serialize(nt.body, result)
   result.add "\n"
 
 func serializeUnqualified*(v: LLValue; result: var string) =
@@ -220,7 +218,7 @@ proc serialize*(i: LLInstr; result: var string) =
        i.callCallee.typ.funcIsVarargs:
       result.add " "
       appendParamList(i.callCallee.typ.funcParamTypes,
-                    i.callCallee.typ.funcIsVarargs, result)
+                    i.callCallee.typ.funcIsVarargs, result, attrs = false)
     result.add " "
     serializeUnqualified(i.callCallee, result)
     result.add "("

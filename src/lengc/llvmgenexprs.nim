@@ -179,11 +179,6 @@ func atomicAlign(c: var LLVMCode; typ: LLType): int {.inline.} =
     else: c.bits div 8
   else: c.bits div 8
 
-func declareExtern(c: var LLVMCode; e: LLExternDecl) =
-  if e.name notin c.declaredExterns:
-    c.declaredExterns.incl e.name
-    c.module.externs.add e
-
 proc genAtomicCall(c: var LLVMCode; externName: string; args: seq[LLValue];
     retType: LLType; result: var LLValue) =
   let ordering = memoryOrderToLLVM(args[^1])
@@ -361,12 +356,7 @@ proc genMemIntrinsicCall(c: var LLVMCode; externName: string; args: seq[
       raw: "declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg)"))
     result = args[0].withType(c.prim.ptrT)
   of "memmove":
-    c.emit LLInstr(kind: llCall,
-      callCallee: llGlobalRef("llvm.memmove.p0.p0.i64", c.prim.ptrT),
-      callRetType: c.prim.voidT,
-      callArgs: @[args[0], args[1], args[2], llIntTextC("0", c.prim.i1)])
-    declareExtern(c, LLExternDecl(name: "llvm.memmove.p0.p0.i64",
-      raw: "declare void @llvm.memmove.p0.p0.i64(ptr nocapture writeonly, ptr nocapture readonly, i64, i1 immarg)"))
+    emitMemmove(c, args[0], args[1], args[2])
     result = args[0].withType(c.prim.ptrT)
   of "memset":
     let val8 = c.nextTemp()
@@ -597,6 +587,8 @@ proc genCallWithType(c: var LLVMCode; n: var Cursor; retType: LLType;
 
     var callee = LLValue()
     var calleeExtern = ""
+    let calleePos = n
+    var sig = AbiSig()
     if n.kind == Symbol:
       let calleeSym = n.symId
       c.requestedSyms.incl calleeSym
@@ -604,7 +596,10 @@ proc genCallWithType(c: var LLVMCode; n: var Cursor; retType: LLType;
       let decl = c.m.getDeclOrNil(calleeSym)
       if decl != nil and decl.kind == ProcY:
         let bare = mangleSym(c, calleeSym)
-        let ftype = genFuncTypeLLVM(c, decl.pos)
+        var dp = decl.pos # `decl` does not survive loading another declaration
+        let ftype = genFuncTypeLLVM(c, dp)
+        let pd = takeProcDecl(dp)
+        sig = sigOf(c, pd.params, pd.returnType)
         callee = llGlobalRef(bare, ftype)
         inc n
       else:
@@ -612,8 +607,16 @@ proc genCallWithType(c: var LLVMCode; n: var Cursor; retType: LLType;
     else:
       genExprLLVM(c, n, callee)
 
+    if not sig.known:
+      var ct = getType(c.m, calleePos)
+      if ct.typeKind == ProctypeT:
+        let pt = takeProcType(ct)
+        sig = sigOf(c, pt.params, pt.returnType)
     var args: seq[LLValue] = @[]
+    var argTypes: seq[Cursor] = @[]
     while n.hasMore:
+      argTypes.add(if args.len < sig.params.len: sig.params[args.len]
+                   else: getNominalType(c.m, n))
       var arg = LLValue(); genExprLLVM(c, n, arg)
       args.add arg
     while n.hasMore: skip n
@@ -629,18 +632,46 @@ proc genCallWithType(c: var LLVMCode; n: var Cursor; retType: LLType;
       genGccBuiltinCall(c, calleeExtern, args, retType, result)
       return
 
-  if retType.kind == llVoid:
-    c.setLoc(callInfo)
+  if not sig.known: error c.m, "BUG: no signature for the callee: ", calleePos
+  var st = initAbiState(c)
+  var retPass = AbiPass(kind: akAsIs)
+  if sig.ret.kind != DotToken:
+    retPass = classify(c, st, sig.ret, true)
+  var abiArgs: seq[LLValue] = @[]
+  var retTmp = LLValue()
+  if retPass.kind != akAsIs: retTmp = abiTemp(c, sig.ret)
+  if retPass.kind == akByRef:
+    abiArgs.add llReg(retTmp.regName, byRefType(retPass))
+  c.setLoc(callInfo)
+  for i, a in args:
+    let p = classify(c, st, argTypes[i], false)
+    lowerArg(c, p, argTypes[i], a, abiArgs)
+  if callee.typ != nil and callee.typ.kind == llFunc and callee.typ.funcIsVarargs:
+    var fixed: seq[LLType] = @[]
+    let hidden = ord(retPass.kind == akByRef)
+    var st2 = initAbiState(c)
+    if sig.ret.kind != DotToken: discard classify(c, st2, sig.ret, true)
+    if hidden == 1: fixed.add c.prim.ptrT
+    for i, t in sig.params:
+      addAbiParams(classify(c, st2, t, false), callee.typ.funcParamTypes[i], fixed)
+    callee.typ = newLLFuncType(callee.typ.funcRetType, fixed, true)
+  if retType.kind == llVoid and retPass.kind != akParts:
     c.emit LLInstr(kind: llCall, callCallee: callee, callRetType: retType,
-                   callArgs: args)
+                   callArgs: abiArgs)
     result = llNoneVal()
+  elif retPass.kind == akByRef:
+    c.emit LLInstr(kind: llCall, callCallee: callee, callRetType: c.prim.voidT,
+                   callArgs: abiArgs)
+    result = c.emitLoad(retTmp, retType)
   else:
     let t = c.nextTemp()
-    let res = llReg(t, retType)
-    c.setLoc(callInfo)
+    let res = llReg(t, if retPass.kind == akParts: partsType(retPass) else: retType)
     c.emit LLInstr(kind: llCall, result: res, callCallee: callee,
-                   callRetType: retType, callArgs: args)
+                   callRetType: res.typ, callArgs: abiArgs)
     result = res
+    if retPass.kind == akParts:
+      c.emitStore(res, retTmp)
+      result = c.emitLoad(retTmp, genTypeLLVMReadOnly(c, sig.ret))
 
 proc genCallLLVM(c: var LLVMCode; n: var Cursor; result: var LLValue) =
   let ptrT = c.prim.ptrT
@@ -808,18 +839,13 @@ proc genAddrLLVM(c: var LLVMCode; n: var Cursor; result: var LLValue) =
     while n.hasMore: skip n
   result = lval.withType(c.prim.ptrT)
 
-proc genFieldPtrLLVM(c: var LLVMCode; objBody: Cursor; fldSym: SymId;
+proc genFieldPtrLLVM(c: var LLVMCode; objType, objBody: Cursor; fldSym: SymId;
                      gepType: LLType; gepTarget: LLValue): LLValue =
-  let access = fieldAccessLLVM(c, objBody, fldSym)
+  let access = fieldAccessLLVM(c, objBody, fldSym, isPackedType(c, objType))
   let idx0 = llIntTextC("0", c.prim.i32)
-  if access.isBranch:
-    let unionPtr = c.emitGEP(gepType, gepTarget, [idx0, llIntTextC(
-        $access.index, c.prim.i32)])
-    result = c.emitGEP(access.branchType, unionPtr, [idx0, llIntTextC(
-        $access.branchIndex, c.prim.i32)])
-  else:
-    result = c.emitGEP(gepType, gepTarget, [idx0, llIntTextC($access.index,
-        c.prim.i32)])
+  result = c.emitGEP(gepType, gepTarget, [idx0, llIntTextC($access.index, c.prim.i32)])
+  for (branchType, index) in access.path:
+    result = c.emitGEP(branchType, result, [idx0, llIntTextC($index, c.prim.i32)])
 
 proc emitBaseGEP(c: var LLVMCode; objType: LLType; baseValue: LLValue;
                  nifBody: var Cursor; inhDepth: int): (LLType, LLValue) =
@@ -884,7 +910,7 @@ proc genDotLLVM(c: var LLVMCode; n: var Cursor; result: var LLValue) =
       curType = baseTypeCursor
       curBody = navigateToObjectBody(c.m, curType)
       gepType = genTypeLLVMReadOnly(c, curType)
-  result = genFieldPtrLLVM(c, curBody, fldSym, gepType, gepTarget).withType(c.prim.ptrT)
+  result = genFieldPtrLLVM(c, curType, curBody, fldSym, gepType, gepTarget).withType(c.prim.ptrT)
 
 proc genIndexLLVM(c: var LLVMCode; n: var Cursor; result: var LLValue) =
   ## C's integer promotion (`byte` 200 must not become -56).
@@ -1393,7 +1419,7 @@ proc genExprBodyLLVM(c: var LLVMCode; n: var Cursor; result: var LLValue) =
                 curType = baseTypeCursor
                 curBody = navigateToObjectBody(c.m, curType)
                 gepType = genTypeLLVMReadOnly(c, curType)
-            let fldPtr = genFieldPtrLLVM(c, curBody, fldSym, gepType, gepTarget)
+            let fldPtr = genFieldPtrLLVM(c, curType, curBody, fldSym, gepType, gepTarget)
             let fldType = typeOfField(c.m, curBody, fldSym)
             coerceInPlace(c, fieldVal, srcType, fldType)
             c.emitStore(fieldVal, fldPtr)

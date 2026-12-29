@@ -31,7 +31,9 @@ type
     of llVoid: discard
     of llInt: intBits*: int
     of llFloat: floatBits*: int
-    of llPtr: ptrPointee*: LLType
+    of llPtr:
+      ptrPointee*: LLType
+      ptrAttrs*: string                 # ABI attributes, in parameter position
     of llArray:
       arrLen*: int
       arrElem*: LLType
@@ -260,7 +262,6 @@ type
     ## A named type definition: `%Name = type <body>`.
     name*: string # without leading %
     body*: LLType # nil => emit `= type opaque`
-    packed*: bool
 
   LLModule* = object
     typeDefs*: seq[LLNamedType] # named type definitions (dedup by name)
