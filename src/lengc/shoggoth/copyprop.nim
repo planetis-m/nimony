@@ -138,7 +138,9 @@ proc isLeafLit*(n: Cursor): bool {.inline.} =
 proc isStableAddrExpr(c: Cursor; deps: var seq[SymId]): bool =
   ## `(haddr L)` / `(addr L)` over a *stable spine*: a projection chain whose
   ## address is computed from slot values alone — symbols, field offsets,
-  ## constant or symbol indices, a `deref`/`pat` step through a pointer symbol.
+  ## constant or symbol indices, a `deref`/`pat` step through a pointer held in
+  ## a slot. A `deref`/`pat` whose *value* is needed (the pointer of an outer
+  ## step, as in `addr p.next[]`, or an index) loads memory and is refused.
   ## Evaluating such an expression reads no memory beyond the named slots in
   ## `deps`, so the address stays valid exactly as long as none of `deps` is
   ## assigned — the invalidation copyprop already tracks. This is the compound
@@ -146,9 +148,10 @@ proc isStableAddrExpr(c: Cursor; deps: var seq[SymId]): bool =
   ## splices as `(var :p (ptr T) (haddr (dot (deref st) tags)))` and the temp
   ## must be propagated here for the rewriter's `deref_addr` rule to fold it.
   if c.kind != TagLit or c.exprKind notin AddrKinds: return false
-  proc spine(n: var Cursor; deps: var seq[SymId]): bool =
-    ## Consume exactly one value node; false on any shape whose evaluation
-    ## could read memory or have effects.
+  proc spine(n: var Cursor; deps: var seq[SymId]; loaded: bool): bool =
+    ## Consume exactly one node; false on any shape whose evaluation could read
+    ## memory beyond a named slot or have effects. `loaded`: the node's value is
+    ## read, not only its address.
     case n.kind
     of Symbol:
       deps.add symId(n)
@@ -162,29 +165,33 @@ proc isStableAddrExpr(c: Cursor; deps: var seq[SymId]): bool =
       of DotC:
         result = true
         n.into:
-          if n.hasMore: result = spine(n, deps)   # base
+          if n.hasMore: result = spine(n, deps, loaded)   # base
           while n.hasMore: skip n                 # field selector, inheritance
       of DerefC:
         result = false
         n.into:
-          if n.hasMore: result = spine(n, deps)   # pointer value: a slot read
+          if n.hasMore: result = spine(n, deps, true)   # the pointer value
           while n.hasMore:
             skip n
             result = false
+        if loaded: result = false
       of AtC, PatC:
+        let isPat = n.exprKind == PatC
         result = false
         n.into:
-          if n.hasMore: result = spine(n, deps)   # base
+          if n.hasMore:                           # base: an array or a pointer
+            result = spine(n, deps, loaded or isPat)
           if n.hasMore:                           # index is a value too
-            if not spine(n, deps): result = false
+            if not spine(n, deps, true): result = false
           while n.hasMore:
             skip n
             result = false
+        if isPat and loaded: result = false
       of ConvC, CastC:
         result = false
         n.into:
           if n.hasMore: skip n                    # the type
-          if n.hasMore: result = spine(n, deps)
+          if n.hasMore: result = spine(n, deps, loaded)
           while n.hasMore:
             skip n
             result = false
@@ -195,7 +202,7 @@ proc isStableAddrExpr(c: Cursor; deps: var seq[SymId]): bool =
         n.into:
           if n.hasMore: skip n                    # the type
           while n.hasMore:
-            if not spine(n, deps): result = false
+            if not spine(n, deps, true): result = false
       else:
         skip n
         result = false
@@ -203,7 +210,7 @@ proc isStableAddrExpr(c: Cursor; deps: var seq[SymId]): bool =
       inc n
       result = false
   var op = child0(c)
-  result = spine(op, deps)
+  result = spine(op, deps, false)
 
 proc isPureValueExpr(c: Cursor): bool =
   ## True for an expression whose evaluation has no effect and cannot fault:
@@ -492,7 +499,9 @@ proc bindCopy(c: var Context; dest: SymId; src: Cursor) =
          isAffineValue(src, deps)):
       var ok = true
       for d in deps:
-        if not c.isEligible(d):
+        # `p = addr p[1]` reads the old `p`: the address does not describe the
+        # value `p` holds from here on.
+        if d == dest or not c.isEligible(d):
           ok = false
           break
       if ok:
@@ -998,6 +1007,13 @@ proc trLab(c: var Context; n: var Cursor) =
       if v in c.closedLocals: stale.add k
     for k in stale:
       c.copyOf[k] = SymId(0)
+    # So does an address or value snapshot that reads one.
+    stale.setLen 0
+    for k, v in c.addrOf.pairs:
+      for d in c.addrDeps.getOrDefault(v - 1):
+        if d in c.closedLocals: stale.add k
+    for k in stale:
+      c.addrOf[k] = 0
   skip n
 
 proc trBreakOrRet(c: var Context; n: var Cursor) =
@@ -1529,11 +1545,16 @@ proc deleteDeadLocals(c: var Context) =
   # The reads of the address's own operands the splice added stay counted
   # (`addedReads`), which can only keep a symbol alive that is now unread —
   # never delete one that is read.
-  for holder, positions in c.nonFoldSplices.pairs:
+  let splices = move c.nonFoldSplices
+  for holder, positions in splices.pairs:
     if holder notin deleted:
       for pos in positions:
         c.patchset.dropSubst(pos)
-        c.substPos.excl pos
+        # A read of a copy of `holder` becomes a read of `holder`: the copy's
+        # decl may be deleted already, on the count of its rewritten reads.
+        let use = cursorAt(c.orig[], pos)
+        if symId(use) != holder: substituteSym(c, use, holder)
+        else: c.substPos.excl pos
 
 proc runCopyProp*(buf: var TokenBuf; params: Cursor = default(Cursor);
                   summaries: ptr FunctionSummaryTable = nil;
@@ -1907,6 +1928,14 @@ when isMainModule:
       "(asgn st.0.M (call g.0.M)) " &
       "(asgn (deref p.0.M) 1))))")
 
+  block addr_snapshot_of_itself_blocks:
+    # A pointer stepped from itself: splicing the address into the read would
+    # step it a second time.
+    assertUnchanged(
+      "(stmts (var :p.0.M . (ptr (i 64)) (call f.0.M)) " &
+      "(asgn p.0.M (addr (pat p.0.M 1))) " &
+      "(asgn (deref p.0.M) 1))")
+
   block addr_snapshot_pins_spine_local:
     # q's only counted read sits inside the snapshot; splicing duplicates it,
     # so q's decl must survive even though that read is "rewritten away".
@@ -1948,6 +1977,27 @@ when isMainModule:
       "(stmts (var :ai.0.M . (i 64) (call f.0.M)) (var :j.0.M . (i 64) (call g.0.M)) " &
       "(var :i.0.M . (i 64) (add (i 64) ai.0.M j.0.M)) " &
       "(asgn (pat p.0.M i.0.M) 1) (asgn (pat q.0.M i.0.M) 2))")
+
+  block value_of_closed_scope_does_not_cross_label:
+    assertUnchanged(
+      "(stmts (var :e.0.M . (i 64) .) " &
+      "(scope (var :a.0.M . (i 64) (call f.0.M)) " &
+      "(asgn e.0.M (add (i 64) a.0.M 1)) (jmp L.0.M)) " &
+      "(lab :L.0.M) (call use.0.M e.0.M))")
+
+  block dropped_splice_reads_the_holder:
+    # `x` survives (the last `use` reads it), so it is not spliced into the
+    # branch; `b` is deleted, so the branch must read `x`.
+    chk(
+      "(stmts (var :a.0.M . (i 64) (call f.0.M)) " &
+      "(var :x.0.M . (i 64) (add (i 64) a.0.M 1)) " &
+      "(var :b.0.M . (i 64) x.0.M) " &
+      "(ite c.0.M (stmts (call use.0.M b.0.M) (asgn a.0.M (call g.0.M))) .) " &
+      "(call use.0.M b.0.M))",
+      "(stmts (var :a.0.M . (i 64) (call f.0.M)) " &
+      "(var :x.0.M . (i 64) (add (i 64) a.0.M 1)) " &
+      "(ite c.0.M (stmts (call use.0.M x.0.M) (asgn a.0.M (call g.0.M))) .) " &
+      "(call use.0.M x.0.M))")
 
   block affine_value_operand_write_blocks:
     # An operand changes between the binding and the use.

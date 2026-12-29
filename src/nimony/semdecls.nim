@@ -1450,7 +1450,8 @@ proc hookThatShouldBeMethod(c: var SemContext; dest: var TokenBuf; hk: HookKind;
         skip params, SkipName # name
         skip params, SkipExport # export marker
         skip params, SkipPragmas # pragmas
-        result = isInheritable(params, true)
+        # a `pure` hierarchy has no type header to dispatch through:
+        result = isInheritable(params, true) and hasRtti(getClass(params))
   else:
     result = false
 
@@ -1463,6 +1464,14 @@ func needsImplementation(kind: SymKind; crucial: CrucialPragma): bool =
     crucial.magic.len == 0 and
     {ImportcP, ImportcppP, ImportjsP, ErrorP, BorrowP, PluginP,
      IntrinsicP, InstructionP} * crucial.flags == {}
+
+func hasForeignBody(kind: SymKind; crucial: CrucialPragma): bool =
+  ## Is the routine implemented by foreign code, whatever is written as its
+  ## body? The back ends declare it only and refuse a body, except for an
+  ## `.inline` one.
+  kind in {ProcY, FuncY, IteratorY, ConverterY, MethodY} and
+    {ImportcP, ImportcppP, ImportjsP} * crucial.flags != {} and
+    InlineP notin crucial.flags
 
 proc registerForwardDecl(c: var SemContext; inputSignature: Cursor; info: NifLineInfo;
                          symId: SymId; kind: SymKind; crucial: CrucialPragma) =
@@ -1714,6 +1723,7 @@ proc semProcImpl(c: var SemContext; dest: var TokenBuf; it: var Item; kind: SymK
     var fwdExported = false
     var implementsFwd = false
     var lacksBody = false
+    var nestedFwd = false
     let nameInfo = it.n.info
     let isAnon = it.n.isDotToken
     if isAnon:
@@ -1864,6 +1874,8 @@ proc semProcImpl(c: var SemContext; dest: var TokenBuf; it: var Item; kind: SymK
           intrinsicSignatureError(c, dest, beforeParams, crucial.intrinsic)
         elif InterruptP in crucial.flags:
           interruptSignatureError(dest, beforeParams)
+        elif kind notin {TemplateY, MacroY} and bareVarargsInside(dest, beforeParams):
+          BareVarargsErr
         else:
           ""
       if it.n.isDotToken:
@@ -1884,7 +1896,8 @@ proc semProcImpl(c: var SemContext; dest: var TokenBuf; it: var Item; kind: SymK
       # Forward declarations: a toplevel routine is declared in the signature
       # phase, a nested one in the body phase. `OkNew` is its first sem.
       if status == OkNew and pass in {checkSignatures, checkBody} and it.n.isDotToken:
-        registerForwardDecl(c, inputSignature, info, symId, kind, crucial)
+        nestedFwd = c.routine.parent.kind != NoSym and needsImplementation(kind, crucial)
+        if not nestedFwd: registerForwardDecl(c, inputSignature, info, symId, kind, crucial)
 
       # A forward declaration checked again (at toplevel, in the body phase)
       # must not replace its implementation; `writeOutput` strips it.
@@ -1903,7 +1916,12 @@ proc semProcImpl(c: var SemContext; dest: var TokenBuf; it: var Item; kind: SymK
       # a bodyless template is only valid as a custom pragma, a plugin's entry or a borrow
       lacksBody = it.n.isDotToken and (kind == MacroY or
         kind == TemplateY and crucial.flags * {PragmaP, PluginP, BorrowP} == {})
-      if not it.n.isDotToken:
+      if not it.n.isDotToken and pass != checkConceptProc and hasForeignBody(kind, crucial):
+        # A doc comment, `runnableExamples` or a fallback: Nim drops it too.
+        dest.addDotToken()
+        skip it.n
+        c.closeScope() # close parameter scope
+      elif not it.n.isDotToken:
         var list = createTokenBuf(0)
         let body = it.n
         it.n = bodyAsList(body, list)
@@ -1950,6 +1968,8 @@ proc semProcImpl(c: var SemContext; dest: var TokenBuf; it: var Item; kind: SymK
         c.buildErr dest, info, "'method' is only allowed at top level"
       if attachErr.len > 0:
         c.buildErr dest, info, attachErr
+      if nestedFwd:
+        c.buildErr dest, info, "forward declarations are not supported inside a routine"
       if publicImplOfPrivateFwd:
         c.buildErr dest, nameInfo, "public implementation of a non-public forward declaration"
     finally:

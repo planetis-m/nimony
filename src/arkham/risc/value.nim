@@ -36,6 +36,7 @@ import "../core" / [asmslots, machinedesc, analyser, planner, programs, asmbuf,
                     context, diag, typeutil, constdata,
                     mirrors, temps, exprpred, typenav, regbind, abi,
                     layout, stress]
+import "../../lib/platform"
 import machine_a64 as machine
 from machine_cortexm import nil
   # Fully qualified: `machine_cortexm` names its own `LR`/`IP`/`IntCalleeSaved` for the
@@ -397,7 +398,7 @@ proc prematLval*(g: var CodeGen; c: Cursor) =
       # exactly what happens for a run of accesses to the same global, since a
       # mirror leaves its register allocatable — the materialization is already
       # done and costs NOTHING. Otherwise `emGlobalAddr` still turns the `adrp`+`add`
-      # into a `mov` off the mirroring register.
+      # into a `lea` off the mirroring register.
       let already = g.lookupSym(c.symId).cat == scGlobal and
                     g.rb.addrMirror(g.prog.gvarRefName(c.symId)) == loc.r
       if loc.isTemp and not g.rb.isBoundTemp(loc.r): g.bindTemp(loc.r, ScalarSlot)
@@ -730,7 +731,9 @@ proc emitMemIntrin*(g: var CodeGen; argCurs: seq[Cursor]; builtin: string;
       # `size_t` is the word there — read the way `(conv (i 32) …)` reads a wide
       # value. Never fires on the 64-bit targets (`isWideSlot` is false there by
       # construction). Measured: `memcpy_bulk` passes its `(i 64)` loop counter.
-      g.wideLoad(g.md.intArgRegs[idx], g.wideValueSlot(argCurs[idx]), 0)
+      let argReg = g.md.intArgRegs[idx]
+      let wide = g.wideValueSlot(argCurs[idx])
+      g.wideLoad(argReg, wide, 0)
       g.rb.sealAccum g.md.intArgRegs[idx]
       placed.incl g.md.intArgRegs[idx]
       continue
@@ -947,7 +950,7 @@ proc emitClzBuiltin(g: var CodeGen; argCurs: seq[Cursor]; bits: int) =
   ## `__builtin_clz`/`__builtin_clzll`, a call-like leaf. AArch64 and Cortex-M
   ## have `clz` directly. RV32 uses it under Zbb and a SWAR fallback on the
   ## baseline, where the instruction does not exist.
-  let sw = g.md.arch == Rv32 and Zbb notin g.md.caps
+  let sw = g.md.arch == Rv32 and cekZbb notin g.md.extensions
   let arg = g.md.intArgRegs[0]
   let argSym = if argCurs[0].kind == Symbol: argCurs[0].symId else: NoSymId
   if bits == 64 and wordBits() == 32:
@@ -1011,7 +1014,7 @@ proc emitCtz32(g: var CodeGen; dst, scratch, mask: Reg) =
     g.movReg(scratch, dst)
     g.emNeg(scratch)
     g.binReg3(AndA64, dst, dst, scratch)
-    if Zbb in g.md.caps:
+    if cekZbb in g.md.extensions:
       g.ab.tree ClzA64: (g.emReg dst; g.emReg dst; g.ab.intLit 32)
     else:
       g.emitClz32Sw(dst, scratch, mask)
@@ -1092,7 +1095,7 @@ proc emitBitBuiltin*(g: var CodeGen; argCurs: seq[Cursor]; builtin: string) =
   let scratch = g.md.intArgRegs[1]
   let mask = g.md.intArgRegs[2]
   let argSym = if argCurs[0].kind == Symbol: argCurs[0].symId else: NoSymId
-  let useZbb = g.md.arch == Rv32 and Zbb in g.md.caps
+  let useZbb = g.md.arch == Rv32 and cekZbb in g.md.extensions
   if bits == 64 and wordBits() == 32:
     # A 64-bit argument lives in two words on a 32-bit target. Materialize it
     # once, count each half, and add the two counts. `arg` is the low word and
@@ -2227,10 +2230,12 @@ proc emitValueImpl(g: var CodeGen; c: Cursor; dest: var Location) =
           g.bindTemp(dest.r, dest.typ)
         g.place(home, dest.r)
     else:
+      let si = g.lookupSym(c.symId)
+      if si.cat == scProc and dest.kind == Undef:
+        dest = needsReg(g.exprSlot(c))              # a pointer, not the `(i 64)` of a dont-care
       g.forceRegDest(dest)
       if dest.kind == NamedStack and dest.spillTemp:
         g.produceIntoMem(c, dest); return
-      let si = g.lookupSym(c.symId)
       if si.cat == scProc:
         if dest.isTemp and not g.rb.isBoundTemp(dest.r): g.bindTemp(dest.r, dest.typ)
         g.emAdr(dest.r, si.asmName)
@@ -2992,12 +2997,12 @@ proc emitFValue*(g: var CodeGen; c: Cursor; dest: var Location) =
       if dest.kind != InFReg:
         dest = home                                    # use the home in place
       elif home.f != dest.f:
-        let bits = if dest.typ.size == 4: 32 else: 64
+        let bits = fmovBits(dest.typ)
         if dest.isTemp and not g.rb.isBoundFTmp(dest.f): g.bindFTmp(dest.f, bits)
         g.fmovF(dest.f, home.f, bits)
       elif dest.isTemp and g.rb.isFMirror(dest.f):
         # the accumulator IS the mirroring register: take it over (see the GPR twin)
-        g.bindFTmp(dest.f, if dest.typ.size == 4: 32 else: 64)
+        g.bindFTmp(dest.f, fmovBits(dest.typ))
     else:
       if dest.kind != InFReg:
         dest = g.takeFTmp(if home.typ.kind == AFloat: home.typ else: g.exprSlot(c))
@@ -3387,6 +3392,17 @@ proc emitLvalAddr*(g: var CodeGen; lv: Cursor; aslot: AsmSlot; dest: var Locatio
   if baseSealed: g.plan.unseal {res.r}
   dest = res
 
+proc emitVecConv(g: var CodeGen; c, inner: Cursor; vecSlot: AsmSlot; dest: var Location) =
+  ## `(conv|cast Vec inner)`: a vector converts to its own width only, which
+  ## relabels the value. So `inner` is produced straight into `dest`.
+  let src = g.exprSlot(inner)
+  if not isVecSlot(src) or src.size != vecSlot.size:
+    lengError c, "a SIMD vector converts only from a vector of the same width"
+  if dest.kind != NamedStack: dest.typ = vecSlot         # a consumer's generic slot is a double
+  g.emitFValue(inner, dest)
+  if dest.kind != InFReg:
+    lengError c, "out of SIMD registers for a 128-bit vector value"
+
 proc emitCast*(g: var CodeGen; c: Cursor; dest: var Location) =
   ## FUSED `(conv|cast Type inner)` — the a64 twin: bit-reinterprets use fmov,
   ## a pointer-typed literal spells its cast out (075b051's placeImmTyped).
@@ -3408,6 +3424,10 @@ proc emitCast*(g: var CodeGen; c: Cursor; dest: var Location) =
     # few lines down (`isWideSlot` is about INTEGERS, so a 64-bit float does not
     # answer to it and would otherwise fall in here).
     g.emitWideToNarrow(inner, targetCur, dest, toBool)
+    return
+  let targetSlot = slotOf(g.prog, targetCur)
+  if isVecSlot(targetSlot):
+    g.emitVecConv(c, inner, targetSlot, dest)
     return
   if g.isFloatExpr(c):                          # → float result
     if g.isWideExpr(inner):
@@ -3590,7 +3610,9 @@ proc emitCast*(g: var CodeGen; c: Cursor; dest: var Location) =
     let nm = g.rb.boundName(dest.r)
     var st = g.getType(inner)
     if nm != NoSymId and bindTypeDiffers(g.prog, st, targetCur):
-      g.rebindLocalAs(nm, dest.r, st)
+      # A bound scratch must stay one, or the next `takeBridge` hands it out again.
+      if g.rb.isBoundTemp(dest.r): g.rebindTempAs(dest.r, st)
+      else: g.rebindLocalAs(nm, dest.r, st)
       preRetyped = nm
   var iv = dest                                 # identity: thread dest down
   if iv.kind == Undef:
@@ -4718,7 +4740,10 @@ when declared(FldrqOp):
       g.freeVal(pd)
     of VdupOp:
       let bits = g.vecLaneBits(argCurs[1])
-      var fv = dontCare
+      # Seeded with the LANE's slot: `emitFValue` sizes a float literal by its
+      # destination, and an unseeded one is a double.
+      var fv = Location(kind: Undef, typ: AsmSlot(cls: AFloat, size: bits div 8,
+                                                  align: bits div 8))
       g.emitFValue(argCurs[0], fv)
       if dest.kind != InFReg:
         dest = g.takeFTmp(Vec128Slot)
@@ -4941,7 +4966,7 @@ proc emitWidePopcount(g: var CodeGen; c: Cursor; arg: Cursor;
   let s2 = scratch[2]
   g.wideLoad(res.r, wide, 0)
   g.wideLoad(high, wide, 1)
-  if g.md.arch == Rv32 and Zbb in g.md.caps:
+  if g.md.arch == Rv32 and cekZbb in g.md.extensions:
     g.ab.tree CpopRv: (g.emReg res.r; g.emReg res.r)
     g.ab.tree CpopRv: (g.emReg high; g.emReg high)
   else:
@@ -5210,12 +5235,12 @@ proc emitInstr*(g: var CodeGen; c: Cursor; dest: var Location) =
   let bits = if tgt.argBits in [8, 16, 32]: 32 else: 64
   case tgt.op
   of ClzPinnedOp, ClzOp:
-    if g.md.arch == Rv32 and Zbb notin g.md.caps:
+    if g.md.arch == Rv32 and cekZbb notin g.md.extensions:
       lengError c, "`" & IntrinsicNames[tgt.op] &
         "` on RV32 requires the Zbb extension; pass --cpuExtension:zbb"
     g.ab.tree ClzA64: (g.emReg res.r; g.emReg src; g.ab.intLit bits)
   of PopcountOp:
-    if g.md.arch == Rv32 and Zbb in g.md.caps:
+    if g.md.arch == Rv32 and cekZbb in g.md.extensions:
       g.ab.tree CpopRv: (g.emReg res.r; g.emReg src)
     elif g.md.arch == Arm64 and
          not g.rb.isBoundFTmp(g.md.floatBridgeReg):
