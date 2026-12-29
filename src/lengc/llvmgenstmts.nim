@@ -618,7 +618,7 @@ proc genStmtBodyLLVM(c: var LLVMCode; n: var Cursor) =
         let retType = c.currentProc.retTypeCursor
         coerceValueLLVM(c, val, valueType, retType, coerced)
         c.setLoc(retInfo)
-        c.emit LLInstr(kind: llRet, retVal: coerced)
+        emitRet(c, coerced)
       else:
         inc n
         c.setLoc(retInfo)

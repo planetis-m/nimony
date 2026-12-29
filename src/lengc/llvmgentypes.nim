@@ -127,6 +127,17 @@ proc genTypeLLVMReadOnly(c: var LLVMCode; n: Cursor): LLType =
   var nn = n
   result = genTypeLLVM(c, nn)
 
+proc typeAlignBits(c: var LLVMCode; n: Cursor): int
+proc aggrLayoutBits(c: var LLVMCode; n: Cursor; packed: bool): (int, int)
+
+proc declIsPacked(decl: TypeDecl): bool =
+  result = false
+  if decl.pragmas.substructureKind == PragmasU:
+    var p = decl.pragmas
+    p.loopInto:
+      if p.pragmaKind == PackedP: result = true
+      skip p
+
 proc typeSizeBits(c: var LLVMCode; n: Cursor): int =
   case n.typeKind
   of IT, UT, CT:
@@ -171,52 +182,16 @@ proc typeSizeBits(c: var LLVMCode; n: Cursor): int =
       let d = c.m.getDeclOrNil(n.symId)
       if d != nil and d.kind == TypeY:
         let decl = asTypeDecl(d.pos)
-        result = typeSizeBits(c, decl.body)
+        if decl.body.typeKind in {ObjectT, UnionT}:
+          result = aggrLayoutBits(c, decl.body, declIsPacked(decl))[0]
+        else:
+          result = typeSizeBits(c, decl.body)
       else:
         result = c.bits
     else:
       result = c.bits
-  of ObjectT:
-    var nn = n
-    nn.into:
-      if nn.kind == Symbol:
-        result = typeSizeBits(c, nn)
-        inc nn
-      elif nn.kind == DotToken:
-        result = 0
-        inc nn
-      else:
-        result = 0
-      while nn.hasMore:
-        if nn.substructureKind == FldU:
-          var fdecl = takeFieldDecl(nn)
-          result += typeSizeBits(c, fdecl.typ)
-        elif nn.typeKind == UnionT:
-          result += typeSizeBits(c, nn)
-          skip nn
-        else:
-          skip nn
-  of UnionT:
-    var nn = n
-    result = 0
-    nn.into:
-      while nn.hasMore:
-        if nn.substructureKind == FldU:
-          var fdecl = takeFieldDecl(nn)
-          let sz = typeSizeBits(c, fdecl.typ)
-          if sz > result: result = sz
-        elif nn.typeKind in {ObjectT, UnionT}:
-          let sz = typeSizeBits(c, nn)
-          if sz > result: result = sz
-          skip nn
-        elif isUnionBranch(nn):
-          let b = asUnionBranch(nn)
-          if b.body.typeKind == ObjectT:
-            let sz = typeSizeBits(c, b.body)
-            if sz > result: result = sz
-          skip nn
-        else:
-          skip nn
+  of ObjectT, UnionT:
+    result = aggrLayoutBits(c, n, packed = false)[0]
   of VoidT, VarargsT, ParamsT:
     result = 0
 
@@ -231,51 +206,103 @@ proc typeAlignBits(c: var LLVMCode; n: Cursor): int =
     var nn = n
     inc nn
     result = typeAlignBits(c, nn)
-  of ArrayT:
+  of ArrayT, FlexarrayT:
     result = typeAlignBits(c, n.firstSon)
   of NoType:
     if n.kind == Symbol:
       let d = c.m.getDeclOrNil(n.symId)
       if d != nil and d.kind == TypeY:
         let decl = asTypeDecl(d.pos)
-        result = typeAlignBits(c, decl.body)
+        if decl.body.typeKind in {ObjectT, UnionT}:
+          result = aggrLayoutBits(c, decl.body, declIsPacked(decl))[1]
+        else:
+          result = typeAlignBits(c, decl.body)
       else:
         result = c.bits
     else:
       result = c.bits
   of ObjectT, UnionT:
-    var nn = n
-    nn.into:
-      if n.typeKind == ObjectT:
-        if nn.kind == Symbol:
-          result = typeAlignBits(c, nn)
-          inc nn
-        elif nn.kind == DotToken:
-          result = 0
-          inc nn
-        else:
-          result = 0
-      else:
-        result = 0
-      while nn.hasMore:
-        if nn.substructureKind == FldU:
-          var fdecl = takeFieldDecl(nn)
-          let a = typeAlignBits(c, fdecl.typ)
-          if a > result: result = a
-        elif nn.typeKind in {ObjectT, UnionT}:
-          let a = typeAlignBits(c, nn)
-          if a > result: result = a
-          skip nn
-        elif isUnionBranch(nn):
-          let b = asUnionBranch(nn)
-          if b.body.typeKind == ObjectT:
-            let a = typeAlignBits(c, b.body)
-            if a > result: result = a
-          skip nn
-        else:
-          skip nn
+    result = aggrLayoutBits(c, n, packed = false)[1]
   else:
     result = 8
+
+proc aggrLayoutBits(c: var LLVMCode; n: Cursor; packed: bool): (int, int) =
+  ## Size and alignment of an object or union body, laid out as LLVM does it.
+  ## `packed` is on the declaration, so the caller passes it.
+  var size = 0
+  var maxAlign = 8
+  let overlap = n.typeKind == UnionT
+  template add(member: (int, int)) =
+    let (sz, al0) = member
+    let al = if packed or al0 < 8: 8 else: al0
+    if al > maxAlign: maxAlign = al
+    if overlap: size = max(size, sz)
+    else: size = (size + al - 1) div al * al + sz
+  var nn = n
+  nn.into:
+    if not overlap:
+      if nn.kind == Symbol: add (typeSizeBits(c, nn), typeAlignBits(c, nn))
+      inc nn
+    while nn.hasMore:
+      if nn.substructureKind == FldU:
+        let fdecl = takeFieldDecl(nn)
+        add (typeSizeBits(c, fdecl.typ), typeAlignBits(c, fdecl.typ))
+      elif nn.typeKind in {ObjectT, UnionT}:
+        add aggrLayoutBits(c, nn, packed)
+        skip nn
+      elif isUnionBranch(nn):
+        let b = asUnionBranch(nn)
+        if b.body.typeKind == ObjectT: add aggrLayoutBits(c, b.body, packed)
+        skip nn
+      else:
+        skip nn
+  result = ((size + maxAlign - 1) div maxAlign * maxAlign, maxAlign)
+
+proc findFieldBits(c: var LLVMCode; n: Cursor; packed: bool; base: int;
+                   fld: SymId; offset: var int; typ: var Cursor): bool =
+  ## Bit offset and type of `fld` in an object or union body, by the layout
+  ## `aggrLayoutBits` computes.
+  result = false
+  var size = 0
+  let overlap = n.typeKind == UnionT
+  template place(member: (int, int)): int =
+    let (sz, al0) = member
+    let al = if packed or al0 < 8: 8 else: al0
+    let at = if overlap: 0 else: (size + al - 1) div al * al
+    size = at + sz
+    base + at
+  var nn = n
+  nn.into:
+    if not overlap:
+      if nn.kind == Symbol:
+        let at = place((typeSizeBits(c, nn), typeAlignBits(c, nn)))
+        let d = c.m.getDeclOrNil(nn.symId)
+        if d != nil and d.kind == TypeY:
+          let decl = asTypeDecl(d.pos)
+          if decl.body.typeKind == ObjectT and
+              findFieldBits(c, decl.body, declIsPacked(decl), at, fld, offset, typ):
+            return true
+      inc nn
+    while nn.hasMore:
+      if nn.substructureKind == FldU:
+        let fdecl = takeFieldDecl(nn)
+        let at = place((typeSizeBits(c, fdecl.typ), typeAlignBits(c, fdecl.typ)))
+        if fdecl.name.kind == SymbolDef and fdecl.name.symId == fld:
+          offset = at
+          typ = fdecl.typ
+          return true
+      elif nn.typeKind in {ObjectT, UnionT}:
+        let at = place(aggrLayoutBits(c, nn, packed))
+        if findFieldBits(c, nn, packed, at, fld, offset, typ): return true
+        skip nn
+      elif isUnionBranch(nn):
+        let b = asUnionBranch(nn)
+        if b.body.typeKind == ObjectT:
+          let at = place(aggrLayoutBits(c, b.body, packed))
+          if findFieldBits(c, b.body, packed, at, fld, offset, typ): return true
+        skip nn
+      else:
+        skip nn
 
 # ---- Named-type definitions: lazily emitted by ensureTypeDef on first use. ----
 
@@ -285,11 +312,31 @@ type
     sizeBits*: int
     alignBits*: int
 
-proc genObjectBodyLLVM(c: var LLVMCode; n: var Cursor): LLType
-proc genUnionBodyLLVM(c: var LLVMCode; n: var Cursor): LLType
+proc genObjectBodyLLVM(c: var LLVMCode; n: var Cursor; packed = false): LLType
+proc genUnionBodyLLVM(c: var LLVMCode; n: var Cursor; packed = false): LLType
+
+func dataBits(c: LLVMCode; t: LLType): int =
+  ## The bits of `t` without padding.
+  case t.kind
+  of llInt: result = t.intBits
+  of llFloat: result = t.floatBits
+  of llPtr: result = c.bits
+  of llArray: result = dataBits(c, t.arrElem) * t.arrLen
+  of llStruct:
+    result = 0
+    var body = t
+    if t.name.len > 0:
+      for nt in c.module.typeDefs:
+        if nt.name == t.name: body = nt.body
+    if body != nil:
+      for i in 0 ..< body.structFields.len:
+        result += dataBits(c, body.structFields[i].typ)
+  else: result = 0
 
 proc collectUnionCandidates(c: var LLVMCode; n: Cursor;
-    candidates: var seq[UnionCandidate]) =
+    candidates: var seq[UnionCandidate]; packed: bool) =
+  ## `alignBits` is the natural alignment, also with `packed`: it only decides
+  ## which member stands for the union.
   var nn = n
   nn.into:
     while nn.hasMore:
@@ -300,63 +347,51 @@ proc collectUnionCandidates(c: var LLVMCode; n: Cursor;
         var t = decl.typ
         candidates.add UnionCandidate(typ: genTypeLLVM(c, t),
           sizeBits: sz, alignBits: al)
-      elif nn.typeKind == ObjectT:
-        var obj = nn
-        candidates.add UnionCandidate(
-          typ: genObjectBodyLLVM(c, obj),
-          sizeBits: typeSizeBits(c, nn),
-          alignBits: typeAlignBits(c, nn))
-        skip nn
-      elif nn.typeKind == UnionT:
-        var u = nn
-        candidates.add UnionCandidate(
-          typ: genUnionBodyLLVM(c, u),
-          sizeBits: typeSizeBits(c, nn),
-          alignBits: typeAlignBits(c, nn))
-        skip nn
       elif isUnionBranch(nn):
         # Discriminated-union branch: only the payload contributes to layout.
-        # A field-less branch adds no candidate, exactly as an omitted branch
-        # did before the branches were tagged.
+        # A field-less branch adds no candidate.
         let b = asUnionBranch(nn)
         if b.body.typeKind == ObjectT:
           var obj = b.body
           candidates.add UnionCandidate(
-            typ: genObjectBodyLLVM(c, obj),
-            sizeBits: typeSizeBits(c, b.body),
-            alignBits: typeAlignBits(c, b.body))
+            typ: genObjectBodyLLVM(c, obj, packed),
+            sizeBits: aggrLayoutBits(c, b.body, packed)[0],
+            alignBits: aggrLayoutBits(c, b.body, packed = false)[1])
         skip nn
       else:
         skip nn
 
-proc genUnionBodyLLVM(c: var LLVMCode; n: var Cursor): LLType =
+proc genUnionBodyLLVM(c: var LLVMCode; n: var Cursor; packed = false): LLType =
+  ## One member stands for the union: the most aligned one, then the largest.
   var candidates: seq[UnionCandidate] = @[]
-  collectUnionCandidates(c, n, candidates)
+  collectUnionCandidates(c, n, candidates, packed)
+  let (sizeBits, alignBits) = aggrLayoutBits(c, n, packed)
   skip n
   if candidates.len == 0:
     return newLLStructType(@[])
   var maxSize = candidates[0].sizeBits
-  var maxAlign = candidates[0].alignBits
   var repIdx = 0
   for i in 1 ..< candidates.len:
     if candidates[i].sizeBits > maxSize: maxSize = candidates[i].sizeBits
-    if candidates[i].alignBits > maxAlign: maxAlign = candidates[i].alignBits
     if candidates[i].alignBits > candidates[repIdx].alignBits or
        (candidates[i].alignBits == candidates[repIdx].alignBits and
         candidates[i].sizeBits > candidates[repIdx].sizeBits):
       repIdx = i
-  let sizeBytes = (maxSize + 7) div 8
-  let alignBytes = maxAlign div 8
-  let repSizeBytes = (candidates[repIdx].sizeBits + 7) div 8
+  let rep = candidates[repIdx]
   var fields: seq[LLStructField] = @[]
-  if alignBytes <= 1:
-    fields.add LLStructField(typ: newLLArrayType(sizeBytes, c.prim.i8))
+  if rep.alignBits <= 8:
+    fields.add LLStructField(typ: newLLArrayType(maxSize div 8, c.prim.i8))
+  elif dataBits(c, rep.typ) != rep.sizeBits:
+    # Another member can have a field where this one has padding, and LLVM would
+    # not copy it. Integers without gaps take its place.
+    fields.add LLStructField(typ: newLLArrayType(sizeBits div alignBits,
+                                                 newLLIntType(alignBits)))
   else:
-    fields.add LLStructField(typ: candidates[repIdx].typ)
-    let paddingBytes = sizeBytes - repSizeBytes
+    fields.add LLStructField(typ: rep.typ)
+    let paddingBytes = (maxSize - rep.sizeBits) div 8
     if paddingBytes > 0:
       fields.add LLStructField(typ: newLLArrayType(paddingBytes, c.prim.i8))
-  result = newLLStructType(fields)
+  result = newLLStructType(fields, packed)
 
 func flushBitfieldAccum(fields: var seq[LLType]; bitfieldAccum: var int64) =
   if bitfieldAccum > 0:
@@ -378,7 +413,8 @@ proc accumulateBitfield(c: var LLVMCode; fields: var seq[LLType];
   bitfieldAccum += bits
 
 proc addObjectFieldsLLVM(c: var LLVMCode; n: var Cursor; fields: var seq[LLType];
-                         bitfieldAccum: var int64; bitfieldUnit: var int) =
+                         bitfieldAccum: var int64; bitfieldUnit: var int;
+                         packed: bool) =
   let kind = n.typeKind
   n.into:
     if kind == ObjectT:
@@ -404,38 +440,37 @@ proc addObjectFieldsLLVM(c: var LLVMCode; n: var Cursor; fields: var seq[LLType]
       elif n.typeKind == UnionT:
         flushBitfieldAccum(fields, bitfieldAccum)
         bitfieldUnit = 0
-        fields.add genUnionBodyLLVM(c, n)
+        fields.add genUnionBodyLLVM(c, n, packed)
       elif n.typeKind == ObjectT:
         flushBitfieldAccum(fields, bitfieldAccum)
         bitfieldUnit = 0
-        addObjectFieldsLLVM(c, n, fields, bitfieldAccum, bitfieldUnit)
+        addObjectFieldsLLVM(c, n, fields, bitfieldAccum, bitfieldUnit, packed)
       else:
         error c.m, "expected `fld` but got: ", n
 
-proc genObjectBodyLLVM(c: var LLVMCode; n: var Cursor): LLType =
+proc genObjectBodyLLVM(c: var LLVMCode; n: var Cursor; packed = false): LLType =
   let kind = n.typeKind
   if kind == UnionT:
-    return genUnionBodyLLVM(c, n)
+    return genUnionBodyLLVM(c, n, packed)
   var fields: seq[LLType] = @[]
   var bitfieldAccum = 0'i64
   var bitfieldUnit = 0
-  addObjectFieldsLLVM(c, n, fields, bitfieldAccum, bitfieldUnit)
+  addObjectFieldsLLVM(c, n, fields, bitfieldAccum, bitfieldUnit, packed)
   flushBitfieldAccum(fields, bitfieldAccum)
   var sfields: seq[LLStructField] = @[]
   for ft in fields:
     sfields.add LLStructField(typ: ft)
-  result = newLLStructType(sfields)
+  result = newLLStructType(sfields, packed)
 
 type
   FieldAccess* = object
-    isBranch*: bool
     index*: int
-    branchType*: LLType
-    branchIndex*: int
+    path*: seq[(LLType, int)] ## a field inside a `case` branch: the branch's type
+                              ## and the index in it, once per nesting level
 
 proc searchFieldIdx(c: var LLVMCode; body: var Cursor; fldSym: SymId;
                     access: var FieldAccess; bitfieldAccum: var int64;
-                    bitfieldUnit: var int): bool =
+                    bitfieldUnit: var int; packed: bool): bool =
   let kind = body.typeKind
   result = false
   body.into:
@@ -476,47 +511,30 @@ proc searchFieldIdx(c: var LLVMCode; body: var Cursor; fldSym: SymId;
         let unionIdx = access.index
         var unionBody = body
         skip unionBody
-        var search = sub(body)
-        while search.hasMore:
-          if search.substructureKind == FldU:
-            let fdecl = takeFieldDecl(search)
-            if fdecl.name.kind == SymbolDef and fdecl.name.symId == fldSym:
-              var ft = fdecl.typ
-              access = FieldAccess(isBranch: true, index: unionIdx,
-                  branchType: genUnionBodyLLVM(c, ft),
-                  branchIndex: 0)
-              return true
-          elif search.typeKind == ObjectT:
-            var branchCur = search
-            let brType = genObjectBodyLLVM(c, branchCur)
-            var innerAccess = FieldAccess()
-            var brBfAccum = 0'i64
-            var brBfUnit = 0
-            if searchFieldIdx(c, search, fldSym, innerAccess, brBfAccum, brBfUnit):
-              access = FieldAccess(isBranch: true, index: unionIdx,
-                  branchType: brType, branchIndex: innerAccess.index)
-              return true
-          elif isUnionBranch(search):
-            # Discriminated-union branch: the payload object is what carries
-            # the fields, so this resolves exactly like the untagged branch
-            # above. Missing this arm would fall through to `skip search`,
-            # leaving `access.index` at the union rather than the field - a
-            # silently wrong GEP index, not a compile error.
-            let b = asUnionBranch(search)
-            if b.body.typeKind == ObjectT:
-              var brCur = b.body
-              let brType = genObjectBodyLLVM(c, brCur)
-              var innerAccess = FieldAccess()
-              var brBfAccum = 0'i64
-              var brBfUnit = 0
-              var inner = b.body
-              if searchFieldIdx(c, inner, fldSym, innerAccess, brBfAccum, brBfUnit):
-                access = FieldAccess(isBranch: true, index: unionIdx,
-                    branchType: brType, branchIndex: innerAccess.index)
+        var search = body
+        search.into:
+          while search.hasMore:
+            if search.substructureKind == FldU:
+              let fdecl = takeFieldDecl(search)
+              if fdecl.name.kind == SymbolDef and fdecl.name.symId == fldSym:
+                access = FieldAccess(index: unionIdx) # at the union's own address
                 return true
-            skip search
-          else:
-            skip search
+            else:
+              # An untagged branch is the object itself; a discriminated-union
+              # branch carries it.
+              var obj = search
+              if isUnionBranch(search): obj = asUnionBranch(search).body
+              if obj.typeKind == ObjectT:
+                var branchCur = obj
+                let brType = genObjectBodyLLVM(c, branchCur, packed)
+                var inner = FieldAccess()
+                var brBfAccum = 0'i64
+                var brBfUnit = 0
+                if searchFieldIdx(c, obj, fldSym, inner, brBfAccum, brBfUnit, packed):
+                  access = FieldAccess(index: unionIdx, path: @[(brType, inner.index)])
+                  for step in inner.path: access.path.add step
+                  return true
+              skip search
         body = unionBody
         inc access.index
       elif body.typeKind == ObjectT:
@@ -524,7 +542,7 @@ proc searchFieldIdx(c: var LLVMCode; body: var Cursor; fldSym: SymId;
           inc access.index
           bitfieldAccum = 0
           bitfieldUnit = 0
-        if searchFieldIdx(c, body, fldSym, access, bitfieldAccum, bitfieldUnit):
+        if searchFieldIdx(c, body, fldSym, access, bitfieldAccum, bitfieldUnit, packed):
           return true
       else:
         skip body
@@ -538,11 +556,11 @@ proc fieldIndex(c: var LLVMCode; objBody: Cursor; fldSym: SymId): int =
   var bitfieldAccum = 0'i64
   var bitfieldUnit = 0
   var access = FieldAccess()
-  discard searchFieldIdx(c, body, fldSym, access, bitfieldAccum, bitfieldUnit)
+  discard searchFieldIdx(c, body, fldSym, access, bitfieldAccum, bitfieldUnit, packed = false) # only the index
   result = access.index
 
 proc fieldAccessLLVM(c: var LLVMCode; objBody: Cursor;
-    fldSym: SymId): FieldAccess =
+    fldSym: SymId; packed: bool): FieldAccess =
   if objBody.typeKind == UnionT:
     result = FieldAccess(index: 0)
     return result
@@ -550,16 +568,16 @@ proc fieldAccessLLVM(c: var LLVMCode; objBody: Cursor;
   var bitfieldAccum = 0'i64
   var bitfieldUnit = 0
   result = FieldAccess()
-  discard searchFieldIdx(c, body, fldSym, result, bitfieldAccum, bitfieldUnit)
+  discard searchFieldIdx(c, body, fldSym, result, bitfieldAccum, bitfieldUnit, packed)
 
-proc genTypeDefBodyLLVM(c: var LLVMCode; body: var Cursor): LLType =
+proc genTypeDefBodyLLVM(c: var LLVMCode; body: var Cursor; packed = false): LLType =
   ## Build the body `LLType` for a named type. Returns nil for kinds we can't
   ## render (ensureTypeDef then emits `= type opaque`); empty objects become `{}`.
   case body.typeKind
   of ObjectT, UnionT:
     # Empty object -> `{}` (sized 0), never nil: nil would serialize as opaque
     # (unsized) and break `alloca %Empty`.
-    result = genObjectBodyLLVM(c, body)
+    result = genObjectBodyLLVM(c, body, packed)
   of ArrayT:
     body.into:
       let elemType = genTypeLLVM(c, body)
@@ -628,16 +646,16 @@ proc ensureTypeDef(c: var LLVMCode; symId: SymId): LLType =
       if p.pragmaKind == PackedP: packed = true
       skip p
   let idx = c.module.typeDefs.len
-  c.module.typeDefs.add LLNamedType(name: name, body: nil, packed: false) # placeholder
-  let bodyType = genTypeDefBodyLLVM(c, body)
+  c.module.typeDefs.add LLNamedType(name: name, body: nil) # placeholder
+  let bodyType = genTypeDefBodyLLVM(c, body, packed)
   if bodyType != nil:
-    c.module.typeDefs[idx] = LLNamedType(name: name, body: bodyType,
-        packed: packed)
+    c.module.typeDefs[idx] = LLNamedType(name: name, body: bodyType)
     # else: placeholder stays nil => serializes as `= type opaque`
   result = LLType(kind: llStruct, name: name)
 
 proc collectStructFieldTypes(c: var LLVMCode; body: var Cursor; types: var seq[LLType];
-                             bitfieldAccum: var int64; bitfieldUnit: var int) =
+                             bitfieldAccum: var int64; bitfieldUnit: var int;
+                             packed: bool) =
   template flushBf() =
     if bitfieldAccum > 0:
       var storeBits = 8
@@ -664,14 +682,16 @@ proc collectStructFieldTypes(c: var LLVMCode; body: var Cursor; types: var seq[L
         types.add genTypeLLVM(c, t)
     elif body.typeKind == UnionT:
       flushBf()
-      types.add genUnionBodyLLVM(c, body)
+      types.add genUnionBodyLLVM(c, body, packed)
     elif body.typeKind == ObjectT:
       flushBf()
       body.into:
-        collectStructFieldTypes(c, body, types, bitfieldAccum, bitfieldUnit)
+        collectStructFieldTypes(c, body, types, bitfieldAccum, bitfieldUnit, packed)
     else:
       inc body
   flushBf()
+
+proc isPackedType(c: var LLVMCode; typeSym: Cursor): bool
 
 proc getStructFieldTypes(c: var LLVMCode; typeSym: Cursor): seq[LLType] =
   result = @[]
@@ -691,7 +711,7 @@ proc getStructFieldTypes(c: var LLVMCode; typeSym: Cursor): seq[LLType] =
             inc body
           elif body.kind == DotToken:
             inc body
-          collectStructFieldTypes(c, body, result, bitfieldAccum, bitfieldUnit)
+          collectStructFieldTypes(c, body, result, bitfieldAccum, bitfieldUnit, isPackedType(c, typeSym))
 
 proc isPackedType(c: var LLVMCode; typeSym: Cursor): bool =
   result = false
@@ -746,6 +766,10 @@ proc genGlobalConstr(c: var LLVMCode; n: var Cursor;
     result = llIntText($ord(n.charLit), typ)
     inc n
   of StrLit:
+    if genTypeLLVMReadOnly(c, declaredType).kind == llPtr:
+      result = LLValue()
+      genExprLLVM(c, n, result) # a `cstring`: the characters are a global of their own
+      return
     let s = c.m.pool.strings[n.litId]
     inc n
     if s.len == 0:
@@ -793,93 +817,50 @@ proc genGlobalConstr(c: var LLVMCode; n: var Cursor;
         let typeSym = n
         let fieldTypes = getStructFieldTypes(c, n)
         let packed = isPackedType(c, n)
-        var fieldNifTypes: seq[Cursor] = @[]
+        var objBody = default(Cursor)
+        var baseType = declaredType
         if n.kind == Symbol:
           let d = c.m.getDeclOrNil(n.symId)
           if d != nil and d.kind == TypeY:
-            let decl = asTypeDecl(d.pos)
-            var body = decl.body
-            if body.typeKind in {ObjectT, UnionT}:
-              body.into:
-                if decl.body.typeKind == ObjectT:
-                  if body.kind == Symbol:
-                    fieldNifTypes.add body
-                    inc body
-                  elif body.kind == DotToken:
-                    inc body
-                while body.hasMore:
-                  if body.substructureKind == FldU:
-                    var fdecl = takeFieldDecl(body)
-                    fieldNifTypes.add fdecl.typ
-                  elif body.typeKind == UnionT:
-                    # Traverse into union to collect branch field types
-                    # so that branch-specific KvU pairs find the correct NIF type.
-                    body.into:
-                      while body.hasMore:
-                        if body.substructureKind == FldU:
-                          var fdecl = takeFieldDecl(body)
-                          fieldNifTypes.add fdecl.typ
-                        elif body.typeKind in {ObjectT, UnionT}:
-                          # Nested object/union inside a union branch.
-                          body.into:
-                            while body.hasMore:
-                              if body.substructureKind == FldU:
-                                var fdecl = takeFieldDecl(body)
-                                fieldNifTypes.add fdecl.typ
-                              else:
-                                skip body
-                        elif isUnionBranch(body):
-                          # Discriminated-union branch: collect its payload's
-                          # fields, same as the untagged branch above.
-                          let b = asUnionBranch(body)
-                          if b.body.typeKind == ObjectT:
-                            var inner = b.body
-                            inner.into:
-                              if inner.kind == DotToken: inc inner
-                              while inner.hasMore:
-                                if inner.substructureKind == FldU:
-                                  var fdecl = takeFieldDecl(inner)
-                                  fieldNifTypes.add fdecl.typ
-                                else:
-                                  skip inner
-                          skip body
-                        else:
-                          skip body
-                  else:
-                    skip body
+            objBody = asTypeDecl(d.pos).body
+            if objBody.typeKind == ObjectT and objBody.firstSon.kind == Symbol:
+              baseType = objBody.firstSon
         skip n # type
         var typeParts: seq[LLType] = @[]
         var valParts: seq[string] = @[]
-        var usedNifTypes: seq[Cursor] = @[]
-        var fieldIdx = 0
+        var offsets: seq[int] = @[] # in bits, one per part
+        var ends: seq[int] = @[]
+        var endsOpen = false # the last part is a flexible array
         while n.hasMore:
+          var nifType = baseType # a part without a name is the base object ...
+          var offset = 0
+          # ... or, first in an object with methods, the pointer to its vtable
+          let isVtable = n.substructureKind != KvU and n.exprKind != OconstrC
           if n.substructureKind == KvU:
             n.into:
+              if cursorIsNil(objBody) or not findFieldBits(c, objBody, packed, 0, n.symId, offset, nifType):
+                error c.m, "field not found in object constant: ", n
               skip n
-              let nifType = if fieldIdx < fieldNifTypes.len: fieldNifTypes[fieldIdx]
-                            else: declaredType
-              usedNifTypes.add nifType
               let tc = genGlobalConstr(c, n, nifType)
               typeParts.add tc.typ
               valParts.add operandStr(tc)
               while n.hasMore: skip n
-            inc fieldIdx
-          elif n.exprKind == OconstrC:
-            let nifType = if fieldIdx < fieldNifTypes.len: fieldNifTypes[fieldIdx]
-                          else: declaredType
-            usedNifTypes.add nifType
-            let tc = genGlobalConstr(c, n, nifType)
-            typeParts.add tc.typ
-            valParts.add operandStr(tc)
-            inc fieldIdx
           else:
-            let nifType = if fieldIdx < fieldNifTypes.len: fieldNifTypes[fieldIdx]
-                          else: declaredType
-            usedNifTypes.add nifType
             let tc = genGlobalConstr(c, n, nifType)
             typeParts.add tc.typ
             valParts.add operandStr(tc)
-            inc fieldIdx
+          let size = if isVtable: c.bits else: typeSizeBits(c, nifType)
+          offsets.add offset
+          ends.add offset + size
+          # inherited fields can come out of order
+          var i = offsets.high
+          while i > 0 and offsets[i - 1] > offsets[i]:
+            swap offsets[i - 1], offsets[i]
+            swap ends[i - 1], ends[i]
+            swap typeParts[i - 1], typeParts[i]
+            swap valParts[i - 1], valParts[i]
+            dec i
+          endsOpen = nifType.typeKind == FlexarrayT
       var needsAnon = false
       for i in 0 ..< min(typeParts.len, fieldTypes.len):
         if not typeEq(typeParts[i], fieldTypes[i]):
@@ -887,30 +868,33 @@ proc genGlobalConstr(c: var LLVMCode; n: var Cursor;
           break
       if typeParts.len != fieldTypes.len:
         needsAnon = true
-      # For union object types, the branch-specific fields may not fill the
-      # full declared type. Add padding to match the declared size.
+      # The parts of a variant are only the active branch, so its type is an
+      # anonymous struct with every gap written out: each part must be where
+      # the declared type has it. The global gets the declared alignment.
       if needsAnon:
-        let declaredSizeBits = typeSizeBits(c, declaredType)
-        var actualSizeBits = 0
-        for nt in usedNifTypes:
-          actualSizeBits += typeSizeBits(c, nt)
-        let paddingBits = declaredSizeBits - actualSizeBits
-        if paddingBits > 0:
-          let paddingBytes = paddingBits div 8
-          let padType = newLLArrayType(paddingBytes, c.prim.i8)
-          typeParts.add padType
-          valParts.add "[" & $paddingBytes & " x i8] zeroinitializer"
+        var types: seq[LLType] = @[]
+        var vals: seq[string] = @[]
+        var pos = 0
+        template pad(upTo: int) =
+          if upTo > pos:
+            let padBytes = (upTo - pos) div 8
+            types.add newLLArrayType(padBytes, c.prim.i8)
+            vals.add "[" & $padBytes & " x i8] zeroinitializer"
+        for i in 0 ..< typeParts.len:
+          pad offsets[i]
+          types.add typeParts[i]
+          vals.add valParts[i]
+          pos = ends[i]
+        if not endsOpen: pad typeSizeBits(c, typeSym)
+        typeParts = types
+        valParts = vals
       let valStr = valParts.join(", ")
       if needsAnon:
         var sfields: seq[LLStructField] = @[]
         for ft in typeParts: sfields.add LLStructField(typ: ft)
-        let anonTyp = newLLStructType(sfields, packed)
-        if packed:
-          resultTyp = anonTyp
-          resultVal = "<{ " & valStr & " }>"
-        else:
-          resultTyp = anonTyp
-          resultVal = "{ " & valStr & " }"
+        # packed: a packed base puts fields at offsets LLVM would align
+        resultTyp = newLLStructType(sfields, packed = true)
+        resultVal = "<{ " & valStr & " }>"
       else:
         var dt = declaredType
         resultTyp = genTypeLLVM(c, dt)
@@ -956,12 +940,20 @@ proc genGlobalConstr(c: var LLVMCode; n: var Cursor;
         var arrTypeCur = n
         skip n # type
         var elems: seq[string] = @[]
+        var elemTypes: seq[LLStructField] = @[]
+        var mixed = false
         while n.hasMore:
           let tc = genGlobalConstr(c, n, elemTypeCursor)
           elems.add operandStr(tc)
+          elemTypes.add LLStructField(typ: tc.typ)
+          if elemType.kind == llStruct and not typeEq(tc.typ, elemType): mixed = true
         if elems.len == 0 and arrTypeCur.typeKind != FlexarrayT:
           # `(aconstr T)`: the all-zero array, whatever `T`'s length
           result = rawConst(genTypeLLVMReadOnly(c, arrTypeCur), "zeroinitializer")
+        elif mixed:
+          # variants with an anonymous type: same size and place, but no array
+          result = rawConst(newLLStructType(elemTypes, packed = true),
+                            "<{ " & elems.join(", ") & " }>")
         else:
           let arrTyp = newLLArrayType(elems.len, elemType)
           result = rawConst(arrTyp, "[ " & elems.join(", ") & " ]")
