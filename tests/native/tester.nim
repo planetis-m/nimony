@@ -258,6 +258,8 @@ const arkhamRejections: seq[(string, string)] = @[
   # meant eight of them. Offsetting an array pointer is `(at …)`/`(pat …)`.
   ("err_ptr_arith", "arithmetic result type is a pointer (ptr)"),
   ("err_aptr_arith", "arithmetic result type is a pointer (aptr)"),
+  # No scalar conversion yields a vector: `movsd` and `cvtss2sd` write one lane.
+  ("err_vec_conv_width", "a SIMD vector converts only from a vector of the same width"),
   # `{.naked.}` is a promise about SP, and each of these three breaks it in a way
   # that produces no diagnostic of its own: an allocated body would spill into a
   # frame that is not there, a `{.stack.}` local names a slot in that same frame,
@@ -782,7 +784,7 @@ const webUnsupported: seq[string] = @[
   #    The web targets have no flags, no register ties and no named machine
   #    instructions, so these cannot lower — and the back end says so by name
   #    rather than emitting something plausible.
-  "a64_vec_instr", "x64_vec128_spill", "x64_vec256_spill", "assembler_a64", "assembler_x64", "assembler_calls_x64", "naked_noreturn_x64", "atomic2",
+  "a64_vec_instr", "vec128_conv", "x64_vec128_spill", "x64_vec256_spill", "assembler_a64", "assembler_x64", "assembler_calls_x64", "naked_noreturn_x64", "atomic2",
   "err_flag_outside_asm", "err_flag_value", "err_inout_dest", "err_inout_value",
   "err_naked_alone", "err_naked_callee", "err_naked_stack", "err_nonflag_cond",
   "err_unannotated_local", "err_wrong_param_reg",
@@ -803,9 +805,7 @@ const webUnsupported: seq[string] = @[
   # 4. Bodyless C externs with no host to bind them outside host-imports mode:
   #    `ulock` is a Darwin syscall wrapper, the other two libSystem varargs.
   "ulock_wake", "darwin_varargs", "darwin_varargs_many",
-  # 5. A constructor of a `{.union.}` type: not implemented there.
-  "union_constr",
-  # 6. A block-memory row takes the address of its operands here; a literal has none.
+  # 5. A block-memory row takes the address of its operands here; a literal has none.
   "memrow_literals", "memrow_literal_f64",
 ]
 
@@ -2886,7 +2886,7 @@ const cortexMUnsupported: seq[string] = @[
   # `tests/native/arkham_m/fp32_*` — and a double is refused rather than lowered through
   # a softfloat library nobody asked for. `a64_fcsel_select` additionally names
   # `fcsel`, which is A64-only.
-  "a64_fcsel_select", "a64_vec_instr", "x64_vec128_spill", "x64_vec256_spill", "addrfloat", "float_array_index", "float_global_field",
+  "a64_fcsel_select", "a64_vec_instr", "vec128_conv", "x64_vec128_spill", "x64_vec256_spill", "addrfloat", "float_array_index", "float_global_field",
   "float_global_read", "float_neg_zero", "float_special_values", "fp3264", "fparg_spill",
   "fparith", "fparith2", "fparray", "fpasgn", "fpasgn2", "fpcall", "fpcmp", "fmadd",
   "fpdeep", "fpderef", "fpfield", "fpfunc", "fpparamspill", "fpspill", "memrow_literal_f64",

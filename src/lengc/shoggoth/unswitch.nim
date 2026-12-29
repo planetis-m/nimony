@@ -69,6 +69,7 @@ type
   Candidate = object
     whilePos: int               ## the loop to duplicate (orig position)
     condPos: int                ## the invariant condition (orig position)
+    opaque: bool                ## what `scanEffects` said about the loop
 
   Context = object
     orig: ptr TokenBuf
@@ -85,6 +86,10 @@ func child0(c: Cursor): Cursor {.inline.} =
 
 func isLocalSym(c: Context; s: SymId): bool {.inline.} =
   c.orig[].pool.symIsLocal(s)
+
+func writableByOpaque(c: Context; s: SymId): bool {.inline.} =
+  ## Could a call or a through-pointer store of an `opaque` loop write `s`?
+  s in c.procAddrTaken or not isLocalSym(c, s)
 
 # ── structural equality ──────────────────────────────────────────────────────
 
@@ -309,10 +314,13 @@ proc scanLoopDefs(orig: ptr TokenBuf; n: Cursor; straight: bool;
     scanLoopDefs(orig, it, inner, defs, multi, blocked)
     skip it
 
-proc collectLoopDefs(c: var Context; whileCur: Cursor) =
+proc collectLoopDefs(c: var Context; whileCur: Cursor; opaque: bool) =
   ## Fill `c.defs` for one loop. A symbol defined twice, or defined anywhere but
   ## the straight-line path, is dropped: only a single unconditional definition
   ## lets the condition be rewritten in terms of the definition's own symbols.
+  ## The same goes for a symbol that a call or a through-pointer store of an
+  ## `opaque` loop (`scanEffects`) could write: its definition is then not its
+  ## only one.
   c.defs = initTable[SymId, int]()
   var multi = initHashSet[SymId]()
   var blocked = false
@@ -328,23 +336,27 @@ proc collectLoopDefs(c: var Context; whileCur: Cursor) =
     c.defs.clear()
   else:
     for s in multi: c.defs.del s
+    if opaque:
+      var writable: seq[SymId] = @[]
+      for s in c.defs.keys:
+        if writableByOpaque(c, s): writable.add s
+      for s in writable: c.defs.del s
 
 proc expandCond(c: Context; dest: var TokenBuf; n: Cursor; bound: int;
-                depth: int; active: var HashSet[SymId]) =
+                depth: int) =
   ## Copy the expression at `n` into `dest`, replacing every chaseable symbol by
   ## its defining expression, so the result speaks only of symbols that exist
   ## outside the loop. `bound` is the position of the condition being
   ## canonicalized: a definition that comes after it did not produce the value
-  ## the test reads, so it is not substituted.
+  ## the test reads, so it is not substituted. A definition's own symbols are
+  ## read where it stands, so its position is the bound for them.
   case n.kind
   of Symbol:
     let s = symId(n)
     let dp = c.defs.getOrDefault(s, -1)
-    if dp >= 0 and dp < bound and depth < MaxSubstDepth and s notin active:
-      active.incl s
+    if dp >= 0 and dp < bound and depth < MaxSubstDepth:
       let d = cursorAt(c.orig[], dp)
-      expandCond(c, dest, d, bound, depth + 1, active)
-      active.excl s
+      expandCond(c, dest, d, dp, depth + 1)
     else:
       dest.addSubtree n
   of TagLit:
@@ -358,7 +370,7 @@ proc expandCond(c: Context; dest: var TokenBuf; n: Cursor; bound: int;
     var idx = 0
     it.loopInto:
       if not named or (idx == 0) == isSel:
-        expandCond(c, dest, it, bound, depth, active)
+        expandCond(c, dest, it, bound, depth)
       else:
         dest.addSubtree it
       inc idx
@@ -373,9 +385,8 @@ proc canonCond(c: Context; condPos: int): TokenBuf =
   ## reading two different inlined copies of the same accessor are the same
   ## test, and only the canonical form says so.
   result = createTokenBuf(32, c.orig[].pool, c.orig[].tags)
-  var active = initHashSet[SymId]()
   let cur = cursorAt(c.orig[], condPos)
-  expandCond(c, result, cur, condPos, 0, active)
+  expandCond(c, result, cur, condPos, 0)
 
 proc canonAt(c: Context; cond: Cursor): TokenBuf {.inline.} =
   canonCond(c, cursorToPosition(c.orig[], cond))
@@ -425,7 +436,7 @@ proc considerCond(c: var Context; cond: Cursor; assigned: HashSet[SymId];
     var ok = true
     for s in syms:
       if s in assigned: ok = false
-      elif (s in c.procAddrTaken or not isLocalSym(c, s)) and opaque: ok = false
+      elif opaque and writableByOpaque(c, s): ok = false
     if ok:
       conds.add cursorToPosition(c.orig[], cond)
 
@@ -459,7 +470,7 @@ proc scanWhiles(c: var Context; n: Cursor; cands: var seq[Candidate]) =
     var assigned = initHashSet[SymId]()
     var opaque = false
     scanEffects(n, assigned, opaque)
-    collectLoopDefs(c, n)
+    collectLoopDefs(c, n, opaque)
     var conds: seq[int] = @[]
     var body = n
     body.into:
@@ -497,7 +508,7 @@ proc scanWhiles(c: var Context; n: Cursor; cands: var seq[Candidate]) =
         bestPos = conds[i]
     if bestPos >= 0:
       cands.add Candidate(whilePos: cursorToPosition(c.orig[], n),
-                          condPos: bestPos)
+                          condPos: bestPos, opaque: opaque)
   var it = n
   it.loopInto:
     scanWhiles(c, it, cands)
@@ -677,7 +688,7 @@ proc applyCandidate(c: var Context; cand: Candidate): TokenBuf =
   # exist in front of the loop, so what is emitted there is the expression they
   # were computed from. `collectLoopDefs` re-establishes this loop's def map —
   # `scanWhiles` left `c.defs` on whatever loop it looked at last.
-  collectLoopDefs(c, whileCur)
+  collectLoopDefs(c, whileCur, cand.opaque)
   var canon = canonCond(c, cand.condPos)
   let cond = cursorAt(canon, 0)
   var repl = createTokenBuf(256, c.orig[].pool, c.orig[].tags)
@@ -918,6 +929,15 @@ when isMainModule:
       "(stmts (while (lt i.0 n.0) (stmts " &
       "(var :x.1 . (i 64) (add (i 64) i.0 1)) " &
       "(if (elif (lt 14 x.1) (stmts (asgn a.0 1))) (else (stmts (asgn a.0 2)))) " &
+      "(asgn i.0 (add (i 64) i.0 1)))))"
+    doAssert unswitched(src) == canon(src)
+
+  block chased_temp_operand_reassigned_after_definition:
+    let src =
+      "(stmts (while (lt i.0 n.0) (stmts " &
+      "(asgn b.0 (mul (i 64) a.0 3)) " &
+      "(asgn a.0 (sub (i 64) y.0 x.0)) " &
+      "(if (elif (lt b.0 50) (stmts (asgn r.0 1)))) " &
       "(asgn i.0 (add (i 64) i.0 1)))))"
     doAssert unswitched(src) == canon(src)
 

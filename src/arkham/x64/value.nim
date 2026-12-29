@@ -1355,12 +1355,17 @@ proc aggrAddrInto*(g: var CodeGen; lv: Cursor; dest: Reg; aslot: AsmSlot; doBind
     else: raiseAssert "arkham x64n: aggrAddr of local " & g.spelling(lv.symId) & " home " & $home.kind
   else:
     if doBind: g.bindTemp(dest, aslot)                  # bind first: a global base leas &g into dest
+    let resultName = g.rb.boundName(dest)
     var bound: seq[Reg] = @[]
     g.bindLvalGlobalBases(lv, bound)                    # bind any UNBOUND global-base reg first
     g.prematLval(lv, hint = dest)                       # `dest` is still empty: it may host the stride
     g.ab.tree LeaX64:
       g.emReg dest
       g.emLvalAddr(lv)
+    # A spilled index can borrow dest and rebind it as an integer. Keep that
+    # type through the address read; only the result of lea is a pointer.
+    if doBind and g.rb.boundName(dest) != resultName:
+      g.bindTemp(dest, aslot)
     g.unbindLvalTemps(lv)
     for r in bound: g.unbindTemp(r)
 
@@ -2173,6 +2178,8 @@ proc genStore*(g: var CodeGen; rhs: Cursor; dst: Location) =
     g.emTypedStackVar(home, tcur)
     if tcur.kind == Symbol: g.varType[home] = tcur.symId
     g.genStore(rhs, namedStackLoc(home, g.exprSlot(rhs)))
+    # `&dst` and a data word at once (`genAggrCopyStore`'s budget).
+    g.bridgeRaise(bdTwoInRegs, "a self-reading constructor copy")
     if dst.kind == Mem: g.emitLvalue(dst.cur)
     var dstAddr = NoReg
     let dstE = g.aggrDstEnd(dst, dstAddr)
@@ -3836,6 +3843,15 @@ proc isFloatLitTree(c: Cursor): bool =
   while cc.kind == TagLit and cc.exprKind in {SufC, ParC}: inc cc
   result = cc.kind == FloatLit
 
+proc emitVecConv(g: var CodeGen; c, inner: Cursor; vecSlot: AsmSlot; dest: var Location) =
+  ## `(conv|cast Vec inner)`: a vector converts to its own width only, which
+  ## relabels the value. So `inner` is produced straight into `dest`.
+  let src = g.exprSlot(inner)
+  if not isVecSlot(src) or src.size != vecSlot.size:
+    lengError c, "a SIMD vector converts only from a vector of the same width"
+  if dest.kind != NamedStack: dest.typ = vecSlot         # a consumer's generic slot is a double
+  g.emitFValue(inner, dest)
+
 proc emitCast*(g: var CodeGen; c: Cursor; dest: var Location) =
   ## FUSED `(conv|cast Type inner)`. Decisions inline (allocValue CastC/ConvC):
   ## float targets/sources force the SIMD/GPR shapes; a NARROWING cast whose
@@ -3852,6 +3868,10 @@ proc emitCast*(g: var CodeGen; c: Cursor; dest: var Location) =
       inner = cc; skip cc
       while cc.hasMore: skip cc
   let toBool = slotOf(g.prog, tc).kind == ABool        # `x != 0`
+  let targetSlot = slotOf(g.prog, targetCur)
+  if isVecSlot(targetSlot):
+    g.emitVecConv(c, inner, targetSlot, dest)
+    return
   if g.isFloatExpr(c):
     # conversion TO float: the result is an xmm (int source → cvtsi2sd; float
     # source → precision convert).
@@ -3942,9 +3962,11 @@ proc emitCast*(g: var CodeGen; c: Cursor; dest: var Location) =
       g.binImm(ShlX64, res.r, 65 - fbits)
       g.nonZeroTo01(res.r)
     else:
-      g.fcvtF2I(res.r, f, fbits)
-      if not isPtrType(tc):
-        let targetW = intTypeWidth(tc)
+      let targetW = if isPtrType(tc): 64 else: intTypeWidth(tc)
+      if targetW == 64 and not isPtrType(tc) and not isSignedType(tc):
+        g.fcvtF2U(res.r, f, fbits)
+      else:
+        g.fcvtF2I(res.r, f, fbits)
         if targetW < 64: g.extendTo(res.r, targetW, signed = isSignedType(tc))
     g.freeFOperand(fv, f)
     dest = res
@@ -5941,7 +5963,7 @@ proc floatConst*(g: var CodeGen; pattern: int64; bits: int): SymId =
   let key = (bits, pattern)
   result = g.floatPool.getOrDefault(key, SymId(0))
   if result == SymId(0):
-    result = g.lengSym("fc." & $g.floatPool.len & "." & g.prog.thisModuleSuffix)
+    result = g.lengSym(synth("fc") & $g.floatPool.len & ".0." & g.prog.thisModuleSuffix)
     var bytes = newString(bits div 8)
     for i in 0 ..< bits div 8:
       bytes[i] = char((cast[uint64](pattern) shr (8*i)) and 0xFF)
