@@ -195,7 +195,9 @@ const
     # AArch64: an integer after an object that went to the stack is there as well.
     "tests/nimony/foreignnarrow/tstackobject",
     # AArch64: the upper bits of a narrow stack parameter come from C, undefined.
-    "tests/nimony/foreignnarrow/tnarrowstack"
+    "tests/nimony/foreignnarrow/tnarrowstack",
+    # An object of two words in the variadic part of a C call.
+    "tests/nimony/foreignnarrow/tvariadicobject"
   ]
 
   NativeTestFiles* = [
