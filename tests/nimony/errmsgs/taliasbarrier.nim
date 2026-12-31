@@ -174,3 +174,96 @@ proc viaExplicitSeq(): int {.nodestroy.} =
 discard viaStore() + viaStoreInLoop() + viaSink() + viaFuncVar() + viaView() +
   viaClosure() + viaExplicit() + viaExplicitInLoop() + viaExplicitSink() +
   viaExplicitSeq()
+
+# So may a `=copy` or `=dup` that is a `proc`.
+type
+  Shared = object
+    x: int
+  Keeper = object
+    s: Shared
+proc `=wasMoved`(s: var Shared) = s.x = 0
+func `=destroy`(s: Shared) = discard
+proc `=copy`(dest: var Shared; src: Shared) =
+  dest.x = src.x
+  gLen = 1000
+proc `=dup`(src: Shared): Shared =
+  result = Shared(x: src.x)
+  gLen = 1000
+
+proc viaCopyHook(): int =
+  let a = Shared(x: 1)
+  var b = Shared(x: 2)
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    b = a                   # a barrier: `a` is copied
+    result = use(gLen)
+  result = result + a.x + b.x
+
+proc viaDupInLoop(): int =
+  let a = Shared(x: 1)
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    for i in 0 ..< 3:
+      result = result + use(gLen)
+      let b = a
+      result = result + b.x
+  result = result + a.x
+
+proc viaConstructor(): int =
+  let a = Shared(x: 1)
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    let k = Keeper(s: a)    # a barrier: so is a constructor's element
+    result = use(gLen) + k.s.x
+  result = result + a.x
+
+func take(s: sink Shared; d: Digit): int = s.x + int(d)
+
+proc viaSinkCopy(): int =
+  let a = Shared(x: 1)
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    result = take(a, gLen)  # `a` is copied before `gLen` is read
+  result = result + a.x
+
+func takeLast(d: Digit; s: sink Shared): int = s.x + int(d)
+
+proc viaLaterSinkCopy(): int =
+  let a = Shared(x: 1)
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    result = takeLast(gLen, a) # so is an `a` that comes after it
+  result = result + a.x
+
+proc viaExplicitDup(): int =
+  let k = Keeper(s: Shared(x: 1))
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    let l = `=dup`(k)
+    result = use(gLen) + l.s.x
+
+proc viaExplicitCopy(): int =
+  let k = Keeper(s: Shared(x: 1))
+  var l = Keeper(s: Shared(x: 2))
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    `=copy`(l, k)
+    result = use(gLen) + l.s.x
+
+type
+  Moved = object
+    x: int
+proc `=wasMoved`(m: var Moved) =
+  m.x = 0
+  gLen = 1000
+func `=destroy`(m: Moved) = discard
+
+proc viaMove(): int =
+  var a = Moved(x: 1)
+  result = 0
+  if gLen >= 0 and gLen < 10:
+    let b = a               # a barrier: `a` is moved
+    result = use(gLen) + b.x
+
+discard viaCopyHook() + viaDupInLoop() + viaConstructor() + viaSinkCopy() +
+  viaMove() + viaLaterSinkCopy() + viaExplicitDup() + viaExplicitCopy()

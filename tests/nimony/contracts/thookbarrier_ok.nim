@@ -115,3 +115,21 @@ proc setFirst(s: var seq[Derived]) =
     needsPos(s.len)
 var ds = @[Derived(n: 1)]
 setFirst(ds)
+
+type Copied = object
+  x: int
+proc `=wasMoved`(c: var Copied) = c.x = 0
+func `=destroy`(c: Copied) = discard
+proc `=copy`(dest: var Copied; src: Copied) = dest.x = src.x
+
+var cs = @[Copied(x: 1), Copied(x: 2)]
+if cs.len > 0:
+  discard cs.pop() # keeps its `ensures: s.len == old(s.len) - 1`
+
+proc keep(x: Copied; n: var int) {.nodestroy.} =
+  var xs: seq[Copied] = @[]
+  if n > 0:
+    xs.add x # a bitwise copy
+    needsPos(n)
+  `=destroy`(xs)
+keep(Copied(x: 1), a)
