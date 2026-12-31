@@ -77,6 +77,16 @@ proc mangleImpl(b: var Mangler; c: var Cursor; mm: MangleMode) =
           else:
             mangleImpl b, c, mm
       b.endTree()
+    elif c.typeKind == VarargsT:
+      # The name of the module's `openArray` instance, a string literal (see
+      # `compatAnnotateVarargsParam`), does not count: two modules must agree
+      # on the key.
+      b.addTree(tag)
+      c.into:
+        while c.hasMore:
+          if c.isStringLit: skip c
+          else: mangleImpl b, c, mm
+      b.endTree()
     elif c.typeKind in {UIntT, IntT, FloatT}:
       b.addTree(tag)
       c.into:

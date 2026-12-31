@@ -424,9 +424,14 @@ proc instToStringRec(b: var Builder; n: var Cursor) =
     inc n
   of TagLit:
     b.addTree(globalTags.tags[n.cursorTagId])
+    let isVarargs = n.typeKind == VarargsT
     n.into:
       while n.hasMore:
-        instToStringRec(b, n)
+        if isVarargs and n.isStringLit:
+          b.addStrLit varargsHintKey(n)
+          skip n
+        else:
+          instToStringRec(b, n)
     b.endTree()
   else:
     # suffix kinds never appear as a cursor head

@@ -1660,6 +1660,23 @@ proc linearMatchTree(m: var Match; f, a: var Cursor; fOrig, aOrig: Cursor;
           matchArrayType m, f, a, flags
           if not m.err:
             a = aStart; skip a
+      of VarargsT:
+        if a.typeKind != VarargsT:
+          m.error(InvalidMatch, fOrig, aOrig)
+        else:
+          let fStart = f
+          f = sub(f)
+          let aStart = a
+          a = sub(a)
+          # The last child names the `openArray` instance of the module that
+          # wrote the type (`compatAnnotateVarargsParam`): not part of the type.
+          while f.hasMore and a.hasMore and not f.isStringLit and not a.isStringLit and not m.err:
+            linearMatchTree m, f, a, fOrig, aOrig, flags
+          if not m.err:
+            if f.isStringLit: skip f
+            if a.isStringLit: skip a
+            expectParRi m, f, fStart
+            expectParRi m, a, aStart
       else:
         matchChildren m, f, a, fOrig, aOrig, flags
     else:
