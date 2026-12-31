@@ -11,6 +11,17 @@ int 1
 int 2
 last 3.5
 last 0.5
+p
+q
+1
+p
+2
+text 3
+p
+q
+text 4
+p
+text 2
 5
 true
 5
