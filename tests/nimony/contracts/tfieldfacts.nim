@@ -116,6 +116,26 @@ proc loopOwnedSeq(): int =
   result = 0
   for h in hits: result = result + h.thing
 
+# A write to an element of a `seq` leaves its length alone.
+proc keepsLen(s: var seq[int]) =
+  for i in 1 ..< s.len:
+    swap s[i-1], s[i]
+    inc s[i]
+
+# An element passed by value is not written, also when a routine value is called.
+func total(s: seq[int]): int =
+  result = 0
+  for x in s: result = result + x
+
+proc viaCallback(cb: proc (x: int): int {.nimcall.}): int =
+  var s = @[1, 1]
+  result = 0
+  if s.len > 0 and total(s) >= 0 and total(s) < 3:
+    for i in 0..1:
+      result = result + things[total(s)] + cb(s[0])
+
+proc twice(x: int): int = x * 2
+
 let h = viaLocal(1.0)
 if h.thing != -1:
   echo use(h)
@@ -133,3 +153,7 @@ storeInLoop(counted)
 echo counted.a[2].thing
 var looped = Outer(n: 1)
 echo loopFuncArg(looped), " ", loopOwnedSeq()
+var ints = @[5, 1, 2]
+keepsLen(ints)
+for x in ints: echo x
+echo viaCallback(twice)
