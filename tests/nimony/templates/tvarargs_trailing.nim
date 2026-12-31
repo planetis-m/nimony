@@ -23,6 +23,24 @@ typedTail("a", 'b', 4)
 intTail(1, 2, 3.5)
 intTail(last = 0.5)
 
+# A converter for another parameter leaves the slot alone (llms#1235).
+template afterView(r: openArray[int]; xs: varargs[untyped]) =
+  for x in unpack(): echo x
+  echo r.len
+afterView([5], "p", "q")
+type Text = object
+  len: int
+converter toText(x: string): Text = Text(len: x.len)
+template typedAfter(r: Text; xs: varargs[typed]) =
+  for x in unpack(): echo x
+  echo "text ", r.len
+typedAfter("abc", 'p', 2)
+template untypedBefore(xs: varargs[untyped]; r: Text) =
+  for x in unpack(): echo x
+  echo "text ", r.len
+untypedBefore("p", 'q', "abcd")
+untypedBefore("p", r = "ab")
+
 # A `varargs[untyped]` parameter as a tuple element of a checked template (llms#400).
 template pairWith(xs: varargs[untyped]): untyped = (xs, 1)
 echo pairWith(5)[0]

@@ -1660,6 +1660,23 @@ proc linearMatchTree(m: var Match; f, a: var Cursor; fOrig, aOrig: Cursor;
           matchArrayType m, f, a, flags
           if not m.err:
             a = aStart; skip a
+      of VarargsT:
+        if a.typeKind != VarargsT:
+          m.error(InvalidMatch, fOrig, aOrig)
+        else:
+          let fStart = f
+          f = sub(f)
+          let aStart = a
+          a = sub(a)
+          # The last child names the `openArray` instance of the module that
+          # wrote the type (`compatAnnotateVarargsParam`): not part of the type.
+          while f.hasMore and a.hasMore and not f.isStringLit and not a.isStringLit and not m.err:
+            linearMatchTree m, f, a, fOrig, aOrig, flags
+          if not m.err:
+            if f.isStringLit: skip f
+            if a.isStringLit: skip a
+            expectParRi m, f, fStart
+            expectParRi m, a, aStart
       else:
         matchChildren m, f, a, fOrig, aOrig, flags
     else:
@@ -2992,6 +3009,16 @@ func slotIsEmpty(m: Match): bool {.inline.} =
   ## slot's start; a lone `typematch` against a varargs formal has none.
   m.firstVarargPosition < 0 or m.args.len == m.firstVarargPosition
 
+func varargsConv*(t: Cursor): Cursor =
+  ## The `conv` of `(varargs T conv "hint")`, or a nil cursor without one. The
+  ## hint is planted by `semcompat.compatAnnotateVarargsParam`.
+  result = default(Cursor)
+  assert t.typeKind == VarargsT
+  var c = sub(t)
+  if c.hasMore:
+    skip c
+    if c.hasMore and not c.isStringLit: result = c
+
 proc varargsMatch(m: var Match; f: var Cursor; arg: CallArg) =
   # `(varargs T [conv])` — match each call-site arg against the element
   # type T. `sigmatchLoop` keeps `f` parked on the varargs param across
@@ -3020,9 +3047,8 @@ proc varargsMatch(m: var Match; f: var Cursor; arg: CallArg) =
     var wholeSlot = isSomeOpenArrayType(argTyp, aElem)
     if argTyp.typeKind == VarargsT:
       # a forwarded `varargs[T']` parameter is an `openArray[T']`
-      aElem = argTyp
-      inc aElem
-      wholeSlot = aElem.kind != ParRi
+      aElem = sub(argTyp) # bounded: nothing remains at a bare `(varargs)`
+      wholeSlot = aElem.hasMore
     if wholeSlot:
       # `openArray[T']` (`Symbol` or `(invoke openArray T')`) — accept
       # when T' matches `elem`, provided no individual elements preceded it

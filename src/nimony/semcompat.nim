@@ -69,6 +69,17 @@ func compatVarargsHasHint(paramType: Cursor): bool =
       if c.isStringLit: result = true
       skip c
 
+proc compatWithoutHint(varargsType: Cursor): TypeCursor =
+  ## `varargsType` as the type of a slot: `commonType` takes a type with the hint
+  ## for that of a value, an `openArray`.
+  var buf = createTokenBuf(8)
+  buf.buildTree VarargsT, varargsType.info:
+    var c = sub(varargsType)
+    while c.hasMore:
+      if not c.isStringLit: buf.addSubtree c
+      skip c
+  result = cursorAt(buf, 0)
+
 proc compatToOpenArrayTypevars(): (SymId, SymId) =
   ## Return the SymIds of `toOpenArray.0[I, T]`'s typevars in declaration
   ## order. Mirrors `openarrays.nim`'s `converter toOpenArray*[I, T]…`.
@@ -205,10 +216,17 @@ proc compatBundleVarargsInMatch*(c: var SemContext; m: var Match;
     var typeArgs = createTokenBuf(8)
     typeArgs.addSubtree rangeType
     typeArgs.addSubtree elemTypeC
-    let inst = c.requestRoutineInstance(origin, typeArgs, inferred, info)
 
     m.args.addParLe(HcallX, info)
-    m.args.addSymUse(inst.targetSym, info)
+    if c.inGenericDefinition == 0:
+      let inst = c.requestRoutineInstance(origin, typeArgs, inferred, info)
+      m.args.addSymUse(inst.targetSym, info)
+    else:
+      # in generics, cannot instantiate yet (as in `addArgsInstConverters`)
+      m.args.addParLe(AtX, info)
+      m.args.addSymUse(origin, info)
+      m.args.add typeArgs
+      m.args.addParRi()
     m.args.addParLe(AconstrX, info)
     m.args.addParLe(ArrayT, info)
     m.args.addSubtree elemTypeC

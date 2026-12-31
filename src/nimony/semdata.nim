@@ -459,14 +459,28 @@ proc recordFileDep*(c: var SemContext; path: string) =
   if (fileExists(path) or dirExists(path)) and path notin c.fileDeps:
     c.fileDeps.add path
 
+proc varargsHintKey*(hint: Cursor): string =
+  ## The `openArray` instance that the string `hint` in a `varargs[T]` type names
+  ## (`compatAnnotateVarargsParam`), without its module, like any instance in a key.
+  result = pool.strings[hint.strId]
+  if result.len > 0: result = pool.symWithoutModule(pool.symId(result))
+
 proc typeToCanonAux(result: var string; c: var Cursor) =
   ## Cursor walk (ignores nifcore's sparse line-info suffixes, which must not
   ## enter the type-identity key). Byte-format matches the classic raw walk.
   if c.isTagLit:
     result.add '('
     result.addInt c.cursorTagId.int
+    let isVarargs = c.typeKind == VarargsT
     c.into:
-      while c.hasMore: typeToCanonAux(result, c)
+      while c.hasMore:
+        if isVarargs and c.isStringLit:
+          result.add " s\""
+          result.add varargsHintKey(c)
+          result.add '"'
+          skip c
+        else:
+          typeToCanonAux(result, c)
     result.add ')'
   else:
     if c.isIdent or c.isStringLit:
