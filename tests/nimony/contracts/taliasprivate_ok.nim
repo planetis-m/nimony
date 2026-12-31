@@ -58,7 +58,24 @@ proc secondVariable(a: int): int =
   if x >= 0 and x < 10:
     result = arr[x]
 
+type
+  Bag = object
+    items: seq[string]
+
+func len(b: Bag): int =
+  result = 0
+  for x in b.items:
+    if x.len > 0: inc result
+
+proc bagLen(b: Bag): int =
+  # a `seq` and a `string` are values, not pointers: no call changes `b`
+  result = 0
+  if b.len >= 0 and b.len < 10:
+    log("x")
+    result = arr[b.len]
+
 var s2 = @[4, 5]
 var s3 = @[4, 5, 6]
 echo localAsVar(), " ", funcKeepsBorrowed(s3), " ", accessorKeepsGlobal(),
-  " ", copyKeeps(), " ", elementAddr(s2), " ", secondVariable(3)
+  " ", copyKeeps(), " ", elementAddr(s2), " ", secondVariable(3),
+  " ", bagLen(Bag(items: @["a"]))
