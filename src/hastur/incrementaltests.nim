@@ -803,6 +803,26 @@ proc incrementalTests*() =
     runBody "evalbody-settle", "evalbodyuser.nim", "evalbody 20 21 20 20 true", 0
     writeFile(bodyDep, originalBody)
 
+  # Phase 17c: an evaluation that after an edit does `quit 0` before it writes
+  # a result. The result of the build before must not pass for it.
+  let quitDep = "tests/incremental/evalquitdep.nim"
+  if fileExists(quitDep):
+    inc phases
+    let quitCache = "nimcache" / "incremental-quit"
+    removeDir quitCache
+    let cmd = nimony.quoteShell & " c -r --silentMake --nimcache:" &
+      quitCache.quoteShell & " tests/incremental/evalquituser.nim"
+    let originalDep = readFile(quitDep)
+    let (cold, coldEc) = execCmdEx(cmd)
+    expect coldEc == 0 and cold.contains("evalquit 10"),
+           "evalquit-cold: " & cold.strip
+    writeFile(quitDep, originalDep.replace("quitAtStart = false", "quitAtStart = true"))
+    let (edited, editedEc) = execCmdEx(cmd)
+    writeFile(quitDep, originalDep)
+    expect editedEc != 0 and
+           edited.contains("cannot evaluate expression at compile time: evalQuit()"),
+           "evalquit-edited: " & edited.strip
+
   # Phase 18: builds started from different directories share a stdlib
   # cache, so nothing stored in it may depend on the directory of the build
   # that wrote it. `--stdcache` gives each step a stdlib cache root of its

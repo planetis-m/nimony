@@ -1,0 +1,12 @@
+tests/nimony/errmsgs/tconstevalquit.nim(26, 14) Error: cannot evaluate expression at compile time: failing()
+
+the evaluation ended the program with exit code 1
+tests/nimony/errmsgs/tconstevalquit.nim(27, 17) Error: cannot evaluate expression at compile time: succeeding()
+
+the evaluation ended the program with exit code 0
+tests/nimony/errmsgs/tconstevalquit.nim(28, 16) Error: cannot evaluate expression at compile time: blankLine()
+
+the evaluation ended the program with exit code 1
+tests/nimony/errmsgs/tconstevalquit.nim(29, 11) Error: cannot evaluate expression at compile time: dist()
+
+the evaluation ended the program with exit code 0
