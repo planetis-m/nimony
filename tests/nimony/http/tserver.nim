@@ -157,6 +157,7 @@ proc case4() {.passive.} =
 
 proc case5() {.passive.} =
   log.add "[5] " & scrub(exchange("GET / HTTP/1.1\r\n\r\n")) & "\n"
+  log.add "[5b] " & scrub(exchange("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n")) & "\n"
   atomicStore(clientDone, 1, moRelease)
 
 proc case6() {.passive.} =
@@ -232,7 +233,7 @@ proc case12() {.passive.} =
 
 proc main =
   initIoRing()
-  gServer = 17        # 11 single-connection cases + 6 targets in case7
+  gServer = 18        # 12 single-connection cases + 6 targets in case7
   submit(delay(serverChain()), 0)
   let start = monoNow()
   while atomicLoad(listening, moAcquire) == 0:
