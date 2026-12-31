@@ -4,7 +4,7 @@ include ".." / lib / compat2
 import hexer_context, passes
 import ".." / nimony / [nimony_model, programs, decls, typenav, builtintypes]
 import ".." / finalir / finalir_model
-import duplifier, lifter, closuretypes
+import lifter, closuretypes
 
 
 proc createDecl(e: var EContext; dest: var TokenBuf; destSym: SymId;

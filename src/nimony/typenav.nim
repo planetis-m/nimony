@@ -809,3 +809,44 @@ proc registerLocalPtrOf*(c: var TypeCache; name: SymId; kind: SymKind; elemType:
   buf.addSubtree elemType
   buf.addParRi()
   c.registerLocal(name, kind, cursorAt(buf, 0))
+
+const
+  ConstructingExprs* = CallKinds + {OconstrX, NewobjX, AconstrX, TupconstrX, TupX, NewrefX}
+
+func constructsValue*(n: Cursor; derefConstructs = true): bool =
+  var n = n
+  while true:
+    case n.exprKind
+    of CastX, ConvX, HconvX, DconvX:
+      inc n
+      skip n
+    of DerefX, HderefX:
+      if not derefConstructs:
+        return false
+      inc n
+    of BaseobjX:
+      inc n
+      skip n
+      skip n # skip intlit
+    of ExprX:
+      inc n
+      while not isLastSon(n): skip n
+    of ErrX, SufX, AtX, DotX, PatX, ParX, AddrX, NilX, InfX,
+        NeginfX, NanX, FalseX, TrueX, AndX, OrX, XorX, NotX, NegX,
+        SizeofX, CanFormCyclesX, SupportsCopyMemX, AlignofX, OffsetofX, OconstrX, AconstrX, BracketX,
+        CurlyX, CurlyatX, OvfX, AddX, SubX, SuccX, PredX, MulX, DivX, ModX,
+        ShrX, ShlX, BitandX, BitorX, BitxorX, BitnotX, EqX, NeqX,
+        LeX, LtX, CallX, CmdX, CchoiceX, OchoiceX, PragmaxX,
+        QuotedX, DdotX, HaddrX, NewrefX, NewobjX, TupX, TupconstrX,
+        SetconstrX, TabconstrX, AshrX, CallstrlitX, InfixX, PrefixX,
+        HcallX, CompilesX, StaticX, DeclaredX, DefinedX, AstToStrX, BindSymX, BindSymNameX,
+        InstanceofX, ProccallX, HighX, LowX, TypeofX, UnpackX,
+        FieldsX, FieldpairsX, EnumtostrX, IsmainmoduleX, InstantiationinfoX,
+        DefaultobjX, DefaulttupX, DefaultdistinctX, DelayX, Delay0X,
+        SuspendX, DoX, ArratX, TupatX, PlussetX, MinussetX, MulsetX,
+        XorsetX, EqsetX, LesetX, LtsetX, InsetX, CardX, EmoveX,
+        DestroyX, DupX, CopyX, WasmovedX, SinkhX, TraceX,
+        InternalTypeNameX, InternalFieldPairsX, FailedX, IsX, EnvpX,
+        KvX, ToClosureX, PluginCallX, NoExpr: break
+  result = n.exprKind in ConstructingExprs+{DupX} or n.isIntLit or n.isFloatLit or
+           n.isStringLit or n.isCharLit
