@@ -80,6 +80,8 @@ type
     cyclicRefs: Table[string, bool] ## `canFormCycle` per ref type
     tracedTypes: Table[SymId, bool]  ## `needsTrace` per nominal type
     cellOps: Table[string, SymId]    ## the cell operation per ref type
+    hookEffects: Table[(SymId, int), bool]
+      ## what `walkHook` found for a nominal type, per `HookWalk` it began with
 
 # A `.closure` proctype is hooked as the (fn, env) pair it is at runtime
 # (`closuretypes.loweredClosureType`): in the frontend, before lambdalifting,
@@ -1772,6 +1774,21 @@ proc hookWrites(c: var LiftingCtx; typ: TypeCursor; w: var HookWalk): bool =
     else:
       result = true
 
+proc walkHook(c: var LiftingCtx; typ: TypeCursor; op: AttachedOp; exact: bool;
+              reach: PtrReach): bool =
+  ## `hookWrites` from the start. The prover asks it for every store and call
+  ## argument, so the answer for a nominal type is remembered.
+  var w = HookWalk(op: op, exact: exact, reach: reach, seen: @[])
+  if typ.kind == Symbol:
+    let key = (typ.symId, (ord(op) * 2 + ord(exact)) * (ord(high(PtrReach)) + 1) + ord(reach))
+    if c.hookEffects.hasKey(key):
+      result = c.hookEffects.getOrQuit(key)
+    else:
+      result = hookWrites(c, typ, w)
+      c.hookEffects[key] = result
+  else:
+    result = hookWrites(c, typ, w)
+
 proc destroyHasSideEffect*(c: var LiftingCtx; typ: TypeCursor; exact = false): bool =
   ## Can the `=destroy` of a `typ` write a location that is not part of the
   ## value destroyed? It can when a `=destroy` that runs for it is no `func`
@@ -1780,21 +1797,18 @@ proc destroyHasSideEffect*(c: var LiftingCtx; typ: TypeCursor; exact = false): b
   ## A method and a closure's environment are not known here and count as well;
   ## with `exact` the value itself is known to be of no derived type.
   ## Generous: `true` for whatever is not understood.
-  var w = HookWalk(op: attachedDestroy, exact: exact, reach: ptrNone, seen: @[])
-  result = hookWrites(c, typ, w)
+  result = walkHook(c, typ, attachedDestroy, exact, ptrNone)
 
 proc viewedDestroyHasSideEffect*(c: var LiftingCtx; typ: TypeCursor): bool =
   ## `destroyHasSideEffect` for the elements behind a view such as `openArray`.
   ## The view has no `=destroy`, but a store to an element through it runs one.
-  var w = HookWalk(op: attachedDestroy, exact: true, reach: ptrOnce, seen: @[])
-  result = isViewType(typ) and hookWrites(c, typ, w)
+  result = isViewType(typ) and walkHook(c, typ, attachedDestroy, exact = true, ptrOnce)
 
 proc hooksHaveSideEffect*(c: var LiftingCtx; ops: set[AttachedOp]; typ: TypeCursor): bool =
   ## `destroyHasSideEffect` for the hooks `ops` of a `typ`.
   result = false
   for op in ops:
-    var w = HookWalk(op: op, exact: true, reach: ptrNone, seen: @[])
-    if hookWrites(c, typ, w): result = true
+    if walkHook(c, typ, op, exact = true, ptrNone): result = true
 
 proc createLiftingCtx*(thisModuleSuffix: string, bits: int; frontendHooks: ref Table[SymId, HooksPerType] = nil;
                        cycles = false): ref LiftingCtx =
