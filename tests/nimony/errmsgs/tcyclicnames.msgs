@@ -1,0 +1,4 @@
+tests/nimony/errmsgs/deps/mcycnames_a.nim(3, 18) Error: wrong `from import` statement
+tests/nimony/errmsgs/deps/mcycnames_a.nim(4, 20) Error: wrong `import except` statement
+tests/nimony/errmsgs/deps/mcycnames_a.nim(7, 9) Error: undeclared identifier: 'bw'
+tests/nimony/errmsgs/deps/mcycnames_a.nim(8, 9) Error: undeclared identifier: 'cw'

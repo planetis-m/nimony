@@ -1,0 +1,4 @@
+tests/nimony/modules/treexportedname_err.nim(8, 10) Error: Type mismatch at [position]
+q(vari)
+[1] expected: int64 but got: auto (declared in tests/nimony/modules/treexportedname_err.nim(7, 1))
+tests/nimony/modules/treexportedname_err.nim(9, 9) Error: ambiguous identifier

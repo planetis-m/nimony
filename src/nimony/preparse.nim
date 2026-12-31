@@ -63,7 +63,7 @@ proc queueImports(config: NifConfig; p: Parse; seen: var HashSet[string];
         if k == ImportS:
           while x.hasMore: importedFilename(x, files, hasError)
         else:
-          filenameVal(x, files, hasError, allowAs = true)
+          importedFilename(x, files, hasError)
           while x.hasMore: skip x
       for f in files:
         if f.plugin.len > 0: continue

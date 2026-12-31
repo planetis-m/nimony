@@ -327,6 +327,17 @@ type
 func moduleNameFromPath*(path: string): string =
   result = splitFile(path).name
 
+proc isCyclicImport(n: Cursor): bool =
+  ## `m {.cyclic.}`, anywhere in an import list.
+  result = false
+  if n.isTagLit and n.exprKind == PragmaxX:
+    var y = n
+    inc y
+    skip y # the filename
+    if y.substructureKind == PragmasU:
+      inc y
+      result = y.isIdent and pool.strings[y.strId] == "cyclic"
+
 proc filenameVal*(n: var Cursor; res: var seq[ImportedFilename]; hasError: var bool; allowAs: bool) =
   case n.kind
   of StrLit:
@@ -375,7 +386,12 @@ proc filenameVal*(n: var Cursor; res: var seq[ImportedFilename]; hasError: var b
         if not rhs.hasMore:
           hasError = true
           return
-        let aliasId = takeIdent(rhs)
+        # the parser binds the pragma of `m as x {.cyclic.}` to the `x`:
+        let cyclicAlias = isCyclicImport(rhs)
+        var aliasName = rhs
+        skip rhs
+        if cyclicAlias: inc aliasName
+        let aliasId = takeIdent(aliasName)
         if aliasId == StrId(0):
           hasError = true
           return
@@ -385,7 +401,8 @@ proc filenameVal*(n: var Cursor; res: var seq[ImportedFilename]; hasError: var b
         if rhs.hasMore or prefix.len == 0:
           hasError = true
         for pre in mitems(prefix):
-          res.add ImportedFilename(path: pre.path, name: alias)
+          res.add ImportedFilename(path: pre.path, name: alias,
+                                   isCyclic: pre.isCyclic or cyclicAlias)
       else: # any operator, could restrict to slash-like
         var prefix: seq[ImportedFilename] = @[]
         filenameVal(x, prefix, hasError, allowAs = false)
@@ -394,8 +411,10 @@ proc filenameVal*(n: var Cursor; res: var seq[ImportedFilename]; hasError: var b
         if x.hasMore or prefix.len == 0 or suffix.len == 0:
           hasError = true
         for pre in mitems(prefix):
+          if pre.isCyclic: hasError = true # `sub {.cyclic.}/x`: not a module
           for suf in mitems(suffix):
-            res.add ImportedFilename(path: pre.path & op & suf.path, name: suf.name, plugin: suf.plugin)
+            res.add ImportedFilename(path: pre.path & op & suf.path, name: suf.name,
+                                     plugin: suf.plugin, isCyclic: suf.isCyclic)
     of PrefixX:
       var x = n
       skip n # ensure we skipped it completely
@@ -410,7 +429,8 @@ proc filenameVal*(n: var Cursor; res: var seq[ImportedFilename]; hasError: var b
       if x.hasMore or suffix.len == 0:
         hasError = true
       for suf in mitems(suffix):
-        res.add ImportedFilename(path: op & suf.path, name: suf.name, plugin: suf.plugin)
+        res.add ImportedFilename(path: op & suf.path, name: suf.name,
+                                 plugin: suf.plugin, isCyclic: suf.isCyclic)
     of ParX, TupX, BracketX:
       n.into:
         if not n.hasMore:
@@ -439,7 +459,8 @@ proc filenameVal*(n: var Cursor; res: var seq[ImportedFilename]; hasError: var b
       # `rem != 0`. So `if not n.hasMore: inc n` -- a classic `skipParRi` --
       # crashed the compiler on every well-formed import plugin (#2408).
       let start = res.len
-      var success = false
+      let cyclic = isCyclicImport(n)
+      var success = cyclic
       n.into:                                  # (pragmax …)
         if not n.hasMore:
           hasError = true
@@ -460,6 +481,8 @@ proc filenameVal*(n: var Cursor; res: var seq[ImportedFilename]; hasError: var b
                   while n.hasMore: skip n
               while n.hasMore: skip n
           while n.hasMore: skip n
+      if cyclic:
+        for i in start ..< res.len: res[i].isCyclic = true
       if not success:
         hasError = true
     else:
@@ -469,26 +492,19 @@ proc filenameVal*(n: var Cursor; res: var seq[ImportedFilename]; hasError: var b
     hasError = true
     skip n
 
-proc isCyclicImport*(n: Cursor): bool =
-  ## `m {.cyclic.}` in an import list.
-  result = false
-  if n.isTagLit and n.exprKind == PragmaxX:
-    var y = n
-    inc y
-    skip y # the filename
-    if y.substructureKind == PragmasU:
-      inc y
-      result = y.isIdent and pool.strings[y.strId] == "cyclic"
-
 proc importedFilename*(n: var Cursor; res: var seq[ImportedFilename]; hasError: var bool) =
-  ## One entry of an `import` list: `m`, `m as x`, `m {.plugin: "p".}` or
-  ## `m {.cyclic.}`.
+  ## One entry of an `import` list: a module path, `m as x` or a list of them in
+  ## brackets, with `{.plugin: "p".}` or `{.cyclic.}` after a module.
   if isCyclicImport(n):
     let start = res.len
+    var wrongPath = false
     n.into PragmaxX:
-      filenameVal(n, res, hasError, allowAs = false)
+      filenameVal(n, res, wrongPath, allowAs = false)
       while n.hasMore: skip n # (pragmas cyclic)
-    for i in start ..< res.len: res[i].isCyclic = true
+    for i in start ..< res.len:
+      if res[i].isCyclic: wrongPath = true # a second pragma inside
+      res[i].isCyclic = true
+    if wrongPath: res.setLen start # `(2) {.cyclic.}` imports nothing
   else:
     filenameVal(n, res, hasError, allowAs = true)
 
