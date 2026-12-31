@@ -734,7 +734,9 @@ proc semLocal(c: var SemContext; dest: var TokenBuf; n: var Cursor; kind: SymKin
           # type and layout of the section is known.
           takeTree dest, n
         else:
-          var it = Item(n: n, typ: typ)
+          # a default fills the `varargs` slot, single argument or `openArray`
+          let isSlot = kind == ParamY and typ.typeKind == VarargsT
+          var it = Item(n: n, typ: if isSlot: compatWithoutHint(typ) else: typ)
           if kind == ConstY:
             if not semDefineOverride(c, dest, it, crucial, delayed.lit):
               withNewScope c:

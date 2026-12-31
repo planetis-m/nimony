@@ -69,6 +69,17 @@ func compatVarargsHasHint(paramType: Cursor): bool =
       if c.isStringLit: result = true
       skip c
 
+proc compatWithoutHint(varargsType: Cursor): TypeCursor =
+  ## `varargsType` as the type of a slot: `commonType` takes a type with the hint
+  ## for that of a value, an `openArray`.
+  var buf = createTokenBuf(8)
+  buf.buildTree VarargsT, varargsType.info:
+    var c = sub(varargsType)
+    while c.hasMore:
+      if not c.isStringLit: buf.addSubtree c
+      skip c
+  result = cursorAt(buf, 0)
+
 proc compatToOpenArrayTypevars(): (SymId, SymId) =
   ## Return the SymIds of `toOpenArray.0[I, T]`'s typevars in declaration
   ## order. Mirrors `openarrays.nim`'s `converter toOpenArray*[I, T]…`.

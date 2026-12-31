@@ -235,6 +235,18 @@ proc semStaticExpr(c: var SemContext; dest: var TokenBuf; it: var Item) =
   it.typ = inner.typ
   skip it.n
 
+proc openArrayInstanceOf(varargsType: Cursor): Cursor =
+  ## The `openArray` instance that `compatAnnotateVarargsParam` stored in a
+  ## `varargs[T]` type, or a nil cursor: a generic or a bare `varargs` has none.
+  result = default(Cursor)
+  var c = sub(varargsType)
+  while c.hasMore:
+    if c.isStringLit:
+      var buf = createTokenBuf(1)
+      buf.addSymUse pool.symId(pool.strings[c.strId]), c.info
+      result = cursorAt(buf, 0)
+    skip c
+
 proc commonType*(c: var SemContext; dest: var TokenBuf; it: var Item; argBegin: int; expected: TypeCursor) =
   if typeKind(expected) == AutoT:
     return
@@ -263,6 +275,12 @@ proc commonType*(c: var SemContext; dest: var TokenBuf; it: var Item; argBegin: 
   if done:
     return
 
+  var expected = expected
+  if expected.typeKind == VarargsT:
+    # the type of a value, as `xs` in `[xs, 9]`, not of a slot that takes single
+    # arguments (that has no instance, see `compatWithoutHint`)
+    let inst = openArrayInstanceOf(expected)
+    if not cursorIsNil(inst): expected = inst
   var m = createMatch(addr c)
   let info = arg.n.info
   typematch m, expected, arg
