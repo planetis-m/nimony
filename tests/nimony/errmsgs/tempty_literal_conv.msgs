@@ -1,0 +1,11 @@
+tests/nimony/errmsgs/tempty_literal_conv.nim(7, 12) Error: type mismatch: got: auto but wanted: int64
+tests/nimony/errmsgs/tempty_literal_conv.nim(8, 22) Error: type mismatch: got: auto but wanted: array[0..1, int64]
+tests/nimony/errmsgs/tempty_literal_conv.nim(9, 17) Error: type mismatch: got: auto but wanted: seq[int64]
+tests/nimony/errmsgs/tempty_literal_conv.nim(15, 19) Trace: instantiation from here
+tests/nimony/errmsgs/tempty_literal_conv.nim(3, 34) Error: expected array type for array constructor, got: auto
+tests/nimony/errmsgs/tempty_literal_conv.nim(16, 17) Trace: instantiation from here
+tests/nimony/errmsgs/tempty_literal_conv.nim(4, 32) Error: expected set type for set constructor, got: auto
+tests/nimony/errmsgs/tempty_literal_conv.nim(17, 17) Trace: instantiation from here
+tests/nimony/errmsgs/tempty_literal_conv.nim(5, 32) Error: could not infer type for T
+tests/nimony/errmsgs/tempty_literal_conv.nim(13, 2) Trace: instantiation from here
+tests/nimony/errmsgs/tempty_literal_conv.nim(12, 26) Error: type mismatch: got: auto but wanted: seq[int64]

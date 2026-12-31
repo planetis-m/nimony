@@ -770,7 +770,11 @@ proc addArgsInstConverters(c: var SemContext; dest: var TokenBuf; m: var Match; 
         dest.addParLe(arg.cursorTagId, arg.info)
         let aconstrStart = arg
         arg = sub(arg)
-        if containsGenericParams(arg):
+        if isUnboundTypevar(m, arg.childCursor):
+          # nothing named the element type yet: the literal stays untyped
+          dest.addSubtree c.types.autoType
+          skip arg
+        elif containsGenericParams(arg):
           dest.addSubtree instantiateType(c, arg, m.inferred)
           skip arg
         else:
@@ -1116,6 +1120,14 @@ proc choiceAnumEfld(choice: Cursor): SymId =
       result = n.symId
     skip n
 
+proc typeCallee(c: var SemContext; buf: var TokenBuf; typeSym: SymId; info: NifLineInfo): Item =
+  ## The callee `typeSym`, checked into `buf`, which has to outlive the result.
+  var symBuf = createTokenBuf(4)
+  symBuf.addSymUse(typeSym, info)
+  result = Item(n: beginRead(symBuf), typ: c.types.autoType)
+  semExpr c, buf, result, {KeepMagics}
+  result.n = beginRead(buf)
+
 proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: var CallState) =
   # Everything the candidate collection below writes to `dest` is a
   # diagnostic ("attempt to call routine", a symchoice element that cannot be
@@ -1156,6 +1168,16 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
         dest.shrink errStart
         closeArgsScope c, cs
         semSumTypeConstrFromCall c, dest, it, cs, efld
+        return
+      # `T()` or `T(x)` next to an enum field `T`: only the type fits a call.
+      # (Another `fnKind` is a callee that shadows the type.)
+      let typeSym = if cs.fnKind == CchoiceY: uniqueTypeCandidate(c, cs.fn.n) else: SymId(0)
+      if typeSym != SymId(0):
+        dest.shrink errStart
+        var typeBuf = createTokenBuf(4)
+        cs.fn = typeCallee(c, typeBuf, typeSym, cs.fn.n.info)
+        cs.fnKind = TypeY
+        resolveOverloads(c, dest, it, cs)
         return
       # symchoice contained no callable symbols and no typebound ops
       buildErr c, dest, cs.fn.n.info, "attempt to call routine: '" & calleeName(cs, sub(cs.fn.n).symId) & "'"
@@ -1456,6 +1478,10 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
           let res = tryLoadSym(m[i].fn.sym)
           if res.status == LacksNothing:
             errorMsg.add " (declared in " & res.decl.info.infoToStr & ")"
+    elif cs.source == DotCall and cs.args[0].n.exprKind in {OchoiceX, CchoiceX}:
+      # no call picked a candidate, and the receiver has no type to name:
+      buildErr c, dest, cs.args[0].n.info, "ambiguous identifier", erroredN
+      return
     elif cs.source in {DotCall, DotAsgnCall} and cs.fnName != StrId(0):
       errorMsg = "undeclared field: '"
       if cs.fnName != StrId(0):
@@ -1609,7 +1635,7 @@ proc semCall(c: var SemContext; dest: var TokenBuf; it: var Item; flags: set[Sem
     var lhsBuf = createTokenBuf(4)
     let lhsOrig = cs.fn.n
     var lhs = Item(n: cs.fn.n, typ: c.types.autoType)
-    semExpr c, lhsBuf, lhs, {AllowModuleSym}
+    semExpr c, lhsBuf, lhs, {AllowModuleSym, KeepAmbiguous}
     cs.fn.n = lhs.n
     lhs.n = cursorAt(lhsBuf, 0)
     let fieldNameCursor = cs.fn.n

@@ -77,17 +77,14 @@ proc expandNamedFieldBody(buf: var TokenBuf; iter: FieldsIter; fieldName: StrId;
     buf.addSubtree n
 
 proc buildNamedFieldIter(buf: var TokenBuf; iter: FieldsIter; fieldName: StrId; fieldSym, ownerSym: SymId; internalName: bool; body: Cursor) =
-  # use `if true` to open a new scope without interfering with `break`:
-  buf.addParLe(IfS, body.info)
-  buf.addParLe(ElifU, body.info)
-  buf.addParLe(TrueX, body.info)
-  buf.addParRi()
+  # the block opens a new scope and is what `continue` leaves:
+  buf.addParLe(BlockS, body.info)
+  buf.addIdent(FieldsCopyLabel, body.info)
   buf.addParLe(StmtsS, body.info)
   expandNamedFieldBody(buf, iter, fieldName, fieldSym, ownerSym, internalName,
                        body)
   buf.addParRi() # (stmts)
-  buf.addParRi() # (elif)
-  buf.addParRi() # (if)
+  buf.addParRi() # (block)
 
 proc addObjectFieldAccess(buf: var TokenBuf; info: NifLineInfo; obj: Cursor;
                           fieldName: StrId; fieldSym, ownerSym: SymId) =
@@ -271,18 +268,15 @@ proc expandTupleFieldBody(buf: var TokenBuf; iter: FieldsIter; intVal: int64; na
     buf.addSubtree n
 
 proc buildTupleFieldIter(buf: var TokenBuf; iter: FieldsIter; i: int; name: StrId; body: Cursor) =
-  # use `if true` to open a new scope without interfering with `break`:
-  buf.addParLe(IfS, body.info)
-  buf.addParLe(ElifU, body.info)
-  buf.addParLe(TrueX, body.info)
-  buf.addParRi()
+  # the block opens a new scope and is what `continue` leaves:
+  buf.addParLe(BlockS, body.info)
+  buf.addIdent(FieldsCopyLabel, body.info)
   buf.addParLe(StmtsS, body.info)
   addElemBinding(buf, body.info, iter.fieldVar1, iter.elems1, i)
   addElemBinding(buf, body.info, iter.fieldVar2, iter.elems2, i)
   expandTupleFieldBody(buf, iter, int64(i), name, body)
   buf.addParRi() # (stmts)
-  buf.addParRi() # (elif)
-  buf.addParRi() # (if)
+  buf.addParRi() # (block)
 
 proc semForFields(c: var SemContext; dest: var TokenBuf; it: var Item; call, orig: Cursor;
                   forStart: Cursor) =

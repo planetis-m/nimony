@@ -114,7 +114,15 @@ proc semObjectType(c: var SemContext; dest: var TokenBuf; n: var Cursor;
           semObjectComponent c, dest, n, state
   swap c.fieldCounts, savedFieldCounts
 
-proc semTupleType(c: var SemContext; dest: var TokenBuf; n: var Cursor) =
+proc hasValueField(tup: Cursor): bool =
+  result = false
+  var n = sub(tup)
+  while n.hasMore and not result:
+    result = isValueArg(if n.substructureKind == KvU: getTupleFieldType(n) else: n)
+    skip n
+
+proc semTupleType(c: var SemContext; dest: var TokenBuf; n: var Cursor;
+                  context = InLocalDecl) =
   dest.addParLe(TupleT, n.info)
   n.into: # the input tag may be TupX, hence no `takeInto`
     # tuple fields:
@@ -128,9 +136,9 @@ proc semTupleType(c: var SemContext; dest: var TokenBuf; n: var Cursor) =
               c.buildErr dest, nameCursor.info, "invalid tuple field name", nameCursor
             else:
               dest.addIdent(name, nameCursor.info)
-            semLocalTypeImpl c, dest, n, InLocalDecl
+            semLocalTypeImpl c, dest, n, context
         else:
-          semLocalTypeImpl c, dest, n, InLocalDecl
+          semLocalTypeImpl c, dest, n, context
     dest.addParRi(n.endInfo)
 
 type
@@ -654,7 +662,12 @@ proc semInvokeImpl(c: var SemContext; dest: var TokenBuf; n: var Cursor;
             argErrInfo = argInfo
         if not m.err:
           matchExplicitGenericArg m, v, kind, elemType, beginRead(argBuf)
-          if not m.err: dest.addSubtree m.inferred.getOrQuit(v)
+          if not m.err:
+            let argStart = dest.len
+            dest.addSubtree m.inferred.getOrQuit(v)
+            # not taken from `m.inferred` below: a value also binds the type
+            # parameter that its own type mentions, which may be a `_`
+            if allowWildcards: open.written[v] = typeToCursor(c, dest, argStart)
   while n.hasMore:
     inc argCount
     if ok:
@@ -697,11 +710,6 @@ proc semInvokeImpl(c: var SemContext; dest: var TokenBuf; n: var Cursor;
   if hasWildcard:
     # No instance without every argument; the constructor completes it:
     open.head = headId
-    for (v, _, _) in genericParams(headId):
-      if m.inferred.hasKey(v):
-        var argBuf = createTokenBuf(8)
-        argBuf.addSubtree m.inferred.getOrQuit(v)
-        open.written[v] = typeToCursor(c, argBuf, 0)
     dest.shrink typeStart
     dest.addSymUse(headId, info)
     return
@@ -934,19 +942,17 @@ proc isNotExpr(n: Cursor): bool =
     let name = takeIdent(n)
     result = name != StrId(0) and (pool.strings[name] == "not")
 
-proc stripNilAnnotation(dest: var TokenBuf; minPos: int) =
-  ## If the last tree in `dest` is a `(notnil)`, `(nil)`, or `(unchecked)` annotation pair,
-  ## remove it. This is needed because semLocalTypeImpl may add a default `(notnil)` annotation
-  ## that must be stripped before adding an explicit annotation.
-  # an empty pair is a single sealed TagLit (jump 0) possibly followed by
-  # line-info suffix tokens; `lastValueStart` finds the head.
-  let start = lastValueStart(dest)
-  if start >= minPos:
-    let last = readonlyCursorAt(dest, start)
-    if last.kind == TagLit and cursorJump(last) == 0:
-      let t = last.substructureKind
-      if t in {NotnilU, NilU, UncheckedU}:
-        dest.shrink start
+proc setNilAnnotation(dest: var TokenBuf; start: int; annotation: NimonyOther; info: NifLineInfo) =
+  ## Replace the nil annotation of the pointer type at `start`. `semLocalTypeImpl`
+  ## has put one in every such type: after the base type of a `ref`/`ptr`, first
+  ## in a `pointer`/`cstring`, where `importc`/`header` attributes can follow.
+  var ann = readonlyCursorAt(dest, start)
+  let hasBase = ann.typeKind in {RefT, PtrT}
+  inc ann
+  if hasBase: skip ann
+  assert ann.isNilAnnotation
+  dest.retagAt(cursorToPosition(dest, ann), annotation, info)
+
 proc handleNotnilType(c: var SemContext; dest: var TokenBuf; nn: var Cursor; context: TypeDeclContext): bool =
   result = false
   let info = nn.info
@@ -960,10 +966,7 @@ proc handleNotnilType(c: var SemContext; dest: var TokenBuf; nn: var Cursor; con
     skip n
     let nd = cursorAt(dest, before)
     if nd.typeKind in {RefT, PtrT, PointerT, CstringT}:
-      dest.reopenLastTree before # reopen the pointer to patch its annotation
-      stripNilAnnotation dest, before
-      dest.addParPair NotnilU, info
-      dest.addParRi()
+      setNilAnnotation dest, before, NotnilU, info
     elif containsGenericParams(nd):
       # keep as is, will be checked later after generic instantiation:
       dest.shrink before
@@ -1061,10 +1064,7 @@ proc handleNilableType(c: var SemContext; dest: var TokenBuf; nn: var Cursor; co
       semLocalTypeImpl c, dest, n, context
       let nd = cursorAt(dest, before)
       if nd.typeKind in {RefT, PtrT, PointerT, CstringT}:
-        dest.reopenLastTree before # reopen the pointer to patch its annotation
-        stripNilAnnotation dest, before
-        dest.addParPair annotation, info
-        dest.addParRi()
+        setNilAnnotation dest, before, annotation, info
       elif nd.typeKind in {ProctypeT, ItertypeT}:
         discard
         # Slot 0 of `(proctype <NilTag> ...)` is the nilability marker, and
@@ -1106,6 +1106,35 @@ proc handleNilableType(c: var SemContext; dest: var TokenBuf; nn: var Cursor; co
       nn = n
       result = true
 
+type
+  OuterDecl = object
+    ## What a symbol stood for outside a proc type that declares it, too.
+    sym: SymId
+    decl: TokenBuf ## empty: nothing
+    phase: SemPhase
+
+proc outerDecls(params: Cursor): seq[OuterDecl] =
+  ## A checked proc type keeps the symbols of its parameters, and `e.0` is
+  ## only unique within its module: the type can come from another one.
+  result = @[]
+  if params.substructureKind == ParamsU:
+    var p = sub(params)
+    while p.hasMore:
+      let name = asLocal(p).name
+      if name.isSymbolDef:
+        var outer = OuterDecl(sym: name.symId, decl: createTokenBuf(8), phase: SemcheckBodies)
+        let entry = getEntry(name.symId)
+        if entry != nil:
+          outer.decl.addSubtree readonlyCursorAt(entry.buffer, 0)
+          outer.phase = entry.phase
+        result.add ensureMove outer
+      skip p
+
+proc restore(decls: var seq[OuterDecl]) =
+  for d in mitems(decls):
+    if d.decl.len > 0: programs.publish d.sym, move d.decl, d.phase
+    else: prog.mem.del d.sym
+
 proc semLocalTypeImpl*(c: var SemContext; dest: var TokenBuf; n: var Cursor;
                       context: TypeDeclContext; exported: bool = false; ownerSym: SymId = SymId(0)) =
   let info = n.info
@@ -1139,7 +1168,14 @@ proc semLocalTypeImpl*(c: var SemContext; dest: var TokenBuf; n: var Cursor;
         semLocalTypeImpl c, dest, n, context
         n = parStart; skip n
       elif xkind == TupX:
-        semTupleType c, dest, n
+        let orig = n
+        let start = dest.len
+        semTupleType c, dest, n, context
+        if context == AllowValues and hasValueField(readonlyCursorAt(dest, start)):
+          # `(1, 2)`, not `(int, int)`: a tuple constructor
+          dest.shrink start
+          n = orig
+          semTypeExpr c, dest, n, context, info
       elif handleOwnedType(c, dest, n, context):
         discard "handled"
       elif handleNilableType(c, dest, n, context):
@@ -1396,6 +1432,7 @@ proc semLocalTypeImpl*(c: var SemContext; dest: var TokenBuf; n: var Cursor;
         dest.addParPair defaultMark, info
         for _ in 0..3: skip n # name, export marker, pattern, generics
       let beforeParams = dest.len
+      var outer = outerDecls(n)
       c.openScope()
       semParams c, dest, n
       semLocalTypeImpl c, dest, n, InReturnTypeDecl
@@ -1432,6 +1469,7 @@ proc semLocalTypeImpl*(c: var SemContext; dest: var TokenBuf; n: var Cursor;
         while n.hasMore: skip n # exceptions, body
       # close it here so that pragmas like `requires` can refer to the params:
       c.closeScope()
+      restore outer
       if hasNilSuffix:
         skip n
       let varargsIter = readonlyCursorAt(dest, typeStart).typeKind == ItertypeT and crucial.hasVarargs.isValid

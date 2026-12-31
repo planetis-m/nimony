@@ -133,6 +133,9 @@ const
     "cmd",
     # and a parenthesized type, `(ref E)(x: v)`, which nifler keeps as `par`
     "par",
+    # and every other type spelled as an expression: `(T, int)`, `typeof(e)`,
+    # `int or float`, `not int`
+    "tup", "call", "callstrlit", "infix", "prefix", "curlyat",
     # decl kinds that may appear nullary as kind markers
     "const"
   ]

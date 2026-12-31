@@ -51,13 +51,13 @@ proc expandTemplateImpl(c: var SemContext; dest: var TokenBuf;
     dest.addSubtree body
   of Symbol:
     let s = body.symId
-    let arg = e.formalParams.getOrDefault(s)
-    if arg != default(Cursor):
-      dest.addSubtree arg
+    let nv = e.newVars.getOrDefault(s)
+    if nv != SymId(0):
+      dest.addSymUse(nv, body.info)
     else:
-      let nv = e.newVars.getOrDefault(s)
-      if nv != SymId(0):
-        dest.addSymUse(nv, body.info)
+      let arg = e.formalParams.getOrDefault(s)
+      if arg != default(Cursor):
+        dest.addSubtree arg
       else:
         let tv = e.inferred[].getOrDefault(s)
         if tv != default(Cursor):
@@ -133,6 +133,9 @@ proc expandTemplateImpl(c: var SemContext; dest: var TokenBuf;
       # In the body's own tree it has to stay: that check needs *a* type for
       # `n` or every use of it fails. Only what is emitted here is real code.
       let localy = body.stmtKind in LocalDecls
+      # a proc type's parameters are its own, see `subs`
+      let isRoutineType = body.typeKind in {ProctypeT, ItertypeT}
+      let outerVars = if isRoutineType: e.newVars else: default(Table[SymId, SymId])
       var child = 0
       var first = true
       body.into:
@@ -146,6 +149,7 @@ proc expandTemplateImpl(c: var SemContext; dest: var TokenBuf;
           first = false
           skip body
         dest.addParRi(body.endInfo)
+      if isRoutineType: e.newVars = outerVars
   else:
     discard "ParRi/close (classic) or stray suffix (nifcore)"
 

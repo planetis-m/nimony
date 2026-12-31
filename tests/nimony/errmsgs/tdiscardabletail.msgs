@@ -1,1 +1,3 @@
 tests/nimony/errmsgs/tdiscardabletail.nim(5, 4) Error: expression of type `int64` must be discarded
+tests/nimony/errmsgs/tdiscardabletail.nim(9, 9) Error: expression of type `int64` must be discarded
+tests/nimony/errmsgs/tdiscardabletail.nim(13, 11) Error: expression of type `int64` must be discarded

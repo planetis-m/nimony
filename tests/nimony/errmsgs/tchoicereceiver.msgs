@@ -1,0 +1,2 @@
+tests/nimony/errmsgs/tchoicereceiver.nim(6, 9) Error: ambiguous identifier
+tests/nimony/errmsgs/tchoicereceiver.nim(7, 9) Error: ambiguous identifier

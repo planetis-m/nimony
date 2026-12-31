@@ -518,7 +518,7 @@ proc borrowsFromReadonly(c: var Context; n: Cursor; allowLet = false): bool =
         let l = asLocal(res.decl)
         local = LocalInfo(kind: l.kind, typ: l.typ, val: l.val)
     case local.kind
-    of ConstY:
+    of ConstY, EfldY, ProcY, FuncY, ConverterY, MethodY:
       result = true
     of LetY, GletY, TletY:
       let tk = local.typ.typeKind
